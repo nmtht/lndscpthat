@@ -1,4 +1,5 @@
 //! Versioned project model and reversible commands. Renderers consume revisions/deltas, not ECS state.
+pub mod dxf;
 use geometry::{GeometryError, Point2, Shape, Similarity2};
 use serde::{Deserialize, Serialize};
 use spatial::LocalFrame;
