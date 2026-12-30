@@ -42,6 +42,18 @@ jobs:
           timeout 180 target/debug/studio --cad-demo benchmarks/output/cad-demo.json
           test -s benchmarks/output/cad-demo.png
           test -s benchmarks/output/cad-demo.json
+      - name: Landscape headless demo (Linux software Vulkan)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/lndscp-runtime"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          export WGPU_BACKEND=vulkan
+          timeout 300 target/debug/studio --landscape-demo benchmarks/output/landscape-demo.json
+          test -s benchmarks/output/landscape-demo.before.png
+          test -s benchmarks/output/landscape-demo.after.png
+          test -s benchmarks/output/landscape-demo.json
+          cargo +1.101.0 run --locked --release -p vegetation --example stress -- benchmarks/output/vegetation-cpu.csv
       - name: Upload executable and shared scene
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -50,4 +62,6 @@ jobs:
             target/debug/studio${{ runner.os == 'Windows' && '.exe' || '' }}
             benchmarks/output/reference/
             benchmarks/output/cad-demo.*
+            benchmarks/output/landscape-demo.*
+            benchmarks/output/vegetation-cpu.csv
           if-no-files-found: error

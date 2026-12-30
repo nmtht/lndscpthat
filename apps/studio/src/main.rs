@@ -1,4 +1,5 @@
 mod cad;
+mod landscape;
 use bevy::{
     app::ScheduleRunnerPlugin,
     prelude::*,
@@ -26,6 +27,23 @@ fn main() -> AppExit {
                 })
             });
         return cad::run(cad::CadConfig { path, demo });
+    }
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--landscape" | "--landscape-demo")
+    ) {
+        let demo = args[0] == "--landscape-demo";
+        let path = args
+            .get(1)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(if demo {
+                    "benchmarks/output/landscape-demo.json"
+                } else {
+                    "landscape.lndscp.json"
+                })
+            });
+        return landscape::run(landscape::Config { path, demo });
     }
     let config = match LabConfig::parse(args) {
         Ok(c) => c,

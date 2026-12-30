@@ -24,4 +24,10 @@ Intel Xeon Platinum 8370C @ 2.80 GHz, virtual environment reporting 9 available 
 
 Reproduce with `cargo run --release -p vegetation --example stress -- benchmarks/output/vegetation-cpu.csv`. These numbers exclude TIN scatter constraints, ECS transforms, instance upload, draw calls, GPU frame time and VRAM. A dedicated GPU run remains necessary for the 1080p 60 FPS gate.
 
-Native scene adapter and visual demo are in progress.
+## Native landscape view
+
+`cargo run -p studio -- --landscape [project.json]` opens the reference site or a saved site project. Point click / [ ] selects a survey sample, arrows edit elevation, T/G adjust tree density, Y/H adjust grass density, V switches slope overlay, 1/2 selects orbit/plan, RMB drags and wheel zooms. Ctrl+S/Ctrl+O save/reopen, Ctrl+Z/Ctrl+Y undo/redo (Cmd on macOS).
+
+The terrain surface shares TIN topology with the model; vertex colors blend slope-dependent meadow and exposed soil, and the path uses draped triangles. Trees and grass use shared procedural mesh/material handles (Bevy automatic instancing/batching where supported), distance LOD, frustum culling, and deterministic near/medium wind. The reference scene uses atmosphere/environment IBL, PBR rough materials, cascaded sun shadows and ACES tone mapping. Geometry is intentionally simple; foliage is opaque procedural canopy/grass, not production-quality alpha foliage or a bespoke million-instance GPU pipeline.
+
+`cargo run -p studio -- --landscape-demo benchmarks/output/landscape-demo.json` renders before/after screenshots at 1920×1080; it changes a terrain sample and planting density with the same model command used by the editor, saves and reloads the project, validates a lower planting count, and captures both versions. CI includes the software Vulkan demo and synthetic CPU stress CSV. Visual and cross-platform checks are pending until the CI artifacts are inspected.
