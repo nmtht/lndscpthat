@@ -1,0 +1,60 @@
+use bevy::{
+    app::ScheduleRunnerPlugin,
+    prelude::*,
+    render::RenderPlugin,
+    window::{ExitCondition, PresentMode, WindowResolution},
+    winit::WinitPlugin,
+};
+use render_3d::{LabConfig, RenderLabPlugin};
+use std::time::Duration;
+fn main() -> AppExit {
+    let config = match LabConfig::parse(std::env::args().skip(1)) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return AppExit::error();
+        }
+    };
+    let benchmark = config.benchmark_camera.is_some();
+    let mut app = App::new();
+    if config.headless {
+        app.add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(RenderPlugin {
+                    synchronous_pipeline_compilation: true,
+                    ..default()
+                })
+                .disable::<WinitPlugin>(),
+        )
+        .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
+    } else {
+        app.add_plugins(
+            DefaultPlugins
+                .set(RenderPlugin {
+                    synchronous_pipeline_compilation: benchmark,
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "LNDSCPTHAT | Render Lab 01".into(),
+                        resolution: WindowResolution::new(1920, 1080)
+                            .with_scale_factor_override(1.0),
+                        present_mode: if benchmark {
+                            PresentMode::AutoNoVsync
+                        } else {
+                            PresentMode::AutoVsync
+                        },
+                        resizable: !benchmark,
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        );
+    }
+    app.add_plugins(RenderLabPlugin(config)).run()
+}

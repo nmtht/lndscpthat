@@ -1,0 +1,9 @@
+[package]
+name = "studio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bevy.workspace = true
+render-3d = { path = "../../crates/render-3d" }

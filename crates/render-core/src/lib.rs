@@ -1,6 +1,8 @@
 //! Renderer-neutral, deterministic reference-site data for Sprint 1.
 //! Coordinates are local metres, Y up. This is a render fixture, not a CAD model.
 
+pub mod mesh;
+
 pub const SITE_SIZE: f32 = 100.0;
 pub const FIXTURE_REVISION: u32 = 1;
 
@@ -21,7 +23,7 @@ pub struct CameraPose {
 
 pub const CAMERA_POSES: [CameraPose; 3] = [
     CameraPose {
-        eye: [76.0, 51.0, 77.0],
+        eye: [100.0, 90.0, 100.0],
         target: [0.0, 1.0, 0.0],
         up: [0.0, 1.0, 0.0],
     },
@@ -39,7 +41,11 @@ pub const CAMERA_POSES: [CameraPose; 3] = [
 
 /// Smooth reproducible relief. All derivatives are bounded over the 100 m site.
 pub fn terrain_height(x: f32, z: f32) -> f32 {
-    1.6 * (x * 0.045).sin() * (z * 0.052).cos() + 0.012 * z
+    let raw = 1.6 * (x * 0.045).sin() * (z * 0.052).cos() + 0.012 * z;
+    let r = ((x - POND_CENTER[0]) / POND_RADII[0]).hypot((z - POND_CENTER[1]) / POND_RADII[1]);
+    let t = ((r - 0.80) / 0.40).clamp(0.0, 1.0);
+    let blend = t * t * (3.0 - 2.0 * t);
+    -1.3 * (1.0 - blend) + raw * blend
 }
 
 pub fn path_center(z: f32) -> f32 {
