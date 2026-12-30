@@ -1,0 +1,9 @@
+[package]
+name = "spatial"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+geometry = { path = "../geometry" }
+serde.workspace = true
