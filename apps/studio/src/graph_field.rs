@@ -146,7 +146,7 @@ fn update(
         border as f32,
         sources.grass.density as f32,
     );
-    if let Some(material) = materials.get_mut(&plane.0.0) {
+    if let Some(mut material) = materials.get_mut(&plane.0.0) {
         material.params = params;
     }
     if min.is_finite() && max.is_finite() {

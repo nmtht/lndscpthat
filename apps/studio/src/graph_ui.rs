@@ -1,6 +1,6 @@
 //! Native procedural graph inspector and cancellable background evaluation.
 use super::{Config, State};
-use bevy::prelude::*;
+use bevy::{prelude::*, window::PrimaryWindow};
 use geometry::Similarity2;
 use procedural::{
     CancelToken, Engine, Evaluation, Graph, ManualOverride, NodeId, NodeKind, Sources,
@@ -186,7 +186,7 @@ pub(super) fn panel(
         parent.spawn((PanelEntry,Inspector,Text::new("PROCEDURAL GRAPH / 04"),TextFont{font_size:FontSize::Px(22.),..default()},TextColor(Color::WHITE)));
         for n in &graph.nodes{
             let selected=n.id==selected_id;
-            parent.spawn((PanelEntry,Button,NodeButton(n.id),Node{min_height:px(31),padding:UiRect::all(px(5)),..default()},
+            parent.spawn((PanelEntry,NodeButton(n.id),Node{min_height:px(31),padding:UiRect::all(px(5)),..default()},
                 BackgroundColor(if selected{Color::srgb(0.25,0.48,0.39)}else{Color::srgb(0.12,0.18,0.21)})))
                 .with_child((Text::new(format!("#{:02}  {}   ← {:?}",n.id,label(&n.kind),n.inputs)),TextFont{font_size:FontSize::Px(15.),..default()},TextColor(Color::WHITE)));
         }
@@ -212,19 +212,27 @@ pub(super) fn interact(
     mut state: ResMut<State>,
     mut editor: ResMut<Editor>,
     keys: Res<ButtonInput<KeyCode>>,
-    buttons: Query<(&Interaction, &NodeButton), Changed<Interaction>>,
+    buttons: Query<(&NodeButton, &ComputedNode, &UiGlobalTransform)>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Query<&Window, With<PrimaryWindow>>,
 ) {
     if !config.graph || config.demo {
         return;
     }
     let mut site = state.model.site().unwrap().clone();
     let mut graph = site.graph();
-    for (interaction, id) in &buttons {
-        if *interaction == Interaction::Pressed {
-            editor.selected = id.0;
-            editor.port = 0;
-            editor.candidate = None;
-        }
+    if mouse.just_pressed(MouseButton::Left)
+        && let Some(cursor) = window
+            .single()
+            .ok()
+            .and_then(Window::physical_cursor_position)
+        && let Some((id, _, _)) = buttons
+            .iter()
+            .find(|(_, node, transform)| node.contains_point(**transform, cursor))
+    {
+        editor.selected = id.0;
+        editor.port = 0;
+        editor.candidate = None;
     }
     if graph.node(editor.selected).is_none() {
         editor.selected = graph.nodes[0].id;
