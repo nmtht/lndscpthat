@@ -112,13 +112,13 @@ pub(super) struct Editor {
     candidate: Option<NodeId>,
 }
 #[derive(Component)]
-struct Dock;
+pub(super) struct Dock;
 #[derive(Component)]
-struct NodeButton(NodeId);
+pub(super) struct NodeButton(NodeId);
 #[derive(Component)]
 struct Inspector;
 #[derive(Component)]
-struct PanelEntry;
+pub(super) struct PanelEntry;
 fn label(kind: &NodeKind) -> String {
     match kind {
         NodeKind::SiteBoundary => "SiteBoundary [polygon]".into(),

@@ -58,6 +58,12 @@ fn setup(
         Visibility::Hidden,
     ));
 }
+type PreviewCamera<'w, 's> = Single<
+    'w,
+    's,
+    (&'static mut Transform, &'static mut Projection),
+    (With<LandscapeCamera>, Without<FieldPlane>),
+>;
 fn update(
     config: Res<Config>,
     state: Res<State>,
@@ -70,10 +76,7 @@ fn update(
         ),
         With<FieldPlane>,
     >,
-    mut camera: Single<
-        (&mut Transform, &mut Projection),
-        (With<LandscapeCamera>, Without<FieldPlane>),
-    >,
+    mut camera: PreviewCamera,
     mut last: Local<Option<u64>>,
 ) {
     *plane.1 = if state.field_preview {
