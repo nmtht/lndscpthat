@@ -6,8 +6,8 @@ use bevy::{
     ecs::system::SystemParam,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     light::{
-        Atmosphere, AtmosphereEnvironmentMapLight, GlobalAmbientLight, SunDisk,
-        atmosphere::ScatteringMedium, light_consts::lux,
+        Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder, GlobalAmbientLight,
+        SunDisk, atmosphere::ScatteringMedium, light_consts::lux,
     },
     mesh::Indices,
     pbr::AtmosphereSettings,
@@ -198,6 +198,12 @@ fn setup(
         },
         Transform::from_xyz(-0.75, 0.8, 0.55).looking_at(Vec3::ZERO, Vec3::Y),
         SunDisk::EARTH,
+        CascadeShadowConfigBuilder {
+            maximum_distance: 350.0,
+            first_cascade_far_bound: 35.0,
+            ..default()
+        }
+        .build(),
     ));
     let mut camera = commands.spawn((
         Name::new("Site camera"),
