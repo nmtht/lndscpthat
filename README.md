@@ -4,7 +4,7 @@
 
 LNDSCPTHAT — самостоятельная desktop-среда для ландшафтной архитектуры, объединяющая выразительную графику уровня современных игровых движков, точное пространственное моделирование, процедурные инструменты и выпуск рабочей документации.
 
-Статус: pre-alpha / technology validation. В ветке first-five-sprints реализуется единый вертикальный прототип; не готовая коммерческая BIM/CAD-система.
+Статус: pre-alpha / technology validation. В ветке first-five-sprints реализован единый вертикальный прототип; не готовая коммерческая BIM/CAD-система.
 
 ## Product vision
 - Единая модель участка: геоданные, рельеф, покрытия, посадки, вода, освещение, инженерные сети.
@@ -23,6 +23,7 @@ Rust, native desktop, local-first. Основная геометрия CPU/f64, 
 - [Terrain & vegetation](docs/SPRINT_03.md)
 - [Procedural graph](docs/SPRINT_04.md)
 - [Integrated prototype and exports](docs/SPRINT_05.md)
+- [Verified build and demo artifacts](https://github.com/nmtht/lndscpthat/actions/runs/52859050463)
 
 ## Development
 [Integrated prototype / Sprint 5](docs/SPRINT_05.md): `cargo run --locked -p studio -- --integrated`.
