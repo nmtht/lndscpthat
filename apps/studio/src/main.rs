@@ -1,4 +1,5 @@
 mod cad;
+mod exchange_cli;
 mod landscape;
 use bevy::{
     app::ScheduleRunnerPlugin,
@@ -11,6 +12,18 @@ use render_3d::{LabConfig, RenderLabPlugin};
 use std::time::Duration;
 fn main() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--import-site" | "--export-site")
+    ) {
+        return match exchange_cli::run(&args) {
+            Ok(()) => AppExit::Success,
+            Err(e) => {
+                eprintln!("{e}");
+                AppExit::error()
+            }
+        };
+    }
     if matches!(
         args.first().map(String::as_str),
         Some("--cad" | "--cad-demo")
@@ -30,15 +43,27 @@ fn main() -> AppExit {
     }
     if matches!(
         args.first().map(String::as_str),
-        Some("--landscape" | "--landscape-demo" | "--graph" | "--graph-demo")
+        Some(
+            "--landscape"
+                | "--landscape-demo"
+                | "--graph"
+                | "--graph-demo"
+                | "--integrated"
+                | "--integrated-demo"
+        )
     ) {
         let demo = args[0].ends_with("-demo");
-        let graph = args[0].starts_with("--graph");
+        let integrated = args[0].starts_with("--integrated");
+        let graph = integrated || args[0].starts_with("--graph");
         let path = args
             .get(1)
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
-                std::path::PathBuf::from(if graph && demo {
+                std::path::PathBuf::from(if integrated && demo {
+                    "benchmarks/output/integrated-demo.json"
+                } else if integrated {
+                    "integrated.lndscp.json"
+                } else if graph && demo {
                     "benchmarks/output/graph-demo.json"
                 } else if demo {
                     "benchmarks/output/landscape-demo.json"
@@ -46,7 +71,12 @@ fn main() -> AppExit {
                     "landscape.lndscp.json"
                 })
             });
-        return landscape::run(landscape::Config { path, demo, graph });
+        return landscape::run(landscape::Config {
+            path,
+            demo,
+            graph,
+            integrated,
+        });
     }
     let config = match LabConfig::parse(args) {
         Ok(c) => c,

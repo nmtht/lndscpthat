@@ -42,6 +42,13 @@ pub struct Config {
     pub path: PathBuf,
     pub demo: bool,
     pub graph: bool,
+    pub integrated: bool,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DesignMode {
+    Conceptual,
+    Realistic,
+    Technical,
 }
 #[derive(Resource)]
 struct State {
@@ -51,6 +58,7 @@ struct State {
     serial: u64,
     last_trees: Vec<PlantInstance>,
     field_preview: bool,
+    mode: DesignMode,
     selected: usize,
     status: String,
     counts: [usize; 3],
@@ -96,7 +104,7 @@ impl State {
         let reopened =
             Project::from_json(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        if reopened.site() != self.model.site() {
+        if reopened.to_json().map_err(|e| e.to_string())? != json {
             return Err("site save round-trip mismatch".into());
         }
         Ok(())
@@ -158,6 +166,8 @@ pub fn run(config: Config) -> AppExit {
         std::fs::read_to_string(&config.path)
             .map_err(|e| e.to_string())
             .and_then(|s| Project::from_json(&s).map_err(|e| e.to_string()))
+    } else if config.integrated {
+        project::exchange::fixture_project()
     } else {
         reference_project().map_err(|e| e.to_string())
     };
@@ -200,6 +210,7 @@ pub fn run(config: Config) -> AppExit {
         }));
     }
     let graph_mode = config.graph;
+    let integrated = config.integrated;
     if graph_mode {
         app.insert_resource(graph_ui::Worker::new());
         graph_field::install(&mut app);
@@ -213,6 +224,11 @@ pub fn run(config: Config) -> AppExit {
             serial: 0,
             last_trees: Vec::new(),
             field_preview: false,
+            mode: if integrated {
+                DesignMode::Conceptual
+            } else {
+                DesignMode::Realistic
+            },
             selected,
             status: "Ready".into(),
             counts: [0; 3],
@@ -220,7 +236,7 @@ pub fn run(config: Config) -> AppExit {
         .insert_resource(Orbit {
             yaw: -0.68,
             pitch: 0.72,
-            distance: 113.0,
+            distance: if integrated { 145.0 } else { 113.0 },
             center: Vec3::ZERO,
             top: false,
         })
@@ -231,6 +247,7 @@ pub fn run(config: Config) -> AppExit {
             (
                 select_sample,
                 input,
+                integrated_demo_camera,
                 graph_ui::interact,
                 rebuild,
                 graph_ui::panel,
@@ -435,6 +452,36 @@ fn input(
         return;
     }
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::SuperLeft);
+    if config.integrated {
+        let mode = if keys.just_pressed(KeyCode::Digit3) {
+            Some(DesignMode::Conceptual)
+        } else if keys.just_pressed(KeyCode::Digit4) {
+            Some(DesignMode::Realistic)
+        } else if keys.just_pressed(KeyCode::Digit5) {
+            Some(DesignMode::Technical)
+        } else {
+            None
+        };
+        if let Some(mode) = mode.filter(|m| *m != state.mode) {
+            state.mode = mode;
+            orbit.top = mode == DesignMode::Technical;
+            state.field_preview = false;
+            state.invalidate();
+        }
+        if ctrl && keys.just_pressed(KeyCode::KeyE) {
+            let path = documentation_directory(&config.path);
+            state.status = match documentation::export_bundle(&state.model, &path) {
+                Ok(q) => format!(
+                    "Exported {} | {:.2} m2 paving | {} trees",
+                    path.display(),
+                    q.paving_m2,
+                    q.trees
+                ),
+                Err(e) => format!("Export rejected: {e}"),
+            };
+        }
+    }
+
     if ctrl && keys.just_pressed(KeyCode::KeyS) {
         state.status = state
             .save(&config.path)
@@ -571,7 +618,7 @@ fn surface(
     }
     Some(mesh)
 }
-fn terrain_colors(site: &SiteSnapshot, overlay: bool) -> Vec<[f32; 4]> {
+fn terrain_colors(site: &SiteSnapshot, overlay: bool, mode: DesignMode) -> Vec<[f32; 4]> {
     let tin = &site.geometry.tin;
     let mut slopes = vec![(0.0, 0u32); tin.samples.len()];
     for &tri in &tin.triangles {
@@ -588,6 +635,10 @@ fn terrain_colors(site: &SiteSnapshot, overlay: bool) -> Vec<[f32; 4]> {
             let [a, b] = slope_weights(degree);
             let (low, high) = if overlay {
                 ([0.04, 0.65, 0.23], [0.95, 0.06, 0.02])
+            } else if mode == DesignMode::Conceptual {
+                ([0.33, 0.49, 0.31], [0.42, 0.34, 0.23])
+            } else if mode == DesignMode::Technical {
+                ([0.82, 0.88, 0.83], [0.72, 0.73, 0.70])
             } else {
                 ([0.13, 0.23, 0.065], [0.28, 0.18, 0.09])
             };
@@ -628,6 +679,7 @@ fn classify(plant: &PlantInstance, frame: LocalFrame, eye: Vec3) -> Lod {
 struct SceneAssets<'w> {
     worker: Option<ResMut<'w, graph_ui::Worker>>,
     meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
     palette: Res<'w, Palette>,
 }
 fn rebuild(
@@ -673,7 +725,7 @@ fn rebuild(
         &tin.triangles,
         frame,
         0.,
-        Some(terrain_colors(&snapshot, state.slope)),
+        Some(terrain_colors(&snapshot, state.slope, state.mode)),
     ) else {
         state.status = "Terrain outside render precision".into();
         if config.demo {
@@ -696,6 +748,32 @@ fn rebuild(
         commands.entity(e).despawn();
     }
     let palette = &assets.palette;
+    for (handle, color) in [
+        (&palette.terrain, Color::WHITE),
+        (
+            &palette.path,
+            match state.mode {
+                DesignMode::Technical => Color::srgb(0.60, 0.50, 0.36),
+                DesignMode::Conceptual => Color::srgb(0.92, 0.79, 0.54),
+                DesignMode::Realistic => Color::srgb(0.72, 0.63, 0.47),
+            },
+        ),
+        (
+            &palette.tree,
+            match state.mode {
+                DesignMode::Technical => Color::srgb(0.16, 0.38, 0.29),
+                DesignMode::Conceptual => Color::srgb(0.27, 0.53, 0.31),
+                DesignMode::Realistic => Color::srgb(0.23, 0.46, 0.16),
+            },
+        ),
+        (&palette.trunk, Color::srgb(0.28, 0.18, 0.09)),
+        (&palette.grass, Color::srgb(0.31, 0.52, 0.14)),
+    ] {
+        if let Some(mut material) = assets.materials.get_mut(handle) {
+            material.unlit = state.mode != DesignMode::Realistic;
+            material.base_color = color;
+        }
+    }
     commands.spawn((
         LandscapeItem,
         Mesh3d(assets.meshes.add(mesh)),
@@ -709,6 +787,9 @@ fn rebuild(
         ));
     }
     for &plant in snapshot.trees.iter().chain(&snapshot.grass) {
+        if state.mode == DesignMode::Technical && plant.id.kind == PlantKind::Grass {
+            continue;
+        }
         let Some(base) = frame
             .to_render(plant.at, plant.elevation)
             .map(Vec3::from_array)
@@ -723,7 +804,14 @@ fn rebuild(
             Visibility::Visible
         };
         let tree = plant.id.kind == PlantKind::Tree;
-        let (mesh, material, translation, scale) = if tree {
+        let (mesh, material, translation, scale) = if state.mode == DesignMode::Technical {
+            (
+                palette.tree_mesh[0].clone(),
+                palette.tree.clone(),
+                base + Vec3::Y * 0.16,
+                Vec3::new(1.6, 0.12, 1.6) * plant.scale,
+            )
+        } else if tree {
             (
                 palette.tree_mesh[i].clone(),
                 palette.tree.clone(),
@@ -753,7 +841,7 @@ fn rebuild(
                 .with_rotation(Quat::from_rotation_y(plant.yaw)),
             vis,
         ));
-        if tree {
+        if tree && state.mode != DesignMode::Technical {
             commands.spawn((
                 LandscapeItem,
                 PlantView {
@@ -809,6 +897,10 @@ fn animate_plants(
             *visibility = Visibility::Hidden;
             continue;
         }
+        if state.mode == DesignMode::Technical {
+            *visibility = Visibility::Visible;
+            continue;
+        }
         let lod = classify(&p.plant, frame, camera.translation);
         if p.lod != lod {
             p.lod = lod;
@@ -842,8 +934,9 @@ fn hud(state: Res<State>, mut texts: Query<&mut Text, With<Hud>>) {
     if let Ok(mut text) = texts.single_mut() {
         let s = state.model.site().unwrap();
         **text = format!(
-            "LNDSCPTHAT / LANDSCAPE 03   Rev {}\nTIN {} faces  |  {} trees  |  {} grass\nSample #{}  height {:.2} m  Click point / [ ] select, ↑↓ edit\nTree {:.0}% (T/G)  Grass {:.0}% (Y/H)\nV slope overlay  1 orbit / 2 plan  RMB drag / wheel\nCtrl+S save / Ctrl+O open / Ctrl+Z undo\n{}",
+            "LNDSCPTHAT / LANDSCAPE   Rev {}   {:?}\nTIN {} faces  |  {} trees  |  {} grass\nSample #{}  height {:.2} m  Click point / [ ] select, ↑↓ edit\nTree {:.0}% (T/G)  Grass {:.0}% (Y/H)\nV slope overlay  1 orbit / 2 plan  RMB drag / wheel\nCtrl+S save / Ctrl+O open / Ctrl+Z undo\n{}",
             state.model.revision(),
+            state.mode,
             state.counts[0],
             state.counts[1],
             state.counts[2],
@@ -853,6 +946,31 @@ fn hud(state: Res<State>, mut texts: Query<&mut Text, With<Hud>>) {
             s.grass.density * 100.,
             state.status
         );
+    }
+}
+fn documentation_directory(path: &Path) -> PathBuf {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("site");
+    path.with_file_name(format!("{stem}-documentation"))
+}
+fn integrated_demo_camera(
+    config: Res<Config>,
+    state: Res<State>,
+    orbit: Res<Orbit>,
+    mut camera: Single<(&mut Transform, &mut Projection), With<LandscapeCamera>>,
+) {
+    if !config.demo || !config.integrated {
+        return;
+    }
+    if state.mode == DesignMode::Technical {
+        *camera.0 = Transform::from_xyz(0., 135., 0.).looking_at(Vec3::ZERO, Vec3::NEG_Z);
+        *camera.1 = Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::FixedVertical {
+                viewport_height: 115.,
+            },
+            ..OrthographicProjection::default_3d()
+        });
+    } else {
+        *camera.0 = orbit.transform();
     }
 }
 fn demo(
@@ -890,7 +1008,33 @@ fn demo(
             exit.write(AppExit::error());
             return;
         }
-        let png = config.path.with_extension(if *frame == 82 {
+        if config.integrated && final_frame {
+            let output = documentation_directory(&config.path);
+            let result = std::fs::read_to_string(&config.path)
+                .map_err(|e| e.to_string())
+                .and_then(|s| Project::from_json(&s).map_err(|e| e.to_string()))
+                .and_then(|p| documentation::export_bundle(&p, &output));
+            match result {
+                Ok(q) => println!(
+                    "Verified integrated export: {:.2} m2 site, {:.2} m2 paving, {} trees, {} grass",
+                    q.site_m2, q.paving_m2, q.trees, q.grass
+                ),
+                Err(e) => {
+                    eprintln!("Integrated export failed: {e}");
+                    exit.write(AppExit::error());
+                    return;
+                }
+            }
+        }
+        let png = config.path.with_extension(if config.integrated {
+            if *frame == 20 {
+                "conceptual.png"
+            } else if *frame == 52 {
+                "realistic.png"
+            } else {
+                "technical.png"
+            }
+        } else if *frame == 82 {
             "field.png"
         } else if *frame == 52 {
             "after.png"
@@ -918,16 +1062,37 @@ fn demo(
             },
         );
     } else if config.graph && *frame == 65 {
-        state.field_preview = true;
+        if config.integrated {
+            state.mode = DesignMode::Technical;
+            state.invalidate();
+        } else {
+            state.field_preview = true;
+        }
     } else if *frame == 35 {
         *before = state.counts[1];
         if config.graph {
             let path = state.model.site().unwrap().paths[0].entity;
+            let previous = state.model.to_json().ok();
             match state.model.execute(Command::Transform {
                 id: path,
                 transform: geometry::Similarity2::translation(5., 0.),
             }) {
-                Ok(_) => state.invalidate(),
+                Ok(_) => {
+                    if config.integrated {
+                        let after = state.model.to_json().ok();
+                        if state.model.undo().ok().flatten().is_none()
+                            || state.model.to_json().ok() != previous
+                            || state.model.redo().ok().flatten().is_none()
+                            || state.model.to_json().ok() != after
+                        {
+                            eprintln!("Integrated undo/redo round-trip failed");
+                            exit.write(AppExit::error());
+                            return;
+                        }
+                        state.mode = DesignMode::Realistic;
+                    }
+                    state.invalidate();
+                }
                 Err(e) => {
                     eprintln!("Graph path edit: {e}");
                     exit.write(AppExit::error());
@@ -954,7 +1119,7 @@ mod tests {
         let p = reference_project().unwrap();
         let site = p.site_snapshot().unwrap().unwrap();
         let tin = &site.geometry.tin;
-        let color = terrain_colors(&site, false);
+        let color = terrain_colors(&site, false, DesignMode::Realistic);
         assert_eq!(color.len(), tin.samples.len());
         let mesh = surface(&tin.samples, &tin.triangles, p.frame(), 0.0, Some(color)).unwrap();
         assert_eq!(mesh.count_vertices(), tin.samples.len());

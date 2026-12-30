@@ -1,0 +1,14 @@
+[package]
+name = "documentation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+geometry = { path = "../geometry" }
+project = { path = "../project" }
+terrain = { path = "../terrain" }
+vegetation = { path = "../vegetation" }
+geo = { version = "0.32", default-features = false }
+serde.workspace = true
+serde_json.workspace = true

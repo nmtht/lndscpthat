@@ -23,6 +23,8 @@ pub struct SiteSettings {
     pub grass: ScatterSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<Graph>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<crate::exchange::ImportRecord>,
 }
 #[derive(Debug)]
 pub struct SiteGeometry {
@@ -244,6 +246,7 @@ pub fn reference_project() -> Result<crate::Project, crate::ProjectError> {
         trees,
         grass,
         graph: Some(Graph::for_paths([path])),
+        import: None,
     }))))?;
     Ok(p)
 }

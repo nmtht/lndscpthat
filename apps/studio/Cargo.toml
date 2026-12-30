@@ -13,3 +13,4 @@ project = { path = "../../crates/project" }
 terrain = { path = "../../crates/terrain" }
 vegetation = { path = "../../crates/vegetation" }
 procedural = { path = "../../crates/procedural" }
+documentation = { path = "../../crates/documentation" }

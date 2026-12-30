@@ -1,5 +1,6 @@
 //! Versioned project model and reversible commands. Renderers consume revisions/deltas, not ECS state.
 pub mod dxf;
+pub mod exchange;
 pub mod site;
 use geometry::{GeometryError, Point2, Shape, Similarity2};
 use serde::{Deserialize, Serialize};
@@ -7,7 +8,7 @@ use site::{SiteSettings, SiteSnapshot};
 use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -223,7 +224,7 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=3) {
+        if !matches!(version, 1..=4) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
@@ -233,6 +234,9 @@ impl Project {
             return Err(ProjectError::InvalidMetadata);
         }
         if file.schema_version == 2 && file.site.as_ref().is_some_and(|s| s.graph.is_some()) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        if file.schema_version < 4 && file.site.as_ref().is_some_and(|s| s.import.is_some()) {
             return Err(ProjectError::InvalidMetadata);
         }
         file.schema_version = SCHEMA_VERSION;

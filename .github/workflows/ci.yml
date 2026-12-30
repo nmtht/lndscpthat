@@ -69,6 +69,27 @@ jobs:
           test -s benchmarks/output/graph-demo.field.png
           test -s benchmarks/output/graph-demo.json
           cargo +1.101.0 run --locked --release -p project --example graph_bench > benchmarks/output/graph-bench.csv
+      - name: Integrated CLI import and export (all platforms)
+        run: |
+          cargo +1.101.0 run --locked -p studio -- --import-site crates/project/fixtures/site.dxf crates/project/fixtures/survey.csv m m EPSG:32638 3.2 benchmarks/output/imported-site.json
+          cargo +1.101.0 run --locked -p studio -- --export-site benchmarks/output/imported-site.json benchmarks/output/integrated-cli
+      - name: Integrated scenario, documentation and step recording (Linux software Vulkan)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y poppler-utils ffmpeg fonts-dejavu-core
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/lndscp-runtime"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          export WGPU_BACKEND=vulkan
+          set -o pipefail
+          timeout 300 target/debug/studio --integrated-demo benchmarks/output/integrated-demo.json 2>&1 | tee benchmarks/output/integrated-demo.log
+          if grep -q 'failed to process shader' benchmarks/output/integrated-demo.log; then exit 1; fi
+          test -s benchmarks/output/integrated-demo.conceptual.png
+          test -s benchmarks/output/integrated-demo.realistic.png
+          test -s benchmarks/output/integrated-demo.technical.png
+          python3 scripts/verify_integrated.py benchmarks/output/integrated-demo.json benchmarks/output/integrated-demo-documentation
+          bash scripts/record_integrated.sh benchmarks/output
+          test -s benchmarks/output/integrated-demo.mp4
       - name: Upload executable and shared scene
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -81,4 +102,10 @@ jobs:
             benchmarks/output/vegetation-cpu.csv
             benchmarks/output/graph-demo.*
             benchmarks/output/graph-bench.csv
+            benchmarks/output/imported-site.json
+            benchmarks/output/integrated-cli/
+            benchmarks/output/integrated-demo.*
+            benchmarks/output/integrated-demo-documentation/
+            crates/project/fixtures/
+            docs/SPRINT_05.md
           if-no-files-found: error
