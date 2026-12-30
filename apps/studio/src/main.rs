@@ -1,3 +1,4 @@
+mod cad;
 use bevy::{
     app::ScheduleRunnerPlugin,
     prelude::*,
@@ -8,7 +9,25 @@ use bevy::{
 use render_3d::{LabConfig, RenderLabPlugin};
 use std::time::Duration;
 fn main() -> AppExit {
-    let config = match LabConfig::parse(std::env::args().skip(1)) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--cad" | "--cad-demo")
+    ) {
+        let demo = args[0] == "--cad-demo";
+        let path = args
+            .get(1)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(if demo {
+                    "benchmarks/output/cad-demo.json"
+                } else {
+                    "project.lndscp.json"
+                })
+            });
+        return cad::run(cad::CadConfig { path, demo });
+    }
+    let config = match LabConfig::parse(args) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");

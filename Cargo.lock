@@ -4311,7 +4311,10 @@ name = "studio"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "geometry",
+ "project",
  "render-3d",
+ "spatial",
 ]
 
 [[package]]

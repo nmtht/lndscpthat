@@ -27,6 +27,21 @@ jobs:
         run: cargo +1.101.0 build --locked --workspace
       - name: Export shared reference scene
         run: cargo +1.101.0 run --locked -p render-core --example export_reference -- benchmarks/output/reference
+      - name: CAD headless demo (Linux software Vulkan)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mesa-vulkan-drivers
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/lndscp-runtime"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -n "$VK_DRIVER_FILES"
+          export WGPU_BACKEND=vulkan
+          timeout 180 target/debug/studio --cad-demo benchmarks/output/cad-demo.json
+          test -s benchmarks/output/cad-demo.png
+          test -s benchmarks/output/cad-demo.json
       - name: Upload executable and shared scene
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -34,4 +49,5 @@ jobs:
           path: |
             target/debug/studio${{ runner.os == 'Windows' && '.exe' || '' }}
             benchmarks/output/reference/
+            benchmarks/output/cad-demo.*
           if-no-files-found: error

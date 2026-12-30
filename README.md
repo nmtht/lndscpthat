@@ -22,6 +22,8 @@ Rust, native desktop, local-first. Основная геометрия CPU/f64, 
 - [First five sprints](docs/FIVE_SPRINTS.md)
 
 ## Development
+[CAD Lab / Sprint 2](docs/SPRINT_02.md): `cargo run --locked -p studio -- --cad project.lndscp.json`.
+
 Первый этап — лаборатории рендеринга и геометрии, затем интегрированный вертикальный срез. Запуск: `cargo run --locked -p studio` (Rust 1.101.0 проверен локально). См. [Render Lab](benchmarks/README.md) для управления, headless-режима и протокола сравнения UE5. Связь с UrbanThat — через проверенные переиспользуемые модули, без обязательной зависимости от его репозитория.
 
 Лицензия продукта пока не определена.
