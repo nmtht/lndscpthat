@@ -1,6 +1,6 @@
 # ADR-001: Renderer selection
 
-**Status: provisional / gate open.**
+**Status: accepted for the current development stage (2026-12-30).**
 
 Context: Sprint 1 tests native Rust rendering against UE5 as a visual standard. Both renderers must use the same scene, cameras and comparison conditions. Project data must remain independent of the renderer.
 
@@ -25,4 +25,6 @@ Bevy 0.20.1 / wgpu is the first adapter, pinned by Cargo.lock. `render-core` pro
 | VRAM | Not measured | Not measured |
 | Quality review on same machine | Pending | Pending |
 
-Decision deferred: no unconditional claim of renderer selection. Complete the cross-engine measurement or record an explicit bounded follow-up spike before moving through the gate.
+## Decision (owner, 2026-12-30)
+
+Proceed with Rust + Bevy as the selected frontend for the first five sprints. Defer Unreal Engine integration and comparison indefinitely for this stage. This is a product/implementation decision, not a claim that UE5 was benchmarked or that visual parity was demonstrated. Keep the CPU project model independent of Bevy and retain the reference glTF export, so a later comparison remains possible. Continue to Sprint 2. Hardware performance, input smoke tests and VRAM remain open validation work, not blockers to starting the CAD core.

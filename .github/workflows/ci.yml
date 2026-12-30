@@ -1,7 +1,7 @@
 name: Rust render lab CI
 on:
   push:
-    branches: [main, 'dot/**']
+    branches: [main, first-five-sprints, 'dot/**']
   pull_request:
 permissions:
   contents: read
