@@ -393,14 +393,18 @@ fn marker(state: Res<State>, mut query: Query<&mut Transform, With<SampleMarker>
         tf.translation = Vec3::from_array(at);
     }
 }
+#[derive(SystemParam)]
+struct MouseInput<'w> {
+    buttons: Res<'w, ButtonInput<MouseButton>>,
+    motion: Res<'w, AccumulatedMouseMotion>,
+    scroll: Res<'w, AccumulatedMouseScroll>,
+}
 fn input(
     config: Res<Config>,
     mut state: ResMut<State>,
     mut orbit: ResMut<Orbit>,
     keys: Res<ButtonInput<KeyCode>>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
-    scroll: Res<AccumulatedMouseScroll>,
+    mouse: MouseInput,
     mut camera: Single<(&mut Transform, &mut Projection), With<LandscapeCamera>>,
 ) {
     if config.demo {
@@ -471,11 +475,11 @@ fn input(
     if keys.just_pressed(KeyCode::Digit2) {
         orbit.top = true;
     }
-    if buttons.pressed(MouseButton::Right) {
-        orbit.yaw -= motion.delta.x * 0.005;
-        orbit.pitch = (orbit.pitch + motion.delta.y * 0.005).clamp(0.12, 1.45);
+    if mouse.buttons.pressed(MouseButton::Right) {
+        orbit.yaw -= mouse.motion.delta.x * 0.005;
+        orbit.pitch = (orbit.pitch + mouse.motion.delta.y * 0.005).clamp(0.12, 1.45);
     }
-    orbit.distance = (orbit.distance - scroll.delta.y * 5.).clamp(8., 220.);
+    orbit.distance = (orbit.distance - mouse.scroll.delta.y * 5.).clamp(8., 220.);
     *camera.0 = orbit.transform();
     *camera.1 = if orbit.top {
         Projection::Orthographic(OrthographicProjection {
