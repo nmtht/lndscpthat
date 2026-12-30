@@ -1,9 +1,11 @@
 //! Site settings store references to stable project entities; TIN, surfaces and scatter are derived.
 use crate::EntityId;
 use geometry::{Point2, Shape};
+use procedural::{CancelToken, Engine, Evaluation, Graph, ManualOverride, NodeKind, Sources};
 use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, sync::Arc};
 use terrain::{DrapedPath, PathDesign, TerrainSource, Tin, drape_path};
-use vegetation::{PlantInstance, PlantKind, ScatterSettings, scatter};
+use vegetation::{PlantInstance, PlantKind, ScatterSettings};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,10 +21,12 @@ pub struct SiteSettings {
     pub paths: Vec<PathRef>,
     pub trees: ScatterSettings,
     pub grass: ScatterSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<Graph>,
 }
 #[derive(Debug)]
 pub struct SiteGeometry {
-    pub tin: Tin,
+    pub tin: Arc<Tin>,
     pub boundary: Vec<Point2>,
     pub paths: Vec<PathDesign>,
     pub draped_paths: Vec<DrapedPath>,
@@ -71,42 +75,99 @@ impl SiteSettings {
             paths.push(path);
         }
         Ok(SiteGeometry {
-            tin,
+            tin: Arc::new(tin),
             boundary: vertices.clone(),
             paths,
             draped_paths,
         })
+    }
+    pub fn graph(&self) -> Graph {
+        self.graph
+            .clone()
+            .unwrap_or_else(|| Graph::for_paths(self.paths.iter().map(|p| p.entity)))
+    }
+    /// Clone immutable source records for a cancellable background graph evaluation.
+    pub fn sources<'a>(
+        &self,
+        lookup: impl Fn(EntityId) -> Option<&'a Shape>,
+        anchor: Point2,
+    ) -> Result<Sources, String> {
+        let Some(Shape::Polygon { vertices }) = lookup(self.boundary) else {
+            return Err("site boundary must refer to a polygon".into());
+        };
+        let mut paths = BTreeMap::new();
+        for p in &self.paths {
+            let Some(Shape::Polyline { vertices }) = lookup(p.entity) else {
+                return Err("path must refer to a polyline".into());
+            };
+            if paths
+                .insert(
+                    p.entity,
+                    PathDesign {
+                        axis: vertices.clone(),
+                        width: p.width,
+                    },
+                )
+                .is_some()
+            {
+                return Err("duplicate path reference".into());
+            }
+        }
+        Ok(Sources {
+            anchor,
+            boundary: vertices.clone(),
+            terrain: self.terrain.clone(),
+            paths,
+            trees: self.trees.clone(),
+            grass: self.grass.clone(),
+        })
+    }
+    pub fn validate<'a>(
+        &self,
+        lookup: impl Fn(EntityId) -> Option<&'a Shape>,
+        anchor: Point2,
+    ) -> Result<(), String> {
+        self.geometry(&lookup)?;
+        let sources = self.sources(lookup, anchor)?;
+        let graph = self.graph();
+        graph.validate_site(&sources).map_err(|e| e.to_string())?;
+        // A moved plant has exact geometry, so validate it before committing a source edit.
+        if graph.nodes.iter().any(|n|matches!(&n.kind,NodeKind::PlantSet{overrides} if overrides.iter().any(|o|matches!(o,ManualOverride::Move{..})))){
+            Engine::default().evaluate(0,&graph,&sources,&CancelToken::default()).map_err(|e|e.to_string())?;
+        }
+        Ok(())
     }
     pub fn snapshot<'a>(
         &self,
         lookup: impl Fn(EntityId) -> Option<&'a Shape>,
         anchor: Point2,
     ) -> Result<SiteSnapshot, String> {
-        let geometry = self.geometry(lookup)?;
-        let trees = scatter(
-            &geometry.tin,
-            &geometry.boundary,
-            anchor,
-            &geometry.paths,
-            &self.trees,
-        )
-        .map_err(|e| e.to_string())?;
-        let grass = scatter(
-            &geometry.tin,
-            &geometry.boundary,
-            anchor,
-            &geometry.paths,
-            &self.grass,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(SiteSnapshot {
-            geometry,
-            trees,
-            grass,
-        })
+        let sources = self.sources(lookup, anchor)?;
+        let evaluated = Engine::default()
+            .evaluate(0, &self.graph(), &sources, &CancelToken::default())
+            .map_err(|e| e.to_string())?;
+        Ok(SiteSnapshot::from_evaluation(evaluated))
     }
 }
 
+impl SiteSnapshot {
+    pub fn from_evaluation(value: Evaluation) -> Self {
+        let (trees, grass) = value
+            .plants
+            .into_iter()
+            .partition(|p| p.id.kind == PlantKind::Tree);
+        Self {
+            geometry: SiteGeometry {
+                tin: value.terrain,
+                boundary: value.boundary,
+                paths: value.paths,
+                draped_paths: value.surfaces,
+            },
+            trees,
+            grass,
+        }
+    }
+}
 /// Reproducible 100 m square Stage 3 design fixture. Source records, not rendered assets.
 pub fn reference_project() -> Result<crate::Project, crate::ProjectError> {
     use crate::{Command, Crs, Project};
@@ -182,6 +243,7 @@ pub fn reference_project() -> Result<crate::Project, crate::ProjectError> {
         }],
         trees,
         grass,
+        graph: Some(Graph::for_paths([path])),
     }))))?;
     Ok(p)
 }
@@ -189,6 +251,37 @@ pub fn reference_project() -> Result<crate::Project, crate::ProjectError> {
 mod tests {
     use super::*;
     use crate::{Command, Project};
+    #[test]
+    fn graph_override_roundtrip_and_v2_migration() {
+        let mut p = reference_project().unwrap();
+        let before = p.site_snapshot().unwrap().unwrap();
+        let mut site = p.site().unwrap().clone();
+        let mut graph = site.graph();
+        let tree = before.trees[0].id;
+        let NodeKind::PlantSet { overrides } = &mut graph.nodes.last_mut().unwrap().kind else {
+            unreachable!()
+        };
+        overrides.push(ManualOverride::Remove { id: tree });
+        site.graph = Some(graph);
+        p.execute(Command::SetSite(Some(Box::new(site)))).unwrap();
+        assert_eq!(
+            p.site_snapshot().unwrap().unwrap().trees.len() + 1,
+            before.trees.len()
+        );
+        let q = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(q.site(), p.site());
+        assert_eq!(
+            q.site_snapshot().unwrap().unwrap().trees,
+            p.site_snapshot().unwrap().unwrap().trees
+        );
+        p.undo().unwrap();
+        assert_eq!(p.site_snapshot().unwrap().unwrap().trees, before.trees);
+        let mut legacy: serde_json::Value = serde_json::from_str(&p.to_json().unwrap()).unwrap();
+        legacy["schema_version"] = 2.into();
+        legacy["site"].as_object_mut().unwrap().remove("graph");
+        let q = Project::from_json(&legacy.to_string()).unwrap();
+        assert_eq!(q.site_snapshot().unwrap().unwrap().trees, before.trees);
+    }
     #[test]
     fn edit_site_undo_and_save_migrate() {
         let mut p = reference_project().unwrap();

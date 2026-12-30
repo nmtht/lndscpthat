@@ -1,4 +1,8 @@
 //! Bevy view of the authoritative site model. Render entities are disposable derived data.
+#[path = "graph_field.rs"]
+mod graph_field;
+#[path = "graph_ui.rs"]
+mod graph_ui;
 use bevy::{
     app::ScheduleRunnerPlugin,
     asset::RenderAssetUsages,
@@ -37,17 +41,26 @@ use vegetation::{Lod, LodThresholds, PlantInstance, PlantKind, wind_angle};
 pub struct Config {
     pub path: PathBuf,
     pub demo: bool,
+    pub graph: bool,
 }
 #[derive(Resource)]
 struct State {
     model: Project,
     slope: bool,
     dirty: bool,
+    serial: u64,
+    last_trees: Vec<PlantInstance>,
+    field_preview: bool,
     selected: usize,
     status: String,
     counts: [usize; 3],
 }
 impl State {
+    fn invalidate(&mut self) {
+        self.serial = self.serial.wrapping_add(1);
+        self.dirty = true;
+    }
+
     fn edit(&mut self, height: f64, trees: f64, grass: f64) {
         let mut settings = self.model.site().expect("site validated").clone();
         let sample = settings.terrain.samples[self.selected];
@@ -68,7 +81,7 @@ impl State {
             .execute(Command::SetSite(Some(Box::new(settings))))
         {
             Ok(_) => {
-                self.dirty = true;
+                self.invalidate();
                 self.status = "Edited source site".into();
             }
             Err(e) => self.status = e.to_string(),
@@ -186,11 +199,20 @@ pub fn run(config: Config) -> AppExit {
             ..default()
         }));
     }
+    let graph_mode = config.graph;
+    if graph_mode {
+        app.insert_resource(graph_ui::Worker::new());
+        graph_field::install(&mut app);
+    }
+    app.init_resource::<graph_ui::Editor>();
     app.insert_resource(config)
         .insert_resource(State {
             model,
             slope: false,
             dirty: true,
+            serial: 0,
+            last_trees: Vec::new(),
+            field_preview: false,
             selected,
             status: "Ready".into(),
             counts: [0; 3],
@@ -203,13 +225,15 @@ pub fn run(config: Config) -> AppExit {
             top: false,
         })
         .insert_resource(GlobalAmbientLight::NONE)
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, graph_ui::setup_panel))
         .add_systems(
             Update,
             (
                 select_sample,
                 input,
+                graph_ui::interact,
                 rebuild,
+                graph_ui::panel,
                 animate_plants,
                 marker,
                 hud,
@@ -425,7 +449,7 @@ fn input(
         };
         match result {
             Ok(Some(_)) => {
-                state.dirty = true;
+                state.invalidate();
                 state.status = "History applied".into();
             }
             Ok(None) => {}
@@ -440,7 +464,7 @@ fn input(
             Ok(p) if p.site().is_some() => {
                 state.selected = p.site().unwrap().terrain.samples.len() / 2;
                 state.model = p;
-                state.dirty = true;
+                state.invalidate();
                 state.status = "Reopened".into();
             }
             Ok(_) => state.status = "No site settings".into(),
@@ -467,7 +491,13 @@ fn input(
     }
     if keys.just_pressed(KeyCode::KeyV) {
         state.slope = !state.slope;
-        state.dirty = true;
+        state.invalidate();
+    }
+    if config.graph && keys.just_pressed(KeyCode::KeyF) {
+        state.field_preview = !state.field_preview;
+        if state.field_preview {
+            orbit.top = true;
+        }
     }
     if keys.just_pressed(KeyCode::Digit1) {
         orbit.top = false;
@@ -596,6 +626,7 @@ fn classify(plant: &PlantInstance, frame: LocalFrame, eye: Vec3) -> Lod {
 }
 #[derive(SystemParam)]
 struct SceneAssets<'w> {
+    worker: Option<ResMut<'w, graph_ui::Worker>>,
     meshes: ResMut<'w, Assets<Mesh>>,
     palette: Res<'w, Palette>,
 }
@@ -611,10 +642,24 @@ fn rebuild(
     if !state.dirty {
         return;
     }
-    let snapshot = match state.model.site_snapshot() {
+    let derived = if let Some(worker) = assets.worker.as_mut() {
+        match worker.snapshot(&mut state) {
+            Ok(Some(s)) => Ok(Some(s)),
+            Ok(None) => {
+                for e in &old {
+                    commands.entity(e).insert(Visibility::Hidden);
+                }
+                return;
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        state.model.site_snapshot().map_err(|e| e.to_string())
+    };
+    let snapshot = match derived {
         Ok(Some(s)) => s,
-        _ => {
-            state.status = "Site derivation failed".into();
+        other => {
+            state.status = format!("Site derivation failed: {:?}", other.err());
             if config.demo {
                 exit.write(AppExit::error());
             }
@@ -725,6 +770,22 @@ fn rebuild(
             ));
         }
     }
+    if config.graph
+        && snapshot.trees.iter().chain(&snapshot.grass).any(|p| {
+            snapshot
+                .geometry
+                .paths
+                .iter()
+                .any(|path| path.excludes(p.at, 0.))
+        })
+    {
+        state.status = "Graph produced a plant on a path".into();
+        if config.demo {
+            exit.write(AppExit::error());
+        }
+        return;
+    }
+    state.last_trees = snapshot.trees.clone();
     state.counts = [
         tin.triangles.len(),
         snapshot.trees.len(),
@@ -744,6 +805,10 @@ fn animate_plants(
 ) {
     let frame = state.model.frame();
     for (mut p, mut tf, mut mesh, mut visibility) in &mut plants {
+        if state.dirty {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
         let lod = classify(&p.plant, frame, camera.translation);
         if p.lod != lod {
             p.lod = lod;
@@ -802,13 +867,20 @@ fn demo(
     if !config.demo {
         return;
     }
+    if config.graph && state.dirty {
+        return;
+    }
     *frame += 1;
     let Some(target) = target else {
         return;
     };
-    if *frame == 20 || *frame == 52 {
-        let final_frame = *frame == 52;
-        if final_frame && (state.counts[1] >= *before || state.dirty) {
+    if *frame == 20 || *frame == 52 || (config.graph && *frame == 82) {
+        let final_frame = if config.graph {
+            *frame == 82
+        } else {
+            *frame == 52
+        };
+        if final_frame && ((!config.graph && state.counts[1] >= *before) || state.dirty) {
             eprintln!("Landscape demo did not update planting");
             exit.write(AppExit::error());
             return;
@@ -818,7 +890,9 @@ fn demo(
             exit.write(AppExit::error());
             return;
         }
-        let png = config.path.with_extension(if final_frame {
+        let png = config.path.with_extension(if *frame == 82 {
+            "field.png"
+        } else if *frame == 52 {
             "after.png"
         } else {
             "before.png"
@@ -843,9 +917,25 @@ fn demo(
                 }
             },
         );
+    } else if config.graph && *frame == 65 {
+        state.field_preview = true;
     } else if *frame == 35 {
         *before = state.counts[1];
-        state.edit(6., -0.5, -0.25);
+        if config.graph {
+            let path = state.model.site().unwrap().paths[0].entity;
+            match state.model.execute(Command::Transform {
+                id: path,
+                transform: geometry::Similarity2::translation(5., 0.),
+            }) {
+                Ok(_) => state.invalidate(),
+                Err(e) => {
+                    eprintln!("Graph path edit: {e}");
+                    exit.write(AppExit::error());
+                }
+            }
+        } else {
+            state.edit(6., -0.5, -0.25);
+        }
         if !state.dirty {
             eprintln!("Landscape edit failed: {}", state.status);
             exit.write(AppExit::error());

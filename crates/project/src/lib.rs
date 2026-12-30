@@ -7,7 +7,7 @@ use site::{SiteSettings, SiteSnapshot};
 use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -172,8 +172,11 @@ impl Project {
             e.shape.validate()?;
         }
         if let Some(site) = &file.site {
-            site.geometry(|id| file.entities.get(&id).map(|e| &e.shape))
-                .map_err(ProjectError::InvalidSite)?;
+            site.validate(
+                |id| file.entities.get(&id).map(|e| &e.shape),
+                file.frame.origin,
+            )
+            .map_err(ProjectError::InvalidSite)?;
         }
         Ok(Self {
             file,
@@ -220,18 +223,19 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if version != 1 && version != u64::from(SCHEMA_VERSION) {
+        if !matches!(version, 1..=3) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
         }
         let mut file: ProjectFile = serde_json::from_str(s)?;
-        if file.schema_version == 1 {
-            if file.site.is_some() {
-                return Err(ProjectError::InvalidMetadata);
-            }
-            file.schema_version = SCHEMA_VERSION;
+        if file.schema_version == 1 && file.site.is_some() {
+            return Err(ProjectError::InvalidMetadata);
         }
+        if file.schema_version == 2 && file.site.as_ref().is_some_and(|s| s.graph.is_some()) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        file.schema_version = SCHEMA_VERSION;
         Self::from_file(file)
     }
     fn next_revision(&self) -> Result<u64, ProjectError> {
@@ -316,7 +320,7 @@ impl Project {
             }
             Command::SetSite(site) => {
                 if let Some(s) = &site {
-                    s.geometry(|id| self.get(id).map(|e| &e.shape))
+                    s.validate(|id| self.get(id).map(|e| &e.shape), self.frame().origin)
                         .map_err(ProjectError::InvalidSite)?;
                 }
                 Edit::Site {
@@ -329,13 +333,16 @@ impl Project {
             && let Some(s) = &self.file.site
             && s.references(*id)
         {
-            s.geometry(|other| {
-                if other == *id {
-                    after.as_ref().map(|e| &e.shape)
-                } else {
-                    self.get(other).map(|e| &e.shape)
-                }
-            })
+            s.validate(
+                |other| {
+                    if other == *id {
+                        after.as_ref().map(|e| &e.shape)
+                    } else {
+                        self.get(other).map(|e| &e.shape)
+                    }
+                },
+                self.frame().origin,
+            )
             .map_err(ProjectError::InvalidSite)?;
         }
         let delta = self.apply_edit(&edit, true, rev);

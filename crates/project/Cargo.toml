@@ -11,3 +11,4 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 terrain = { path = "../terrain" }
 vegetation = { path = "../vegetation" }
+procedural = { path = "../procedural" }

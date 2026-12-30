@@ -54,6 +54,19 @@ jobs:
           test -s benchmarks/output/landscape-demo.after.png
           test -s benchmarks/output/landscape-demo.json
           cargo +1.101.0 run --locked --release -p vegetation --example stress -- benchmarks/output/vegetation-cpu.csv
+      - name: Procedural graph demo (Linux software Vulkan)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/lndscp-runtime"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          export WGPU_BACKEND=vulkan
+          timeout 300 target/debug/studio --graph-demo benchmarks/output/graph-demo.json
+          test -s benchmarks/output/graph-demo.before.png
+          test -s benchmarks/output/graph-demo.after.png
+          test -s benchmarks/output/graph-demo.field.png
+          test -s benchmarks/output/graph-demo.json
+          cargo +1.101.0 run --locked --release -p project --example graph_bench > benchmarks/output/graph-bench.csv
       - name: Upload executable and shared scene
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -64,4 +77,6 @@ jobs:
             benchmarks/output/cad-demo.*
             benchmarks/output/landscape-demo.*
             benchmarks/output/vegetation-cpu.csv
+            benchmarks/output/graph-demo.*
+            benchmarks/output/graph-bench.csv
           if-no-files-found: error

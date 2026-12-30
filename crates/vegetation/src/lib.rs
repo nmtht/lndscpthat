@@ -5,13 +5,13 @@ use std::{error::Error, fmt};
 use terrain::{PathDesign, Tin};
 
 const MAX_CELLS: usize = 2_000_000;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlantKind {
     Tree,
     Grass,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PlantId {
     pub kind: PlantKind,
     pub cell_x: i32,
@@ -73,6 +73,7 @@ pub enum ScatterError {
     InvalidSettings,
     InvalidBoundary,
     TooManyCells,
+    Cancelled,
 }
 impl fmt::Display for ScatterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -124,6 +125,17 @@ pub fn scatter(
     paths: &[PathDesign],
     s: &ScatterSettings,
 ) -> Result<Vec<PlantInstance>, ScatterError> {
+    scatter_cancellable(tin, boundary, anchor, paths, s, || false)
+}
+/// Cooperative cancellation checks at cell granularity; no partial planting is returned.
+pub fn scatter_cancellable(
+    tin: &Tin,
+    boundary: &[Point2],
+    anchor: Point2,
+    paths: &[PathDesign],
+    s: &ScatterSettings,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<PlantInstance>, ScatterError> {
     s.validate()?;
     if !anchor.finite()
         || (Shape::Polygon {
@@ -154,6 +166,9 @@ pub fn scatter(
     let mut result = Vec::new();
     for y in c..d {
         for x in a..b {
+            if cancelled() {
+                return Err(ScatterError::Cancelled);
+            }
             let id = PlantId {
                 kind: s.kind,
                 cell_x: x,

@@ -30,20 +30,23 @@ fn main() -> AppExit {
     }
     if matches!(
         args.first().map(String::as_str),
-        Some("--landscape" | "--landscape-demo")
+        Some("--landscape" | "--landscape-demo" | "--graph" | "--graph-demo")
     ) {
-        let demo = args[0] == "--landscape-demo";
+        let demo = args[0].ends_with("-demo");
+        let graph = args[0].starts_with("--graph");
         let path = args
             .get(1)
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
-                std::path::PathBuf::from(if demo {
+                std::path::PathBuf::from(if graph && demo {
+                    "benchmarks/output/graph-demo.json"
+                } else if demo {
                     "benchmarks/output/landscape-demo.json"
                 } else {
                     "landscape.lndscp.json"
                 })
             });
-        return landscape::run(landscape::Config { path, demo });
+        return landscape::run(landscape::Config { path, demo, graph });
     }
     let config = match LabConfig::parse(args) {
         Ok(c) => c,

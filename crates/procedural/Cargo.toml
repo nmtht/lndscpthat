@@ -1,0 +1,12 @@
+[package]
+name = "procedural"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+geometry = { path = "../geometry" }
+spatial = { path = "../spatial" }
+terrain = { path = "../terrain" }
+vegetation = { path = "../vegetation" }
+serde.workspace = true

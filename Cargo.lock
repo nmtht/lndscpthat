@@ -3824,6 +3824,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "procedural"
+version = "0.1.0"
+dependencies = [
+ "geometry",
+ "serde",
+ "spatial",
+ "terrain",
+ "vegetation",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3834,6 +3845,7 @@ name = "project"
 version = "0.1.0"
 dependencies = [
  "geometry",
+ "procedural",
  "serde",
  "serde_json",
  "spatial",
@@ -4332,6 +4344,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "geometry",
+ "procedural",
  "project",
  "render-3d",
  "spatial",
