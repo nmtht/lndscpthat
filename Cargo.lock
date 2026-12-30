@@ -3837,6 +3837,8 @@ dependencies = [
  "serde",
  "serde_json",
  "spatial",
+ "terrain",
+ "vegetation",
 ]
 
 [[package]]
@@ -4014,6 +4016,12 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "robust"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
 
 [[package]]
 name = "ron"
@@ -4260,6 +4268,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "spade"
+version = "2.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9699399fd9349b00b184f5635b074f9ec93afffef30c853f8c875b32c0f8c7fa"
+dependencies = [
+ "hashbrown 0.16.1",
+ "num-traits",
+ "robust",
+ "smallvec",
+]
+
+[[package]]
 name = "spatial"
 version = "0.1.0"
 dependencies = [
@@ -4387,6 +4407,15 @@ name = "tap"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
+
+[[package]]
+name = "terrain"
+version = "0.1.0"
+dependencies = [
+ "geometry",
+ "serde",
+ "spade",
+]
 
 [[package]]
 name = "thiserror"
@@ -4708,6 +4737,16 @@ checksum = "b53d0f7f2d0182759a549f1f313ce16b07d8f9ba93098157b5fa10ee3e61117f"
 dependencies = [
  "quote",
  "unsynn",
+]
+
+[[package]]
+name = "vegetation"
+version = "0.1.0"
+dependencies = [
+ "geometry",
+ "serde",
+ "spatial",
+ "terrain",
 ]
 
 [[package]]

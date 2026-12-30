@@ -772,6 +772,7 @@ fn render_deltas(
                 revision: state.model.revision(),
                 id,
                 entity: Some(e.clone()),
+                site_changed: false,
             })
             .collect();
         state.rebuild = false;

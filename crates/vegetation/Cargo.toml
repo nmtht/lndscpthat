@@ -1,0 +1,10 @@
+[package]
+name = "vegetation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+[dependencies]
+geometry = { path = "../geometry" }
+terrain = { path = "../terrain" }
+serde.workspace = true
+spatial = { path = "../spatial" }
