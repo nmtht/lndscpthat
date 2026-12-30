@@ -61,7 +61,9 @@ jobs:
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/lndscp-runtime"
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           export WGPU_BACKEND=vulkan
-          timeout 300 target/debug/studio --graph-demo benchmarks/output/graph-demo.json
+          set -o pipefail
+          timeout 300 target/debug/studio --graph-demo benchmarks/output/graph-demo.json 2>&1 | tee benchmarks/output/graph-demo.log
+          if grep -q 'failed to process shader' benchmarks/output/graph-demo.log; then exit 1; fi
           test -s benchmarks/output/graph-demo.before.png
           test -s benchmarks/output/graph-demo.after.png
           test -s benchmarks/output/graph-demo.field.png

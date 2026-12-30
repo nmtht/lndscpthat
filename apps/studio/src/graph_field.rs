@@ -11,7 +11,7 @@ use bevy::{
 const LIMIT: usize = 32;
 #[derive(Clone, Debug, ShaderType)]
 struct FieldParams {
-    meta: Vec4,
+    settings: Vec4,
     segments: [Vec4; LIMIT],
     widths: [Vec4; LIMIT],
     boundary: [Vec4; LIMIT],
@@ -19,7 +19,7 @@ struct FieldParams {
 impl Default for FieldParams {
     fn default() -> Self {
         Self {
-            meta: Vec4::ZERO,
+            settings: Vec4::ZERO,
             segments: [Vec4::ZERO; LIMIT],
             widths: [Vec4::ZERO; LIMIT],
             boundary: [Vec4::ZERO; LIMIT],
@@ -143,7 +143,7 @@ fn update(
         params.boundary[border] = Vec4::new(pa.x, pa.y, pb.x, pb.y);
         border += 1;
     }
-    params.meta = Vec4::new(
+    params.settings = Vec4::new(
         sources.trees.density as f32,
         n as f32,
         border as f32,
