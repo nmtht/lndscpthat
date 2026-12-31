@@ -2,6 +2,7 @@ mod cad;
 mod exchange_cli;
 mod grove;
 mod landscape;
+mod spaces;
 use bevy::{
     app::ScheduleRunnerPlugin,
     prelude::*,
@@ -13,6 +14,12 @@ use render_3d::{LabConfig, RenderLabPlugin};
 use std::time::Duration;
 fn main() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--spaces") {
+        return spaces::run(
+            args.get(1)
+                .map_or_else(|| "project.lndscp.json".into(), std::path::PathBuf::from),
+        );
+    }
     if args.is_empty() || matches!(args[0].as_str(), "--birch" | "--grove") {
         return grove::run(None);
     }

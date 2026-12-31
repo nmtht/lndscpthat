@@ -439,7 +439,7 @@ fn seed_demo(s: &mut CadState, path: &Path) -> Result<(), String> {
     s.status = "Demo round-trip verified".into();
     Ok(())
 }
-fn save_project(p: &Project, path: &Path) -> Result<(), String> {
+pub(crate) fn save_project(p: &Project, path: &Path) -> Result<(), String> {
     use std::{fs::OpenOptions, io::Write};
     let parent = path
         .parent()

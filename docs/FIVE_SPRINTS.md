@@ -15,6 +15,9 @@
 **Gate:** воспроизводимая сборка и сравнение; ADR-001 выбирает Rust renderer либо UE5 frontend, либо ограниченный дополнительный spike.
 
 ## Sprint 2 — CAD & Spatial Core
+
+В Sprint 2 включены [три пространства одного проекта](adr/002-spaces.md). Первый срез и проверки описаны в [лаборатории](SPRINT_02.md).
+
 **Goal:** точная редактируемая модель, независимая от рендера.
 - [ ] Project entities, stable IDs, f64, units/CRS metadata, local origin.
 - [ ] Point/polyline/arc/polygon, snapping, selection, transform, undo/redo.

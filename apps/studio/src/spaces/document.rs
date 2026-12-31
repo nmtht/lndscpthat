@@ -1,0 +1,174 @@
+use geometry::{Point2, Shape, Similarity2};
+use project::{Artifact, Command, Crs, Project};
+use std::path::Path;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Space {
+    Vision,
+    Concept,
+    Detail,
+}
+pub struct Document {
+    pub model: Project,
+    pub active: Space,
+    pub drafts: [String; 3],
+}
+impl Document {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let model = match std::fs::read_to_string(path) {
+            Ok(data) => Project::from_json(&data).map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Project::new(
+                Crs::Local {
+                    name: "Local metres".into(),
+                },
+                Point2::default(),
+            )
+            .map_err(|e| e.to_string())?,
+            Err(e) => return Err(e.to_string()),
+        };
+        Ok(Self {
+            model,
+            active: Space::Vision,
+            drafts: Default::default(),
+        })
+    }
+    pub fn draft(&mut self) -> &mut String {
+        &mut self.drafts[self.active as usize]
+    }
+    pub fn submit(&mut self) -> Result<String, String> {
+        let line = self.drafts[self.active as usize].trim();
+        let mut parts = line.split_whitespace();
+        let number = |v: Option<&str>| {
+            v.ok_or("Missing ID")?
+                .parse::<u64>()
+                .map_err(|_| "Invalid ID")
+        };
+        let meters = |v: Option<&str>| {
+            v.ok_or("Missing coordinate")?
+                .parse::<f64>()
+                .map_err(|_| "Invalid metres")
+        };
+        let cmd = match self.active {
+            Space::Vision if line.starts_with("sheet ") => {
+                parts.next();
+                Command::Append(Artifact::Sheet {
+                    note: number(parts.next())?,
+                    title: parts.collect::<Vec<_>>().join(" "),
+                })
+            }
+            Space::Vision => Command::Append(Artifact::Note { text: line.into() }),
+            Space::Concept => {
+                let first = parts.next();
+                let c = if first == Some("point") {
+                    Command::Add(Shape::Point {
+                        at: Point2 {
+                            x: meters(parts.next())?,
+                            y: meters(parts.next())?,
+                        },
+                    })
+                } else {
+                    Command::Append(Artifact::Concept {
+                        note: number(first)?,
+                        geometry: number(parts.next())?,
+                    })
+                };
+                if parts.next().is_some() {
+                    return Err("Extra parameter".into());
+                }
+                c
+            }
+            Space::Detail => {
+                let first = parts.next();
+                if first == Some("move") {
+                    let id = number(parts.next())?;
+                    let transform =
+                        Similarity2::translation(meters(parts.next())?, meters(parts.next())?);
+                    if parts.next().is_some() {
+                        return Err("Extra parameter".into());
+                    }
+                    Command::Transform { id, transform }
+                } else {
+                    Command::Append(Artifact::Detail {
+                        concept: number(first)?,
+                        material: parts.collect::<Vec<_>>().join(" "),
+                    })
+                }
+            }
+        };
+        let delta = self.model.execute(cmd).map_err(|e| e.to_string())?;
+        self.draft().clear();
+        Ok(format!("Updated #{}", delta.id))
+    }
+    pub fn rows(&self) -> Vec<String> {
+        let mut rows = vec![];
+        for (id, item) in self.model.records() {
+            let label = match item {
+                Artifact::Note { text } if self.active != Space::Detail => format!("Note   {text}"),
+                Artifact::Sheet { note, title } if self.active == Space::Vision => {
+                    format!("Sheet   {title}   <- note #{note}")
+                }
+                Artifact::Concept { note, geometry } => {
+                    format!("Concept   note #{note}  ->  shape #{geometry}")
+                }
+                Artifact::Detail { concept, material } if self.active == Space::Detail => {
+                    format!("Material   {material}   <- concept #{concept}")
+                }
+                _ => continue,
+            };
+            rows.push(format!("#{id}     {label}"));
+        }
+        if self.active != Space::Vision {
+            for (id, shape) in self.model.shapes() {
+                let label = match shape {
+                    Shape::Point { at } => format!("Point   X {}    Y {} m", at.x, at.y),
+                    Shape::Polyline { vertices } => {
+                        format!("Polyline   {} vertices", vertices.len())
+                    }
+                    Shape::Polygon { .. } => {
+                        format!("Polygon   {:.2} m2", shape.area().unwrap_or_default())
+                    }
+                    Shape::Arc { radius, .. } => format!("Arc   R {radius} m"),
+                };
+                rows.push(format!("#{id}     {label}"));
+            }
+        }
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn round_trip() {
+        let path = std::env::temp_dir().join(format!("spaces-{}.json", std::process::id()));
+        let mut doc = Document::open(&path).unwrap();
+        for (space, line) in [
+            (Space::Vision, "Courtyard"),
+            (Space::Vision, "sheet 1 Plan"),
+            (Space::Concept, "point 3 5"),
+            (Space::Concept, "1 3"),
+            (Space::Detail, "4 granite"),
+            (Space::Detail, "move 3 1 -2"),
+        ] {
+            doc.active = space;
+            *doc.draft() = line.into();
+            doc.submit().unwrap();
+        }
+        assert!(doc.rows().join(" ").contains("X 4    Y 3"));
+        let json = doc.model.to_json().unwrap();
+        doc.active = Space::Vision;
+        assert_eq!(doc.model.revision(), 6);
+        doc.model.undo().unwrap();
+        doc.model.redo().unwrap();
+        assert_eq!(doc.model.to_json().unwrap(), json);
+        let mut f = std::fs::File::create_new(&path).unwrap();
+        std::io::Write::write_all(&mut f, json.as_bytes()).unwrap();
+        drop(f);
+        assert_eq!(
+            Document::open(&path).unwrap().model.to_json().unwrap(),
+            json
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+}

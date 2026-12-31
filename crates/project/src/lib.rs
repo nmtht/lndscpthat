@@ -2,13 +2,15 @@
 pub mod dxf;
 pub mod exchange;
 pub mod site;
+mod workflow;
 use geometry::{GeometryError, Point2, Shape, Similarity2};
 use serde::{Deserialize, Serialize};
 use site::{SiteSettings, SiteSnapshot};
 use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
+pub use workflow::Artifact;
 
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -48,6 +50,8 @@ pub struct ProjectFile {
     entities: BTreeMap<EntityId, Entity>,
     #[serde(default)]
     site: Option<SiteSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    records: Vec<(EntityId, Artifact)>,
 }
 fn unique_entities<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -102,6 +106,7 @@ impl From<serde_json::Error> for ProjectError {
 }
 #[derive(Clone, Debug)]
 pub enum Command {
+    Append(Artifact),
     Add(Shape),
     Replace {
         id: EntityId,
@@ -116,6 +121,7 @@ pub enum Command {
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Edit {
+    Record(EntityId, Artifact),
     Entity {
         id: EntityId,
         before: Option<Entity>,
@@ -150,10 +156,11 @@ impl Project {
             next_id: 1,
             entities: BTreeMap::new(),
             site: None,
+            records: vec![],
         };
         Self::from_file(file)
     }
-    fn from_file(file: ProjectFile) -> Result<Self, ProjectError> {
+    fn from_file(mut file: ProjectFile) -> Result<Self, ProjectError> {
         if file.schema_version != SCHEMA_VERSION {
             return Err(ProjectError::UnsupportedVersion(file.schema_version));
         }
@@ -169,6 +176,8 @@ impl Project {
         {
             return Err(ProjectError::InvalidMetadata);
         }
+        file.validate_records()?;
+        file.sync_schema();
         for e in file.entities.values() {
             e.shape.validate()?;
         }
@@ -224,7 +233,7 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=4) {
+        if !matches!(version, 1..=5) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
@@ -239,6 +248,9 @@ impl Project {
         if file.schema_version < 4 && file.site.as_ref().is_some_and(|s| s.import.is_some()) {
             return Err(ProjectError::InvalidMetadata);
         }
+        if file.schema_version < 5 && !file.records.is_empty() {
+            return Err(ProjectError::InvalidMetadata);
+        }
         file.schema_version = SCHEMA_VERSION;
         Self::from_file(file)
     }
@@ -250,6 +262,20 @@ impl Project {
     fn apply_edit(&mut self, edit: &Edit, forward: bool, rev: u64) -> Delta {
         self.revision = rev;
         match edit {
+            Edit::Record(id, item) => {
+                if forward {
+                    self.file.records.push((*id, item.clone()));
+                } else {
+                    self.file.records.pop();
+                }
+                self.file.sync_schema();
+                Delta {
+                    revision: rev,
+                    id: *id,
+                    entity: None,
+                    site_changed: false,
+                }
+            }
             Edit::Entity { id, before, after } => {
                 let entity = if forward {
                     after.clone()
@@ -285,54 +311,61 @@ impl Project {
     }
     pub fn execute(&mut self, cmd: Command) -> Result<Delta, ProjectError> {
         let rev = self.next_revision()?;
-        let edit = match cmd {
-            Command::Add(shape) => {
-                shape.validate()?;
-                let id = self.file.next_id;
-                self.file.next_id = id.checked_add(1).ok_or(ProjectError::IdExhausted)?;
-                Edit::Entity {
-                    id,
-                    before: None,
-                    after: Some(Entity { shape }),
+        let edit =
+            match cmd {
+                Command::Append(item) => self.append_record(item)?,
+                Command::Add(shape) => {
+                    shape.validate()?;
+                    let id = self.file.next_id;
+                    self.file.next_id = id.checked_add(1).ok_or(ProjectError::IdExhausted)?;
+                    Edit::Entity {
+                        id,
+                        before: None,
+                        after: Some(Entity { shape }),
+                    }
                 }
-            }
-            Command::Replace { id, shape } => {
-                shape.validate()?;
-                let before = self.get(id).cloned().ok_or(ProjectError::Missing(id))?;
-                Edit::Entity {
-                    id,
-                    before: Some(before),
-                    after: Some(Entity { shape }),
+                Command::Replace { id, shape } => {
+                    shape.validate()?;
+                    let before = self.get(id).cloned().ok_or(ProjectError::Missing(id))?;
+                    Edit::Entity {
+                        id,
+                        before: Some(before),
+                        after: Some(Entity { shape }),
+                    }
                 }
-            }
-            Command::Transform { id, transform } => {
-                let before = self.get(id).cloned().ok_or(ProjectError::Missing(id))?;
-                let shape = before.shape.transformed(transform)?;
-                Edit::Entity {
-                    id,
-                    before: Some(before),
-                    after: Some(Entity { shape }),
+                Command::Transform { id, transform } => {
+                    let before = self.get(id).cloned().ok_or(ProjectError::Missing(id))?;
+                    let shape = before.shape.transformed(transform)?;
+                    Edit::Entity {
+                        id,
+                        before: Some(before),
+                        after: Some(Entity { shape }),
+                    }
                 }
-            }
-            Command::Delete(id) => {
-                let before = self.get(id).cloned().ok_or(ProjectError::Missing(id))?;
-                Edit::Entity {
-                    id,
-                    before: Some(before),
-                    after: None,
+                Command::Delete(id) => {
+                    if self.records().iter().any(
+                        |(_, item)| matches!(item,Artifact::Concept{geometry,..} if *geometry==id),
+                    ) {
+                        return Err(ProjectError::InvalidMetadata);
+                    }
+                    let before = self.get(id).cloned().ok_or(ProjectError::Missing(id))?;
+                    Edit::Entity {
+                        id,
+                        before: Some(before),
+                        after: None,
+                    }
                 }
-            }
-            Command::SetSite(site) => {
-                if let Some(s) = &site {
-                    s.validate(|id| self.get(id).map(|e| &e.shape), self.frame().origin)
-                        .map_err(ProjectError::InvalidSite)?;
+                Command::SetSite(site) => {
+                    if let Some(s) = &site {
+                        s.validate(|id| self.get(id).map(|e| &e.shape), self.frame().origin)
+                            .map_err(ProjectError::InvalidSite)?;
+                    }
+                    Edit::Site {
+                        before: self.file.site.clone().map(Box::new),
+                        after: site,
+                    }
                 }
-                Edit::Site {
-                    before: self.file.site.clone().map(Box::new),
-                    after: site,
-                }
-            }
-        };
+            };
         if let Edit::Entity { id, after, .. } = &edit
             && let Some(s) = &self.file.site
             && s.references(*id)
