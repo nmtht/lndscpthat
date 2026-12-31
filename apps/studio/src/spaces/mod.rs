@@ -1,3 +1,5 @@
+mod concept_pattern;
+mod detail_scene;
 mod document;
 mod visual;
 mod visual_ui;
@@ -82,8 +84,17 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
             ..default()
         }));
     }
-    app.add_systems(Startup, setup)
-        .add_systems(Update, (visual::input, demo_tick, visual_ui::draw).chain())
+    app.add_systems(Startup, (setup, detail_scene::setup))
+        .add_systems(
+            Update,
+            (
+                visual::input,
+                demo_tick,
+                detail_scene::update,
+                visual_ui::draw,
+            )
+                .chain(),
+        )
         .run()
 }
 #[derive(Resource)]
@@ -144,8 +155,9 @@ fn demo_tick(
         }
         cap.seeded = true;
     }
-    if cap.phase >= 3 {
-        println!("Spaces demo saved three verified UI captures");
+    let phases = if *mode == DemoMode::Visual { 6 } else { 3 };
+    if cap.phase >= phases {
+        println!("Spaces demo saved {phases} verified UI captures");
         exit.write(AppExit::Success);
         return;
     }
@@ -161,6 +173,9 @@ fn demo_tick(
         (KeyCode::F1, "vision"),
         (KeyCode::F2, "concept"),
         (KeyCode::F3, "detail"),
+        (KeyCode::F3, "detail3d-young"),
+        (KeyCode::F3, "detail3d-mature"),
+        (KeyCode::F3, "detail-return"),
     ][cap.phase];
     if cap.ticks == 0 {
         if let Err(e) = editor.key(tab, false, None) {
@@ -173,6 +188,8 @@ fn demo_tick(
             editor.doc.active,
             visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
         );
+        state.detail_3d = matches!(cap.phase, 3 | 4);
+        state.detail_age = if cap.phase == 3 { 0. } else { 1. };
         editor.status = "Shared project | save/reopen verified".into();
     }
     cap.ticks += 1;

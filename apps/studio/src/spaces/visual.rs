@@ -1,6 +1,6 @@
 //! Native graphical workspace interaction. The project is the only persistent model;
 //! view state, selection, drags and drafts never create parallel copies of it.
-use super::{Editor, Space};
+use super::{Editor, Space, concept_pattern::Pattern};
 use bevy::{
     input::mouse::MouseScrollUnit,
     prelude::*,
@@ -99,6 +99,10 @@ pub(super) struct State {
     pub cursor: Option<Vec2>,
     pub saved_revision: u64,
     pub confirm_reload: bool,
+    pub detail_3d: bool,
+    pub detail_age: f32,
+    pub detail_orbit: Vec2,
+    pub detail_distance: f32,
 }
 impl Default for State {
     fn default() -> Self {
@@ -118,6 +122,10 @@ impl Default for State {
             cursor: None,
             saved_revision: 0,
             confirm_reload: false,
+            detail_3d: false,
+            detail_age: 1.,
+            detail_orbit: Vec2::new(0.65, 0.48),
+            detail_distance: 1.,
         }
     }
 }
@@ -147,6 +155,9 @@ pub(super) enum Action {
     GoSource,
     AdjustPlant(PlantField, f64),
     Tint([u8; 3]),
+    SurfacePattern(Pattern),
+    DetailView(bool),
+    DetailAge(f32),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlantField {
@@ -637,6 +648,9 @@ impl State {
         match a {
             Action::Tab(s) => self.switch(e, s, size),
             Action::Tool(t) => {
+                if space == Space::Detail {
+                    self.detail_3d = false;
+                }
                 self.tool = t;
                 self.drag = None;
                 self.wire = None;
@@ -695,7 +709,13 @@ impl State {
                 self.prune(&e.doc.model);
                 self.confirm_reload = false;
             }
-            Action::Fit => self.fit(&e.doc.model, space, size),
+            Action::Fit => {
+                self.fit(&e.doc.model, space, size);
+                if space == Space::Detail {
+                    self.detail_distance = 1.;
+                    self.detail_orbit = Vec2::new(0.65, 0.48);
+                }
+            }
             Action::Previous => self.cycle(e, false, size),
             Action::Next => self.cycle(e, true, size),
             Action::NewNote => self.open_editor(e, TextKind::NewNote),
@@ -747,6 +767,37 @@ impl State {
                 self.choose(Space::Concept, Some(Selection::Record(id)));
             }
             Action::AdjustPlant(f, delta) => self.adjust_plant(e, f, delta)?,
+            Action::DetailView(on) => {
+                self.detail_3d = on;
+                self.drag = None;
+                e.status = if on {
+                    "3D preview | drag to orbit, wheel to zoom"
+                } else {
+                    "Plan | select and drag to edit"
+                }
+                .into();
+            }
+            Action::DetailAge(age) => {
+                self.detail_age = age.clamp(0., 1.);
+            }
+            Action::SurfacePattern(pattern) => {
+                let id = self
+                    .choice_record(Space::Concept)
+                    .ok_or("Select a freeform surface")?;
+                let Some(Artifact::Surface { surface }) = e.doc.model.record(id) else {
+                    return Err("Select a freeform surface".into());
+                };
+                let mut surface = surface.clone();
+                surface.texture_ref = pattern.key();
+                self.change(
+                    e,
+                    Command::ReplaceRecord {
+                        id,
+                        item: Artifact::Surface { surface },
+                    },
+                )?;
+                e.status = "Concept pattern changed; no construction specification inferred".into();
+            }
             Action::Tint(tint) => {
                 let id = self
                     .choice_record(Space::Concept)
@@ -1180,6 +1231,18 @@ pub(super) fn input(
             WindowEvent::CursorMoved(ev) => {
                 let prev = pointer.cursor.replace(ev.position);
                 let local = ev.position - layout.canvas.min;
+                if e.doc.active == Space::Detail
+                    && state.detail_3d
+                    && (pointer.pan || pointer.canvas_press)
+                {
+                    if let Some(prev) = prev {
+                        let d = ev.position - prev;
+                        state.detail_orbit.x -= d.x * 0.007;
+                        state.detail_orbit.y =
+                            (state.detail_orbit.y + d.y * 0.006).clamp(0.12, 1.42);
+                    }
+                    continue;
+                }
                 if pointer.pan
                     && let Some(prev) = prev
                 {
@@ -1217,11 +1280,16 @@ pub(super) fn input(
                     }
                     pointer.canvas_press = layout.canvas.contains(cursor);
                     if pointer.canvas_press
+                        && !(e.doc.active == Space::Detail && state.detail_3d)
                         && let Err(err) = state.press(&mut e, local)
                     {
                         e.status = err;
                     }
                 } else if pointer.canvas_press {
+                    if e.doc.active == Space::Detail && state.detail_3d {
+                        pointer.canvas_press = false;
+                        continue;
+                    }
                     state.motion(&e, local);
                     if let Err(err) = state.release(&mut e, local) {
                         e.status = err;
@@ -1238,7 +1306,12 @@ pub(super) fn input(
                     } else {
                         ev.y
                     };
-                    state.zoom(e.doc.active, cursor - layout.canvas.min, amount);
+                    if e.doc.active == Space::Detail && state.detail_3d {
+                        state.detail_distance =
+                            (state.detail_distance * (-amount * 0.12).exp()).clamp(0.18, 3.0);
+                    } else {
+                        state.zoom(e.doc.active, cursor - layout.canvas.min, amount);
+                    }
                 }
             }
             WindowEvent::KeyboardFocusLost(_) => {
@@ -1312,6 +1385,7 @@ pub(super) fn seed(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), Stri
     let surface = s
         .choice_record(Space::Concept)
         .ok_or("Missing concept surface")?;
+    s.apply(e, Action::SurfacePattern(Pattern::Meadow), size)?;
     s.choose(Space::Concept, Some(Selection::Record(source)));
     s.apply(e, Action::DetailBirch, size)?;
     let first = s

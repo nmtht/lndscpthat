@@ -1,6 +1,8 @@
 //! Native graphical workspace presentation. Each workspace renders its own scene and inspector.
 use super::{
     Editor, Space,
+    concept_pattern::{self, Pattern},
+    detail_scene::DetailImage,
     visual::{self, Action, Layout, PlantField, Selection, State, TextKind, Tool},
 };
 use bevy::{prelude::*, window::PrimaryWindow};
@@ -326,11 +328,13 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ("Fit site", Action::Fit, false),
         ],
         Space::Detail => vec![
-            ("Select", Action::Tool(Tool::Pick), true),
+            ("Select", Action::Tool(Tool::Pick), !s.detail_3d),
             ("Add birch", Action::DetailBirch, false),
             ("Detail paving", Action::DetailPaving, false),
             ("Show source", Action::GoSource, false),
             ("Fit site", Action::Fit, false),
+            ("Plan", Action::DetailView(false), !s.detail_3d),
+            ("3D", Action::DetailView(true), s.detail_3d),
         ],
     };
     let mut x = 16.;
@@ -556,6 +560,21 @@ fn draw_plan(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2)
                     _ => Color::srgba(0.20, 0.44, 0.35, 0.30),
                 };
                 p.fill_polygon(parent, &points, size, appearance);
+                if space == Space::Concept
+                    && let Selection::Record(r) = target
+                    && let Some(Artifact::Surface { surface }) = model.record(r)
+                {
+                    let pattern = Pattern::from_key(surface.texture_ref.as_deref());
+                    for (a, b) in concept_pattern::strokes(
+                        pattern,
+                        &points,
+                        size,
+                        v.pan + s.preview_delta(target, space),
+                        v.zoom,
+                    ) {
+                        p.line(parent, a, b, 1.3, Color::srgba(0.94, 0.96, 0.76, 0.48));
+                    }
+                }
                 p.outline(parent, &points, true, if chosen { 3. } else { 1.8 }, color);
             }
             _ => {
@@ -594,7 +613,22 @@ fn draw_plan(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2)
                 if selected { 3. } else { 1.5 },
             );
             if space == Space::Concept {
-                p.circle(parent, q, radius * 0.16, PANEL, TEAL, 1.);
+                // Sketch canopy glyphs are visual intentions, not detailed model geometry.
+                // A fixed radial layout keeps them stable under pan/zoom and cheap to repaint.
+                let (lobes, offset, lobe) = match symbol.kind {
+                    ConceptKind::Tree => (7,0.43,0.40),
+                    ConceptKind::Shrub => (5,0.34,0.43),
+                    ConceptKind::PlantingMass => (10,0.52,0.26),
+                };
+                if radius>13. {
+                    for i in 0..lobes {
+                        let angle=(i as f32/lobes as f32)*std::f32::consts::TAU + *id as f32*0.17;
+                        let center=q+Vec2::from_angle(angle)*radius*offset;
+                        let green=if i%3==0 {Color::srgba(0.75,0.83,0.37,0.30)} else {Color::srgba(0.13,0.38,0.22,0.33)};
+                        p.circle(parent,center,radius*lobe,green,Color::srgba(0.75,0.91,0.62,0.25),1.);
+                    }
+                }
+                if symbol.kind!=ConceptKind::PlantingMass {p.circle(parent, q, (radius * 0.11).max(2.), PANEL, TEAL, 1.);}
                 p.text(
                     parent,
                     q.x - 65.,
@@ -1020,7 +1054,19 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     LIGHT,
                 );
                 label(p, parent, w, 87., "Independent planting instance");
-                label(p, parent, w, 109., "Grove birch model reference");
+                label(
+                    p,
+                    parent,
+                    w,
+                    109.,
+                    if !super::detail_scene::model_resolved(plant) {
+                        "Model unavailable | schematic bounds"
+                    } else if s.detail_3d {
+                        "Grove birch | live design size"
+                    } else {
+                        "Grove birch | switch to 3D preview"
+                    },
+                );
                 adjust_row(
                     p,
                     parent,
@@ -1112,7 +1158,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     132.,
                     w - 28.,
                     78.,
-                    "Choose a look now; material, pattern and construction belong to Detail.",
+                    "Choose a sketch look and generative texture. Exact material and construction belong to Detail.",
                     15.,
                     MUTE,
                 );
@@ -1137,7 +1183,22 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                         );
                     }
                 }
-                full(p, parent, w, 280., "Develop paving", Action::DetailPaving);
+                if space == Space::Concept {
+                    label(p, parent, w, 270., "Concept pattern (visual only)");
+                    for (i, pattern) in Pattern::ALL.into_iter().enumerate() {
+                        p.button(
+                            parent,
+                            14. + i as f32 * ((w - 28.) / 4.),
+                            292.,
+                            (w - 44.) / 4.,
+                            32.,
+                            pattern.label(),
+                            Action::SurfacePattern(pattern),
+                            pattern == Pattern::from_key(surface.texture_ref.as_deref()),
+                        );
+                    }
+                }
+                full(p, parent, w, 340., "Develop paving", Action::DetailPaving);
             }
             Artifact::Paving { paving } => {
                 p.text(
@@ -1258,12 +1319,79 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
     }
 }
 
+/// Native scene viewport. Image is aspect-fit to its fixed render target, never stretched.
+fn draw_detail_preview(
+    p: &mut Painter,
+    parent: Entity,
+    e: &Editor,
+    s: &State,
+    size: Vec2,
+    image: Handle<Image>,
+) {
+    let width = size.x.min((size.y - 65.).max(40.) * 4. / 3.);
+    let height = width * 3. / 4.;
+    let x = (size.x - width) * 0.5;
+    p.cmd.spawn((
+        ChildOf(parent),
+        rect(x, 0., width, height),
+        ImageNode::new(image),
+    ));
+    p.text(
+        parent,
+        16.,
+        8.,
+        size.x - 32.,
+        27.,
+        "3D DESIGN PREVIEW  /  drag to orbit  ·  wheel to zoom",
+        13.,
+        LIGHT,
+    );
+    let y = size.y - 58.;
+    p.block(parent, 0., y - 6., size.x, 66., PANEL);
+    let selected = e
+        .doc
+        .model
+        .record(s.choice_record(Space::Detail).unwrap_or_default());
+    let heading = match selected {
+        Some(Artifact::Plant { plant }) => format!(
+            "{} | growth preview: {:.0} years",
+            plant.species,
+            plant.growth_years as f32 * s.detail_age
+        ),
+        _ => "Growth preview | illustrative size interpolation".into(),
+    };
+    p.text(parent, 12., y, size.x - 24., 20., heading, 13., MUTE);
+    let w = ((size.x - 40.) / 5.).min(150.);
+    for (i, (name, age)) in [
+        ("Planting", 0.),
+        ("25%", 0.25),
+        ("50%", 0.5),
+        ("75%", 0.75),
+        ("Mature", 1.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p.button(
+            parent,
+            12. + i as f32 * (w + 3.),
+            y + 20.,
+            w,
+            30.,
+            name,
+            Action::DetailAge(age),
+            (s.detail_age - age).abs() < 0.001,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     mut commands: Commands,
     e: Res<Editor>,
     mut state: ResMut<State>,
     font: Res<StudioFont>,
+    detail_image: Res<DetailImage>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     camera: Single<Entity, With<Camera2d>>,
     old: Query<Entity, With<WorkspaceRoot>>,
@@ -1274,8 +1402,12 @@ pub(super) fn draw(
     if !state.views[e.doc.active as usize].initialized {
         state.fit(&e.doc.model, e.doc.active, layout.canvas.size());
     }
+    let mut render_state = state.clone();
+    // Orbit/distance belong to the offscreen camera; keep the UI tree stable during drag.
+    render_state.detail_orbit = Vec2::ZERO;
+    render_state.detail_distance = 0.;
     let key = RenderKey {
-        state: state.clone(),
+        state: render_state,
         space: e.doc.active,
         revision: e.doc.model.revision(),
         status: e.status.clone(),
@@ -1319,7 +1451,18 @@ pub(super) fn draw(
             layout.inspector.height(),
         );
     } else {
-        draw_plan(&mut p, canvas, &e, &state, layout.canvas.size());
+        if e.doc.active == Space::Detail && state.detail_3d {
+            draw_detail_preview(
+                &mut p,
+                canvas,
+                &e,
+                &state,
+                layout.canvas.size(),
+                detail_image.0.clone(),
+            );
+        } else {
+            draw_plan(&mut p, canvas, &e, &state, layout.canvas.size());
+        }
         plan_inspector(
             &mut p,
             inspector,

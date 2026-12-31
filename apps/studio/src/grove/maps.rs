@@ -162,7 +162,7 @@ pub(super) fn sky(sun: Vec3, cover: f32, warm: f32, daylight: f32) -> Image {
 
 // Box-filtered mip chain for square RGBA8 textures. Linear-space filtering for
 // sRGB channels keeps midtones stable while normal/ORM channels remain data.
-fn mip_chain(im: &mut Image) {
+pub(crate) fn mip_chain(im: &mut Image) {
     let n = im.texture_descriptor.size.width as usize;
     if n != im.texture_descriptor.size.height as usize || !n.is_power_of_two() {
         return;
