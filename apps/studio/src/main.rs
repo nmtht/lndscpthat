@@ -18,7 +18,7 @@ fn main() -> AppExit {
     }
     if matches!(
         args[0].as_str(),
-        "--birch-shot" | "--grove-shot" | "--grove-gallery"
+        "--birch-shot" | "--grove-shot" | "--grove-gallery" | "--grove-motion" | "--grove-quality"
     ) {
         return match grove::ShotConfig::from_args(&args) {
             Ok(config) => grove::run(Some(config)),

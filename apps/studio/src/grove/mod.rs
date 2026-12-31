@@ -1,13 +1,19 @@
+mod atmosphere;
 mod fern;
+mod graphics;
 mod maps;
 mod panel;
 mod planting;
+mod precipitation;
 mod tree;
 
 use bevy::{
     app::ScheduleRunnerPlugin,
     camera::{Exposure, Hdr, RenderTarget, ScalingMode},
-    core_pipeline::tonemapping::Tonemapping,
+    core_pipeline::{
+        prepass::{DepthPrepass, NormalPrepass},
+        tonemapping::Tonemapping,
+    },
     light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, Skybox},
     pbr::ScreenSpaceAmbientOcclusion,
     prelude::*,
@@ -31,6 +37,8 @@ struct Weather {
     season: i32,        // 0..364, Jan 1 = 0 (northern temperate)
     precipitation: i32, // 0 none, 1 rain, 2 snow
     shadow: bool,
+    wind: i32,      // cloud wind, 0..10
+    intensity: i32, // precipitation intensity, 0..10
 }
 impl Default for Weather {
     fn default() -> Self {
@@ -43,6 +51,8 @@ impl Default for Weather {
             season: 175,
             precipitation: 0,
             shadow: true,
+            wind: 5,
+            intensity: 7,
         }
     }
 }
@@ -71,15 +81,22 @@ impl Weather {
             "rain" => {
                 w.precipitation = 1;
                 w.minutes = 14 * 60;
-                w.cover = 10;
-                w.fog = 6;
+                w.cover = 8;
+                w.fog = 2;
+                w.intensity = 8;
             }
             "snow" => {
                 w.season = 340;
                 w.precipitation = 2;
                 w.minutes = 13 * 60;
-                w.cover = 9;
-                w.fog = 6;
+                w.cover = 8;
+                w.fog = 3;
+                w.intensity = 7;
+            }
+            "clouds" => {
+                w.minutes = 15 * 60;
+                w.cover = 6;
+                w.wind = 7;
             }
             "night" => {
                 w.minutes = 22 * 60;
@@ -99,6 +116,7 @@ struct Shot {
 struct CaptureStage {
     path: PathBuf,
     weather: Weather,
+    quality: Option<graphics::GraphicsSettings>,
 }
 #[derive(Resource, Clone)]
 pub(super) struct ShotConfig {
@@ -107,6 +125,7 @@ pub(super) struct ShotConfig {
     warmup: u32,
     width: u32,
     height: u32,
+    force_cloud_motion: bool,
 }
 #[derive(Resource, Default)]
 struct CaptureState {
@@ -119,7 +138,21 @@ impl ShotConfig {
     pub fn from_args(args: &[String]) -> Result<Self, String> {
         let legacy = args.first().is_some_and(|x| x == "--birch-shot");
         let gallery = args.first().is_some_and(|x| x == "--grove-gallery");
-        let view_name = if legacy {
+        let motion = args.first().is_some_and(|x| x == "--grove-motion");
+        let quality_gallery = args.first().is_some_and(|x| x == "--grove-quality");
+        let motion_kind = args.get(2).map(String::as_str).unwrap_or("clouds");
+        if motion && !matches!(motion_kind, "clouds" | "rain") {
+            return Err("grove-motion expects clouds or rain".into());
+        }
+        let view_name = if quality_gallery {
+            Some("ground")
+        } else if motion {
+            Some(if motion_kind == "clouds" {
+                "sky"
+            } else {
+                "ground"
+            })
+        } else if legacy {
             None
         } else if gallery {
             args.get(2).map(String::as_str)
@@ -131,14 +164,58 @@ impl ShotConfig {
             Some("top") => 1,
             Some("overview") => 2,
             Some("detail") => 3,
+            Some("sky") => 4,
             Some(v) => return Err(format!("unknown view {v}")),
         };
         let weather = |name: &str| {
             Weather::preset(name).ok_or_else(|| {
-                format!("unknown grove preset {name}; spring|summer|autumn|winter|rain|snow|night")
+                format!("unknown grove preset {name}; spring|summer|autumn|winter|rain|snow|night|clouds")
             })
         };
-        let stages = if gallery {
+        let stages = if quality_gallery {
+            let directory = args
+                .get(1)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("benchmarks/output"));
+            std::fs::create_dir_all(&directory)
+                .map_err(|e| format!("creating quality directory: {e}"))?;
+            let levels: Vec<&str> = if args.len() > 2 {
+                args[2..].iter().map(String::as_str).collect()
+            } else {
+                vec!["low", "medium", "high"]
+            };
+            levels
+                .into_iter()
+                .map(|name| {
+                    let level = match name {
+                        "low" => 0,
+                        "medium" => 1,
+                        "high" => 2,
+                        _ => return Err(format!("unknown quality {name}")),
+                    };
+                    Ok(CaptureStage {
+                        path: directory.join(format!("grove-quality-{name}.png")),
+                        weather: Weather::preset("summer").unwrap(),
+                        quality: Some(graphics::GraphicsSettings::preset(level)),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?
+        } else if motion {
+            let directory = args
+                .get(1)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("benchmarks/output"));
+            std::fs::create_dir_all(&directory)
+                .map_err(|e| format!("creating motion directory: {e}"))?;
+            let weather = weather(motion_kind)?;
+            (0..3)
+                .map(|i| CaptureStage {
+                    path: directory.join(format!("grove-{motion_kind}-{i}.png")),
+                    weather: weather.clone(),
+                    quality: None,
+                })
+                .collect()
+        } else if gallery {
             let directory = args
                 .get(1)
                 .map(PathBuf::from)
@@ -156,6 +233,7 @@ impl ShotConfig {
                     Ok(CaptureStage {
                         path: directory.join(format!("grove-{name}.png")),
                         weather: weather(name)?,
+                        quality: None,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?
@@ -175,13 +253,14 @@ impl ShotConfig {
             vec![CaptureStage {
                 path,
                 weather: weather(preset)?,
+                quality: None,
             }]
         };
         let warmup = std::env::var("GROVE_WARMUP")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(32)
-            .clamp(12, 240);
+            .clamp(6, 240);
         let dimension = |name: &str, default: u32| {
             std::env::var(name)
                 .ok()
@@ -195,14 +274,26 @@ impl ShotConfig {
             warmup,
             width: dimension("GROVE_WIDTH", 1280),
             height: dimension("GROVE_HEIGHT", 800),
+            force_cloud_motion: motion && motion_kind == "clouds",
         })
     }
 }
 pub fn run(shot: Option<ShotConfig>) -> AppExit {
     let mut app = App::new();
+    let (mut graphics, storage) = graphics::initial(shot.is_some());
+    if let Some(q) = shot
+        .as_ref()
+        .and_then(|c| c.stages.first().and_then(|s| s.quality))
+    {
+        graphics = q;
+    }
+    if shot.as_ref().is_some_and(|c| c.force_cloud_motion) && graphics.clouds == 0 {
+        graphics.clouds = 1;
+    }
     if let Some(config) = shot {
         let mut view = panel::View::with_mode(config.view);
         view.hide = std::env::var("GROVE_UI").as_deref() != Ok("1");
+        view.graphics_tab = std::env::var("GROVE_GRAPHICS_UI").as_deref() == Ok("1");
         app.add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -221,11 +312,11 @@ pub fn run(shot: Option<ShotConfig>) -> AppExit {
         .insert_resource(view)
         .insert_resource(config)
         .init_resource::<CaptureState>()
-        .add_systems(Update, capture);
+        .add_systems(Update, capture.after(precipitation::update));
     } else {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "lndscpthat!   /   Grove • 30 × 30 m".into(),
+                title: "landscapethat / Grove • 30 × 30 m".into(),
                 resolution: WindowResolution::new(1440, 900),
                 ..default()
             }),
@@ -234,7 +325,10 @@ pub fn run(shot: Option<ShotConfig>) -> AppExit {
         .init_resource::<Weather>()
         .init_resource::<panel::View>();
     }
-    app.add_plugins(bevy::diagnostic::FrameTimeDiagnosticsPlugin::default())
+    atmosphere::install(&mut app);
+    app.insert_resource(graphics)
+        .insert_resource(storage)
+        .add_plugins(bevy::diagnostic::FrameTimeDiagnosticsPlugin::default())
         .insert_resource(GlobalAmbientLight::NONE)
         .insert_resource(DirectionalLightShadowMap { size: 2048 })
         .add_systems(Startup, (scene, panel::setup))
@@ -242,11 +336,15 @@ pub fn run(shot: Option<ShotConfig>) -> AppExit {
             Update,
             (
                 panel::controls,
+                atmosphere::tick,
+                graphics::apply,
                 lighting,
                 planting::seasons,
                 panel::update,
+                atmosphere::clouds,
+                precipitation::update,
                 panel::update_metrics,
-                precipitation,
+                graphics::save,
             )
                 .chain(),
         )
@@ -272,7 +370,7 @@ fn scene(
         "Grove generated scene in {:.2}s • {unique} unique meshes • {unique_triangles} unique triangles",
         started.elapsed().as_secs_f32()
     );
-    spawn_precipitation(&mut commands, &mut meshes, &mut materials);
+    precipitation::spawn(&mut commands, &mut meshes, &mut materials);
     commands.spawn((
         DirectionalLight::default(),
         CascadeShadowConfigBuilder {
@@ -333,6 +431,7 @@ struct SkyState {
 fn lighting(
     mut commands: Commands,
     w: Res<Weather>,
+    quality: Res<graphics::GraphicsSettings>,
     time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
     mut camera: Single<
@@ -357,7 +456,7 @@ fn lighting(
     let sky_brightness = (12500. * altitude.sqrt() + 250. * twilight).max(0.65);
     let ibl = (18500. * day + 700. * twilight + 0.9) * (w.ibl as f32 / 5.);
     let (entity, sky, environment, generated, exposure) = &mut *camera;
-    if w.is_changed() {
+    if w.is_changed() || quality.is_changed() {
         let direct = (95000. * altitude.sqrt()) * (1. - 0.93 * cloud.powf(1.7));
         let moon = direction.y < -0.07;
         sun.0.illuminance = if moon {
@@ -365,7 +464,7 @@ fn lighting(
         } else {
             direct
         };
-        sun.0.shadow_maps_enabled = w.shadow;
+        sun.0.shadow_maps_enabled = w.shadow && quality.shadow != 0;
         sun.0.color = if moon {
             Color::srgb(0.64, 0.76, 1.)
         } else {
@@ -391,17 +490,25 @@ fn lighting(
         cam.insert(DistanceFog {
             color: Color::linear_rgb(fog_color.x, fog_color.y, fog_color.z),
             falloff: FogFalloff::ExponentialSquared {
-                density: w.fog as f32 * 0.0048 + if w.precipitation != 0 { 0.003 } else { 0. },
+                density: w.fog as f32 * 0.0030 + if w.precipitation != 0 { 0.0012 } else { 0. },
             },
             ..default()
         });
-        if w.ao > 0 {
-            cam.insert(ScreenSpaceAmbientOcclusion {
-                radius: w.ao as f32 * 0.13,
-                ..default()
-            });
+        if w.ao > 0 && quality.ao != 0 {
+            cam.insert((
+                DepthPrepass,
+                NormalPrepass,
+                ScreenSpaceAmbientOcclusion {
+                    radius: w.ao as f32 * 0.13,
+                    ..default()
+                },
+            ));
         } else {
-            cam.remove::<ScreenSpaceAmbientOcclusion>();
+            cam.remove::<ScreenSpaceAmbientOcclusion>()
+                .remove::<NormalPrepass>();
+            if quality.aa != 2 {
+                cam.remove::<DepthPrepass>();
+            }
         }
     }
     let key = sky_key(&w);
@@ -437,92 +544,13 @@ fn lighting(
             },
         ));
 }
-#[derive(Component)]
-struct Precipitation {
-    kind: i32,
-    layer: i32,
-}
-fn spawn_precipitation(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-) {
-    let mut rng = 32176u32;
-    let mut random = || {
-        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-        (rng >> 8) as f32 / 16777216.
-    };
-    for kind in [1, 2] {
-        let mut batch = tree::Batch::default();
-        let count = if kind == 1 { 1800 } else { 850 };
-        for _ in 0..count {
-            let p = Vec3::new(random() * 32. - 16., random() * 12., random() * 32. - 16.);
-            if kind == 1 {
-                let d = Vec3::new(0.04, -0.23 - random() * 0.10, 0.015);
-                let width = 0.005 + random() * 0.004;
-                for side in [Vec3::X * width, Vec3::Z * width] {
-                    batch.triangle(p - side, p + side, p + d, [Vec3::ONE; 3]);
-                }
-            } else {
-                let size = 0.012 + random() * 0.019;
-                batch.leaf(p, Vec3::Y * size * 2., Vec3::X * size, Vec3::ONE);
-                batch.leaf(p, Vec3::Y * size * 2., Vec3::Z * size, Vec3::ONE);
-            }
-        }
-        let mesh = meshes.add(batch.mesh());
-        let material = materials.add(StandardMaterial {
-            base_color: if kind == 1 {
-                Color::srgba(0.58, 0.69, 0.81, 0.34)
-            } else {
-                Color::srgba(0.95, 0.97, 1., 0.84)
-            },
-            double_sided: true,
-            cull_mode: None,
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            ..default()
-        });
-        for layer in 0..3 {
-            commands.spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                Visibility::Hidden,
-                Transform::default(),
-                Precipitation { kind, layer },
-                NotShadowCaster,
-            ));
-        }
-    }
-}
-fn precipitation(
-    w: Res<Weather>,
-    t: Res<Time<Real>>,
-    mut q: Query<(&Precipitation, &mut Transform, &mut Visibility)>,
-) {
-    for (p, mut tr, mut v) in &mut q {
-        let active = p.kind == w.precipitation;
-        *v = if active {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if active {
-            let speed = if p.kind == 1 { 8.8 } else { 0.85 };
-            tr.translation.y =
-                (-t.elapsed_secs() * speed).rem_euclid(12.) + p.layer as f32 * 12. - 12.;
-            tr.translation.x = if p.kind == 1 {
-                0.
-            } else {
-                (t.elapsed_secs() * 0.4).sin() * 0.5
-            };
-        }
-    }
-}
 fn capture(
     mut cmd: Commands,
     target: Res<Shot>,
     config: Res<ShotConfig>,
     time: Res<Time<Real>>,
+    simulation: Res<atmosphere::Simulation>,
+    quality: Res<graphics::GraphicsSettings>,
     garden: Res<planting::Garden>,
     mut state: ResMut<CaptureState>,
 ) {
@@ -551,8 +579,8 @@ fn capture(
         println!(
             "grove {} frame wall ms p50={:.2} p95={:.2} ({} samples); {} trees {} grass clumps {} ferns {} shrubs",
             stage.path.display(),
-            samples[samples.len() / 2],
-            samples[(samples.len() - 1) * 95 / 100],
+            quantile(samples, 0.5),
+            quantile(samples, 0.95),
             samples.len(),
             garden.trees,
             garden.grass,
@@ -560,6 +588,15 @@ fn capture(
             garden.shrubs
         );
     }
+    println!(
+        "Grove capture {} simulation {:.2}s cloud offset {:.4},{:.4} wetness {:.2} graphics {:?}",
+        stage.path.display(),
+        simulation.elapsed,
+        simulation.cloud_offset.x,
+        simulation.cloud_offset.y,
+        simulation.wetness,
+        *quality
+    );
     state.waiting = true;
     cmd.spawn(Screenshot::image(target.image.clone()))
         .observe(save_to_disk(stage.path.clone()))
@@ -568,7 +605,8 @@ fn capture(
              config: Res<ShotConfig>,
              mut state: ResMut<CaptureState>,
              mut w: ResMut<Weather>,
-             mut taa: Single<&mut bevy::anti_alias::taa::TemporalAntiAliasing>,
+             mut graphics: ResMut<graphics::GraphicsSettings>,
+             mut taa: Query<&mut bevy::anti_alias::taa::TemporalAntiAliasing, With<Camera3d>>,
              mut exit: MessageWriter<AppExit>| {
                 if state.stage + 1 == config.stages.len() {
                     exit.write(AppExit::Success);
@@ -576,7 +614,12 @@ fn capture(
                 }
                 state.stage += 1;
                 *w = config.stages[state.stage].weather.clone();
-                taa.reset = true;
+                if let Some(q) = config.stages[state.stage].quality {
+                    *graphics = q;
+                }
+                for mut taa in &mut taa {
+                    taa.reset = true;
+                }
                 state.frame = 0;
                 state.waiting = false;
                 state.samples.clear();
@@ -584,6 +627,12 @@ fn capture(
         );
 }
 
+fn quantile(sorted: &[f32], p: f32) -> f32 {
+    let i = (sorted.len() - 1) as f32 * p.clamp(0., 1.);
+    let lo = i.floor() as usize;
+    let hi = i.ceil() as usize;
+    sorted[lo] + (sorted[hi] - sorted[lo]) * i.fract()
+}
 #[cfg(test)]
 mod tests {
     use super::*;

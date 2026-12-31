@@ -47,7 +47,7 @@ impl Rng {
         a + (b - a) * self.next()
     }
 }
-fn path_x(z: f32) -> f32 {
+pub(super) fn path_x(z: f32) -> f32 {
     (z * 0.17).sin() * 1.85 + 0.3 * (z * 0.39).sin()
 }
 fn path_distance(x: f32, z: f32) -> f32 {
@@ -366,11 +366,13 @@ pub(super) fn spawn(
                 Mesh3d(wood.clone()),
                 MeshMaterial3d(evergreen_wood.clone()),
                 transform,
+                VisibilityRange::abrupt(0., 120.),
             ));
             commands.spawn((
                 Mesh3d(needles.clone()),
                 MeshMaterial3d(evergreen_mat.clone()),
                 transform,
+                VisibilityRange::abrupt(0., 120.),
             ));
         };
     // Low-cost backdrop, not counted as plants in the 30m × 30m plot.
@@ -397,11 +399,17 @@ pub(super) fn spawn(
                 continue;
             }
             let (bark, foliage, snow) = &variants[i % 4][2];
-            commands.spawn((Mesh3d(bark.clone()), MeshMaterial3d(wood.clone()), t));
+            commands.spawn((
+                Mesh3d(bark.clone()),
+                MeshMaterial3d(wood.clone()),
+                t,
+                VisibilityRange::abrupt(0., 120.),
+            ));
             commands.spawn((
                 Mesh3d(snow.clone()),
                 MeshMaterial3d(snow_material.clone()),
                 t,
+                VisibilityRange::abrupt(0., 120.),
                 SnowCover,
                 Visibility::Hidden,
             ));
@@ -410,6 +418,7 @@ pub(super) fn spawn(
                     Mesh3d(m.clone()),
                     MeshMaterial3d(leaves.clone()),
                     t,
+                    VisibilityRange::abrupt(0., 120.),
                     LeafGroup(j),
                 ));
             }
@@ -534,6 +543,7 @@ pub(super) fn spawn(
                 commands.spawn((
                     Mesh3d(stone_mesh.clone()),
                     MeshMaterial3d(stone.clone()),
+                    VisibilityRange::abrupt(0., 55.),
                     Transform::from_translation(position(x, z))
                         .with_rotation(Quat::from_rotation_y(rng.next() * std::f32::consts::TAU))
                         .with_scale(Vec3::new(
@@ -564,6 +574,7 @@ pub(super) fn spawn(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn seasons(
     w: Res<Weather>,
+    simulation: Res<atmosphere::Simulation>,
     garden: Res<Garden>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -582,14 +593,15 @@ pub(super) fn seasons(
             With<SnowCover>,
         )>,
     >,
-    mut prev: Local<Option<(i32, i32)>>,
+    mut prev: Local<Option<(i32, i32, i32)>>,
 ) {
-    let key = (w.season, w.precipitation);
+    let key = (w.season, w.precipitation, simulation.wet_bucket());
     if *prev == Some(key) {
         return;
     }
     *prev = Some(key);
-    let p = phenology(w.season, w.precipitation);
+    let mut p = phenology(w.season, w.precipitation);
+    p.wet = simulation.wet_bucket() as f32 / 20.;
     for h in &garden.ground {
         if let Some(mut mesh) = meshes.get_mut(h)
             && let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
@@ -607,7 +619,8 @@ pub(super) fn seasons(
         let autumn = Vec3::new(0.80, 0.46, 0.045);
         let c = summer.lerp(autumn, p.autumn) * (1. - p.wet * 0.2);
         m.base_color = Color::linear_rgb(c.x, c.y, c.z);
-        m.perceptual_roughness = 0.78 - p.wet * 0.3;
+        m.perceptual_roughness = 0.78 - p.wet * 0.34;
+        m.reflectance = 0.24 + p.wet * 0.12;
     }
     for (leaf, grass, litter, snow, mut v) in &mut seasonal {
         let visible = if let Some(g) = leaf {
@@ -636,11 +649,13 @@ pub(super) fn seasons(
             let c =
                 green.lerp(golden, p.autumn.max(1. - p.leaf_fraction) * 0.75) * (1. - 0.22 * p.wet);
             m.base_color = Color::linear_rgb(c.x, c.y, c.z);
-            m.perceptual_roughness = 0.9 - p.wet * 0.32;
+            m.perceptual_roughness = 0.9 - p.wet * 0.37;
+            m.reflectance = 0.23 + p.wet * 0.12;
         }
     }
     if let Some(mut m) = materials.get_mut(&garden.wood) {
-        m.perceptual_roughness = 1. - p.wet * 0.33;
+        m.perceptual_roughness = 1. - p.wet * 0.40;
+        m.reflectance = 0.5 + p.wet * 0.08;
         m.base_color = Color::linear_rgb(1. - p.wet * 0.25, 1. - p.wet * 0.25, 1. - p.wet * 0.24);
     }
     if let Some(mut m) = materials.get_mut(&garden.ground_material) {
@@ -655,7 +670,8 @@ pub(super) fn seasons(
         m.normal_map_texture = source.normal_map_texture.clone();
         m.occlusion_texture = source.occlusion_texture.clone();
         m.metallic_roughness_texture = source.metallic_roughness_texture.clone();
-        m.perceptual_roughness = 0.97 - p.wet * 0.51;
+        m.perceptual_roughness = 0.97 - p.wet * 0.71;
+        m.reflectance = 0.30 + p.wet * 0.24;
     }
 }
 #[cfg(test)]

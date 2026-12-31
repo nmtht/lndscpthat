@@ -9,6 +9,7 @@ pub(super) struct View {
     center: Vec3,
     mode: u8,
     pub(super) hide: bool,
+    pub(super) graphics_tab: bool,
 }
 impl Default for View {
     fn default() -> Self {
@@ -21,6 +22,7 @@ impl View {
             1 => (0., std::f32::consts::FRAC_PI_2, 39., Vec3::ZERO),
             2 => (0.62, 0.70, 38., Vec3::Y * 3.),
             3 => (0.71, -0.08, 8.5, Vec3::new(-4., 2.8, 5.)),
+            4 => (0.11, -0.43, 24., Vec3::new(0., 13., -11.)),
             _ => (0.11, -0.075, 14.7, Vec3::new(0., 2.8, -5.)),
         };
         Self {
@@ -30,6 +32,7 @@ impl View {
             center,
             mode,
             hide: false,
+            graphics_tab: false,
         }
     }
 }
@@ -39,7 +42,9 @@ pub(super) enum Action {
     Preset(i32),
     Month(i32),
     Slider(usize),
-    Shadow,
+    Graphics,
+    QualityPreset(u8),
+    QualityOption(usize, u8),
     Hide,
     Reset,
 }
@@ -179,7 +184,9 @@ fn normalized(i: usize, w: &Weather) -> f32 {
         2 => w.fog as f32 / 10.,
         3 => w.ibl as f32 / 10.,
         4 => w.ao as f32 / 10.,
-        _ => w.season as f32 / 364.,
+        5 => w.season as f32 / 364.,
+        6 => w.wind as f32 / 10.,
+        _ => w.intensity as f32 / 10.,
     }
 }
 fn readout(i: usize, w: &Weather) -> String {
@@ -189,7 +196,9 @@ fn readout(i: usize, w: &Weather) -> String {
         2 => format!("{}%", w.fog * 10),
         3 => format!("{}%", w.ibl * 20),
         4 => format!("{:.2} м", w.ao as f32 * 0.13),
-        _ => date(w.season),
+        5 => date(w.season),
+        6 => format!("{}%", w.wind * 10),
+        _ => format!("{}%", w.intensity * 10),
     }
 }
 fn date(day: i32) -> String {
@@ -206,10 +215,12 @@ fn date(day: i32) -> String {
     }
     String::from("31 Дек")
 }
-fn active(a: Action, w: &Weather, v: &View) -> bool {
+fn active(a: Action, w: &Weather, v: &View, q: &graphics::GraphicsSettings) -> bool {
     match a {
         Action::Camera(i) => v.mode == i,
-        Action::Shadow => w.shadow,
+        Action::Graphics => v.graphics_tab,
+        Action::QualityPreset(level) => q.preset_index() == Some(level),
+        Action::QualityOption(field, level) => q.value(field) == level,
         Action::Preset(0) => w.cover < 2 && w.precipitation == 0,
         Action::Preset(1) => w.cover >= 2 && w.cover < 8 && w.precipitation == 0,
         Action::Preset(2) => w.cover >= 8 && w.precipitation == 0,
@@ -226,15 +237,18 @@ pub(super) fn update(
     face: Res<Face>,
     v: Res<View>,
     w: Res<Weather>,
+    q: Res<graphics::GraphicsSettings>,
+    simulation: Res<atmosphere::Simulation>,
     garden: Res<planting::Garden>,
     mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
-    mut previous_hide: Local<Option<bool>>,
+    mut previous_hide: Local<Option<(bool, bool)>>,
+    mut previous_wet: Local<Option<i32>>,
     mut values: Query<(&Readout, &mut Text), Without<Datum>>,
     mut fills: Query<(&Fill, &mut Node)>,
     mut buttons: Query<(&Action, &mut BackgroundColor), Without<Fill>>,
     mut data: Query<(&Datum, &mut Text), Without<Readout>>,
 ) {
-    if v.is_changed() {
+    if v.is_changed() || q.is_changed() {
         let dir = Vec3::new(
             v.pitch.cos() * v.yaw.sin(),
             v.pitch.sin(),
@@ -251,6 +265,7 @@ pub(super) fn update(
                 scaling_mode: ScalingMode::FixedVertical {
                     viewport_height: v.distance,
                 },
+                far: q.draw_distance(),
                 ..OrthographicProjection::default_3d()
             })
         } else {
@@ -261,7 +276,7 @@ pub(super) fn update(
                     57f32.to_radians()
                 },
                 near: 0.08,
-                far: 180.,
+                far: q.draw_distance(),
                 ..default()
             })
         };
@@ -273,28 +288,33 @@ pub(super) fn update(
         for (i, mut fill) in &mut fills {
             fill.width = percent(normalized(i.0, &w) * 100.);
         }
+    }
+    let wet = simulation.wet_bucket();
+    if w.is_changed() || *previous_wet != Some(wet) {
+        *previous_wet = Some(wet);
         for (d, mut text) in &mut data {
             if d.0 == 0 {
                 let p = planting::phenology(w.season, w.precipitation);
                 **text = format!(
-                    "Листва  {:02.0}%   Снег  {:02.0}%",
+                    "Листва {:02.0}%   Снег {:02.0}%   Влага {:02.0}%",
                     p.leaf_fraction * 100.,
-                    p.snow * 100.
+                    p.snow * 100.,
+                    simulation.wetness * 100.
                 );
             }
         }
     }
-    if w.is_changed() || v.is_changed() {
+    if w.is_changed() || v.is_changed() || q.is_changed() {
         for (a, mut color) in &mut buttons {
             if !matches!(a, Action::Slider(_)) {
-                color.0 = if active(*a, &w, &v) { ACTIVE } else { TILE };
+                color.0 = if active(*a, &w, &v, &q) { ACTIVE } else { TILE };
             }
         }
     }
-    if *previous_hide == Some(v.hide) {
+    if *previous_hide == Some((v.hide, v.graphics_tab)) {
         return;
     }
-    *previous_hide = Some(v.hide);
+    *previous_hide = Some((v.hide, v.graphics_tab));
     for e in &old {
         cmd.entity(e).despawn();
     }
@@ -311,20 +331,30 @@ pub(super) fn update(
         border_radius: default(),
         ..rect(0., 0., 0., 46.)
     });
-    ui.label(17., 10., "lndscpthat!  /  GROVE", 18., false);
-    for (i, t) in ["Уровень глаз", "Сверху", "Обзор", "Детали"]
+    ui.label(17., 10., "landscapethat / GROVE", 18., false);
+    for (i, t) in ["Уровень глаз", "Сверху", "Обзор", "Детали", "Небо"]
         .iter()
         .enumerate()
     {
         let action = Action::Camera(i as u8);
         ui.button(
-            rect(217. + i as f32 * 112., 7., 106., 32.),
+            rect(215. + i as f32 * 96., 7., 92., 32.),
             t,
             action,
-            active(action, &w, &v),
+            active(action, &w, &v, &q),
         );
     }
-    ui.button(rect(671., 7., 105., 32.), "Панели Tab", Action::Hide, false);
+    ui.button(
+        rect(699., 7., 100., 32.),
+        if v.graphics_tab {
+            "Атмосфера"
+        } else {
+            "Графика"
+        },
+        Action::Graphics,
+        v.graphics_tab,
+    );
+    ui.button(rect(805., 7., 105., 32.), "Панели Tab", Action::Hide, false);
     ui.panel(rect(16., 62., 226., 250.));
     ui.label(15., 12., "Лесной фрагмент", 18., false);
     ui.label(15., 42., "ТЕХНОДЕМО  /  900 м²", 11., true);
@@ -363,73 +393,112 @@ pub(super) fn update(
     ui.panel(Node {
         left: Val::Auto,
         right: px(16),
-        ..rect(0., 62., 290., 590.)
+        ..rect(0., 62., 290., 594.)
     });
-    ui.label(15., 13., "Атмосфера", 18., false);
-    ui.label(15., 41., "ПОГОДА", 11., true);
-    for (i, t) in ["Солнце", "Облака", "Хмуро", "Дождь", "Снег"]
+    if v.graphics_tab {
+        ui.label(15., 13., "Графика", 18., false);
+        ui.label(15., 41., "ПРЕСЕТЫ", 11., true);
+        for (i, t) in ["Низкие", "Средние", "Высокие"].iter().enumerate() {
+            let a = Action::QualityPreset(i as u8);
+            ui.button(
+                rect(12. + i as f32 * 89., 60., 84., 32.),
+                t,
+                a,
+                active(a, &w, &v, &q),
+            );
+        }
+        let rows: [(&str, &[&str]); 6] = [
+            ("Каскадные тени", &["Выкл", "1024", "2048", "4096"]),
+            ("Сглаживание", &["Выкл", "FXAA", "TAA"]),
+            ("Дальность отрисовки", &["60 м", "100 м", "180 м"]),
+            ("Облака", &["Статич.", "Движ.", "Деталь"]),
+            (
+                "Детализация растений (LOD)",
+                &["Низкая", "Средняя", "Высокая"],
+            ),
+            ("Контактное затенение AO", &["Выкл", "Вкл"]),
+        ];
+        for (field, (label, options)) in rows.iter().enumerate() {
+            let y = 110. + field as f32 * 68.;
+            ui.label(15., y, label, 13., true);
+            let width = 266. / options.len() as f32;
+            for (level, t) in options.iter().enumerate() {
+                let a = Action::QualityOption(field, level as u8);
+                ui.button(
+                    rect(12. + level as f32 * width, y + 23., width - 4., 31.),
+                    t,
+                    a,
+                    active(a, &w, &v, &q),
+                );
+            }
+        }
+        ui.label(15., 526., "Применяются сразу; сохраняются", 12., true);
+        ui.label(15., 547., "при изменении в обычном режиме.", 12., true);
+        ui.label(15., 570., "F10 / вкладка атмосферы", 11., true);
+    } else {
+        ui.label(15., 13., "Атмосфера", 18., false);
+        ui.label(15., 41., "ПОГОДА", 11., true);
+        for (i, t) in ["Солнце", "Облака", "Хмуро", "Дождь", "Снег"]
+            .iter()
+            .enumerate()
+        {
+            let a = Action::Preset(i as i32);
+            ui.button(
+                rect(12. + i as f32 * 54., 60., 51., 29.),
+                t,
+                a,
+                active(a, &w, &v, &q),
+            );
+        }
+        for (i, name) in [
+            (0, "Время суток"),
+            (1, "Облачность"),
+            (2, "Туман"),
+            (3, "Сила IBL"),
+            (4, "Радиус AO"),
+            (6, "Ветер облаков"),
+            (7, "Сила осадков"),
+        ]
         .iter()
         .enumerate()
-    {
-        let action = Action::Preset(i as i32);
+        {
+            ui.slider(name.0, 104. + i as f32 * 43., name.1, &w);
+        }
+        ui.label(15., 409., "СЕЗОННОСТЬ  /  ГОД", 11., true);
+        ui.slider(5, 428., "Дата", &w);
+        for (i, (t, d)) in [("Зима", 18), ("Весна", 127), ("Лето", 175), ("Осень", 278)]
+            .iter()
+            .enumerate()
+        {
+            let a = Action::Month(*d);
+            ui.button(
+                rect(12. + i as f32 * 67., 476., 64., 30.),
+                t,
+                a,
+                active(a, &w, &v, &q),
+            );
+        }
+        let p = planting::phenology(w.season, w.precipitation);
+        let id = ui.label(
+            15.,
+            516.,
+            &format!(
+                "Листва {:02.0}%   Снег {:02.0}%   Влага {:02.0}%",
+                p.leaf_fraction * 100.,
+                p.snow * 100.,
+                simulation.wetness * 100.
+            ),
+            11.,
+            true,
+        );
+        ui.cmd.entity(id).insert(Datum(0));
         ui.button(
-            rect(12. + i as f32 * 54., 60., 51., 29.),
-            t,
-            action,
-            active(action, &w, &v),
+            rect(12., 548., 266., 32.),
+            "Сбросить окружение",
+            Action::Reset,
+            false,
         );
     }
-    for (i, name) in [
-        "Время суток",
-        "Облачность",
-        "Туман",
-        "Сила IBL",
-        "Радиус AO",
-    ]
-    .iter()
-    .enumerate()
-    {
-        ui.slider(i, 104. + i as f32 * 49., name, &w);
-    }
-    ui.label(15., 357., "СЕЗОННОСТЬ  /  ГОД", 11., true);
-    ui.slider(5, 379., "Дата", &w);
-    for (i, (t, d)) in [("Зима", 18), ("Весна", 127), ("Лето", 175), ("Осень", 278)]
-        .iter()
-        .enumerate()
-    {
-        let a = Action::Month(*d);
-        ui.button(
-            rect(12. + i as f32 * 67., 431., 64., 30.),
-            t,
-            a,
-            active(a, &w, &v),
-        );
-    }
-    let p = planting::phenology(w.season, w.precipitation);
-    let id = ui.label(
-        15.,
-        472.,
-        &format!(
-            "Листва  {:02.0}%   Снег  {:02.0}%",
-            p.leaf_fraction * 100.,
-            p.snow * 100.
-        ),
-        12.,
-        true,
-    );
-    ui.cmd.entity(id).insert(Datum(0));
-    ui.button(
-        rect(12., 500., 266., 31.),
-        "Тени   •   вкл / выкл",
-        Action::Shadow,
-        w.shadow,
-    );
-    ui.button(
-        rect(12., 543., 266., 32.),
-        "Сбросить окружение",
-        Action::Reset,
-        false,
-    );
     ui.panel(Node {
         top: Val::Auto,
         bottom: px(0),
@@ -449,7 +518,9 @@ fn set_slider(i: usize, f: f32, w: &mut Weather) {
         2 => w.fog = (f * 10.).round() as i32,
         3 => w.ibl = (f * 10.).round() as i32,
         4 => w.ao = (f * 10.).round() as i32,
-        _ => w.season = (f * 364.).round() as i32,
+        5 => w.season = (f * 364.).round() as i32,
+        6 => w.wind = (f * 10.).round() as i32,
+        _ => w.intensity = (f * 10.).round() as i32,
     }
 }
 #[allow(clippy::too_many_arguments)]
@@ -463,10 +534,15 @@ pub(super) fn controls(
     time: Res<Time>,
     mut v: ResMut<View>,
     mut w: ResMut<Weather>,
+    mut q: ResMut<graphics::GraphicsSettings>,
     mut dragging: Local<Option<usize>>,
 ) {
     if keys.just_pressed(KeyCode::Tab) {
         v.hide = !v.hide;
+    }
+    if keys.just_pressed(KeyCode::F10) {
+        v.graphics_tab = !v.graphics_tab;
+        v.hide = false;
     }
     if !mouse.pressed(MouseButton::Left) {
         *dragging = None;
@@ -498,21 +574,34 @@ pub(super) fn controls(
                 Action::Reset => *w = default(),
                 Action::Camera(mode) => {
                     let hide = v.hide;
+                    let tab = v.graphics_tab;
                     *v = View::with_mode(mode);
                     v.hide = hide;
+                    v.graphics_tab = tab;
                 }
-                Action::Shadow => w.shadow = !w.shadow,
+                Action::Graphics => {
+                    v.graphics_tab = !v.graphics_tab;
+                }
+                Action::QualityPreset(level) => {
+                    *q = graphics::GraphicsSettings::preset(level);
+                }
+                Action::QualityOption(field, level) => {
+                    q.set(field, level);
+                }
                 Action::Preset(c) => {
                     let (cov, fog, precipitation) = match c {
                         0 => (0, 1, 0),
                         1 => (4, 2, 0),
-                        2 => (10, 4, 0),
-                        3 => (10, 6, 1),
-                        _ => (9, 6, 2),
+                        2 => (10, 3, 0),
+                        3 => (8, 2, 1),
+                        _ => (8, 3, 2),
                     };
                     w.cover = cov;
                     w.fog = fog;
                     w.precipitation = precipitation;
+                    if precipitation != 0 {
+                        w.intensity = if precipitation == 1 { 8 } else { 7 };
+                    }
                 }
                 Action::Month(day) => {
                     w.season = day;
