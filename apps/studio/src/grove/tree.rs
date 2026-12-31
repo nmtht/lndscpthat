@@ -3,7 +3,7 @@ use bevy::{asset::RenderAssetUsages, mesh::Indices, render::render_resource::Pri
 use std::f32::consts::TAU;
 
 #[derive(Default)]
-struct Batch {
+pub(super) struct Batch {
     p: Vec<[f32; 3]>,
     n: Vec<[f32; 3]>,
     uv: Vec<[f32; 2]>,
@@ -11,14 +11,17 @@ struct Batch {
     idx: Vec<u32>,
 }
 impl Batch {
-    fn vertex(&mut self, p: Vec3, n: Vec3, uv: [f32; 2], c: Vec3) {
+    pub(super) fn is_empty(&self) -> bool {
+        self.idx.is_empty()
+    }
+    pub(super) fn vertex(&mut self, p: Vec3, n: Vec3, uv: [f32; 2], c: Vec3) {
         self.p.push(p.into());
         self.n.push(n.into());
         self.uv.push(uv);
         self.c.push(c.extend(1.).into());
     }
-    fn mesh(self) -> Mesh {
-        let mut mesh = Mesh::new(
+    pub(super) fn mesh(self) -> Mesh {
+        Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
@@ -26,9 +29,37 @@ impl Batch {
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.n)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.c)
-        .with_inserted_indices(Indices::U32(self.idx));
-        mesh.generate_tangents().unwrap();
+        .with_inserted_indices(Indices::U32(self.idx))
+    }
+    fn bark_mesh(self) -> Mesh {
+        let mut mesh = self.mesh();
+        mesh.generate_tangents()
+            .expect("bark has nondegenerate UVs");
         mesh
+    }
+    pub(super) fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, colors: [Vec3; 3]) {
+        let k = self.p.len() as u32;
+        let n = (b - a).cross(c - a).normalize_or(Vec3::Y);
+        self.vertex(a, n, [0., 0.], colors[0]);
+        self.vertex(b, n, [1., 0.], colors[1]);
+        self.vertex(c, n, [0.5, 1.], colors[2]);
+        self.idx.extend([k, k + 1, k + 2]);
+    }
+    fn snow_caps(&self) -> Mesh {
+        let mut snow = Batch::default();
+        for tri in self.idx.as_chunks::<3>().0 {
+            let i = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+            if i.iter().all(|&j| self.n[j][1] > 0.48 && self.p[j][1] > 1.6) {
+                let pts = i.map(|j| {
+                    Vec3::from_array(self.p[j])
+                        + Vec3::from_array(self.n[j]) * 0.008
+                        + Vec3::Y * 0.004
+                });
+                let c = Vec3::new(0.82, 0.89, 0.96);
+                snow.triangle(pts[0], pts[1], pts[2], [c; 3]);
+            }
+        }
+        snow.mesh()
     }
     // Continuous tapered tube. Parallel transport keeps the bark seam stable.
     fn limb(&mut self, path: &[Vec3], radius: f32, sides: u32, white: f32) {
@@ -59,7 +90,16 @@ impl Batch {
             }
         }
     }
-    fn leaf(&mut self, p: Vec3, d: Vec3, w: Vec3, c: Vec3) {
+    pub(super) fn card(&mut self, p: Vec3, d: Vec3, w: Vec3, c: Vec3) {
+        let k = self.p.len() as u32;
+        let n = (w.cross(d).normalize_or_zero() + Vec3::Y * 0.2).normalize_or(Vec3::Y);
+        self.vertex(p - w, n, [0., 0.], c);
+        self.vertex(p + w, n, [1., 0.], c);
+        self.vertex(p + d + w, n, [1., 1.], c);
+        self.vertex(p + d - w, n, [0., 1.], c);
+        self.idx.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+    }
+    pub(super) fn leaf(&mut self, p: Vec3, d: Vec3, w: Vec3, c: Vec3) {
         let k = self.p.len() as u32;
         let n = (w.cross(d).normalize_or_zero() + Vec3::Y * 0.45).normalize_or(Vec3::Y);
         for (u, v) in [
@@ -77,17 +117,17 @@ impl Batch {
         }
     }
 }
-fn radial(a: f32) -> Vec3 {
+pub(super) fn radial(a: f32) -> Vec3 {
     Vec3::new(a.cos(), 0., a.sin())
 }
-pub(super) fn birch() -> [Mesh; 2] {
-    let mut seed = 7721u32;
+pub(super) const LEAF_GROUPS: usize = 8;
+pub(super) fn birch(mut seed: u32, detail: usize) -> (Mesh, [Mesh; LEAF_GROUPS], Mesh) {
     let mut rnd = || {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (seed >> 8) as f32 / 16777216.
     };
     let mut wood = Batch::default();
-    let mut leaves = Batch::default();
+    let mut leaves: [Batch; LEAF_GROUPS] = std::array::from_fn(|_| Batch::default());
     let trunk: Vec<_> = (0..=60)
         .map(|i| {
             let h = i as f32 * 0.2;
@@ -98,9 +138,15 @@ pub(super) fn birch() -> [Mesh; 2] {
             )
         })
         .collect();
-    wood.limb(&trunk, 0.176, 16, 1.);
-    for (i, &base) in trunk.iter().enumerate().take(60).skip(11) {
-        let t = (i - 11) as f32 / 49.;
+    wood.limb(&trunk, 0.176, [12, 9, 6][detail], 1.);
+    for (i, &base) in trunk
+        .iter()
+        .enumerate()
+        .take(58)
+        .skip(15)
+        .step_by([1, 2, 3][detail])
+    {
+        let t = (i - 15) as f32 / 45.;
         let a = i as f32 * 2.4 + rnd() * 0.56;
         let length = (0.45 + 2.94 * (1. - t.powf(1.8))) * (0.65 + 0.45 * rnd());
         let lift = length * (0.46 + rnd() * 0.48 + t * 0.65);
@@ -112,8 +158,8 @@ pub(super) fn birch() -> [Mesh; 2] {
                     + radial(a + 1.57) * f * (rnd() - 0.5) * 0.22
             })
             .collect();
-        wood.limb(&branch, 0.018 + length * 0.012, 8, 0.72);
-        for (j, &origin) in branch.iter().enumerate().skip(2) {
+        wood.limb(&branch, 0.018 + length * 0.012, [7, 5, 4][detail], 0.72);
+        for (j, &origin) in branch.iter().enumerate().skip(2).step_by([2, 2, 3][detail]) {
             let angle = a + if j % 2 == 0 { 1. } else { -1. } * (0.45 + rnd());
             let reach = (0.32 + rnd() * 0.94) * length.min(1.);
             let shoot: Vec<_> = (0..=6)
@@ -124,9 +170,9 @@ pub(super) fn birch() -> [Mesh; 2] {
                         + Vec3::Y * (reach * f * (1.2 - f) + rnd() * 0.08 * f)
                 })
                 .collect();
-            wood.limb(&shoot, 0.012, 5, 0.12);
-            for start in shoot.iter().skip(2) {
-                let span = 0.42 + rnd() * 1.4;
+            wood.limb(&shoot, 0.012, [5, 4, 3][detail], 0.12);
+            for start in shoot.iter().skip(2).step_by([1, 2, 2][detail]) {
+                let span = 0.34 + rnd() * 0.92;
                 let out = radial(angle + rnd() * 2. - 1.) * (0.23 + rnd() * 0.46);
                 let twig: Vec<_> = (0..=10)
                     .map(|s| {
@@ -137,20 +183,103 @@ pub(super) fn birch() -> [Mesh; 2] {
                             + radial(rnd() * TAU) * f * 0.046
                     })
                     .collect();
-                wood.limb(&twig, 0.004, 3, 0.);
+                if detail < 2 {
+                    wood.limb(&twig, 0.004, 3, 0.);
+                }
                 let tint =
-                    Vec3::new(0.05, 0.135, 0.014).lerp(Vec3::new(0.27, 0.45, 0.049), rnd() * 0.74);
-                for p in twig.iter().skip(1) {
-                    for _ in 0..2 {
+                    Vec3::new(0.38, 0.50, 0.30).lerp(Vec3::new(0.99, 0.91, 0.60), rnd() * 0.80);
+                for (leaf_index, p) in twig.iter().skip(1).step_by([1, 1, 2][detail]).enumerate() {
+                    for j in 0..[3, 3, 3][detail] {
                         let b = rnd() * TAU;
                         let d = (radial(b) - Vec3::Y * (rnd() * 1.7 - 0.38)).normalize()
-                            * (0.074 + 0.056 * rnd());
-                        let w = (radial(b + 1.571) + Vec3::Y * (rnd() - 0.5)) * 0.043;
-                        leaves.leaf(*p, d, w, tint * (0.46 + rnd() * 0.74));
+                            * (0.055 + 0.040 * rnd());
+                        let scale = [1.0, 1.57, 2.4][detail];
+                        let w = (radial(b + 1.571) + Vec3::Y * (rnd() - 0.5)) * 0.034 * scale;
+                        let group = (i + leaf_index + j) % LEAF_GROUPS;
+                        leaves[group].leaf(*p, d * scale, w, tint * (0.61 + rnd() * 0.39));
                     }
                 }
             }
         }
     }
-    [wood.mesh(), leaves.mesh()]
+    let snow = wood.snow_caps();
+    (wood.bark_mesh(), leaves.map(Batch::mesh), snow)
+}
+
+// Lightweight evergreen silhouette for context outside the measured plot.
+pub(super) fn spruce(mut seed: u32) -> [Mesh; 2] {
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as f32 / 16777216.
+    };
+    let mut wood = Batch::default();
+    let mut needles = Batch::default();
+    let trunk = (0..=24)
+        .map(|i| Vec3::new(i as f32 * 0.006, i as f32 * 0.61, 0.))
+        .collect::<Vec<_>>();
+    wood.limb(&trunk, 0.19, 7, 0.);
+    for level in 0..24 {
+        let t = level as f32 / 24.;
+        let height = 0.95 + t * 13.0;
+        let reach = 0.13 + 3.45 * (1. - t).powf(1.13);
+        let count = if t < 0.7 { 7 } else { 5 };
+        for branch in 0..count {
+            let angle =
+                (branch as f32 + random() * 0.79) * TAU / count as f32 + level as f32 * 0.93;
+            let dir = radial(angle);
+            let len = reach * (0.62 + random() * 0.58);
+            let origin = height + (random() - 0.5) * 0.82;
+            let droop = 0.18 + random() * 0.55;
+            let points = (0..=7)
+                .map(|j| {
+                    let f = j as f32 / 7.;
+                    Vec3::Y * origin + dir * len * f + Vec3::Y * (0.27 * f * f - droop * f)
+                })
+                .collect::<Vec<_>>();
+            wood.limb(&points, 0.026 * (1. - t) + 0.004, 4, 0.);
+            let cross = radial(angle + 1.57);
+            for (j, p) in points.iter().enumerate().skip(1) {
+                let f = j as f32 / 7.;
+                let span = (0.23 + len * 0.45) * (1. - f * 0.54);
+                let shade = Vec3::splat(0.65 + random() * 0.46);
+                for sign in [-1., 1.] {
+                    for k in 0..3 {
+                        let shift = k as f32 * 0.09;
+                        let lean = (random() - 0.54) * 1.6;
+                        let twig = (cross * sign * 0.65 + dir * 0.82 + Vec3::Y * lean) * span;
+                        let width = (cross * sign * 0.40 - dir * 0.34
+                            + Vec3::Y * (random() - 0.5) * 0.95)
+                            * span
+                            * 0.42;
+                        needles.card(
+                            *p - dir * shift + Vec3::Y * (random() - 0.5) * 0.27,
+                            twig,
+                            width,
+                            shade,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    [wood.mesh(), needles.mesh()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn triangle_count(mesh: &Mesh) -> usize {
+        mesh.indices().map_or(0, |i| i.len() / 3)
+    }
+    #[test]
+    fn lod_reduces_geometry() {
+        let counts: Vec<_> = (0..3)
+            .map(|lod| {
+                let (wood, leaves, _) = birch(7721, lod);
+                triangle_count(&wood) + leaves.iter().map(triangle_count).sum::<usize>()
+            })
+            .collect();
+        assert!(counts[0] > counts[1] * 2);
+        assert!(counts[1] > counts[2]);
+    }
 }

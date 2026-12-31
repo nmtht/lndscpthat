@@ -13,8 +13,20 @@ use render_3d::{LabConfig, RenderLabPlugin};
 use std::time::Duration;
 fn main() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || matches!(args[0].as_str(), "--birch" | "--birch-shot") {
-        return grove::run(args.first().is_some_and(|s| s == "--birch-shot"));
+    if args.is_empty() || matches!(args[0].as_str(), "--birch" | "--grove") {
+        return grove::run(None);
+    }
+    if matches!(
+        args[0].as_str(),
+        "--birch-shot" | "--grove-shot" | "--grove-gallery"
+    ) {
+        return match grove::ShotConfig::from_args(&args) {
+            Ok(config) => grove::run(Some(config)),
+            Err(e) => {
+                eprintln!("{e}");
+                AppExit::error()
+            }
+        };
     }
     if matches!(
         args.first().map(String::as_str),

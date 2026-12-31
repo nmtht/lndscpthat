@@ -1,35 +1,58 @@
 use super::*;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+
 #[derive(Resource)]
 pub(super) struct View {
     yaw: f32,
     pitch: f32,
     distance: f32,
+    center: Vec3,
     mode: u8,
-    hide: bool,
+    pub(super) hide: bool,
 }
 impl Default for View {
     fn default() -> Self {
+        Self::with_mode(0)
+    }
+}
+impl View {
+    pub(super) fn with_mode(mode: u8) -> Self {
+        let (yaw, pitch, distance, center) = match mode {
+            1 => (0., std::f32::consts::FRAC_PI_2, 39., Vec3::ZERO),
+            2 => (0.62, 0.70, 38., Vec3::Y * 3.),
+            3 => (0.71, -0.08, 8.5, Vec3::new(-4., 2.8, 5.)),
+            _ => (0.11, -0.075, 14.7, Vec3::new(0., 2.8, -5.)),
+        };
         Self {
-            yaw: 0.,
-            pitch: -0.14,
-            distance: 21.,
-            mode: 0,
+            yaw,
+            pitch,
+            distance,
+            center,
+            mode,
             hide: false,
         }
     }
 }
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Camera(u8),
     Preset(i32),
-    Change(usize, i32),
+    Month(i32),
+    Slider(usize),
     Shadow,
     Hide,
     Reset,
 }
 #[derive(Component)]
 pub(super) struct Panel;
+#[derive(Component)]
+pub(super) struct Readout(usize);
+#[derive(Component)]
+pub(super) struct Fill(usize);
+#[derive(Component)]
+pub(super) struct Datum(usize);
+#[derive(Component)]
+pub(super) struct Metrics;
 #[derive(Resource)]
 pub(super) struct Face(Handle<Font>);
 pub(super) fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
@@ -45,9 +68,10 @@ pub(super) fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
     .unwrap_or_default();
     commands.insert_resource(Face(font));
 }
-const DARK: Color = Color::srgb(0.119, 0.118, 0.126);
-const ACTIVE: Color = Color::srgb(0.39, 0.104, 0.336);
-const TILE: Color = Color::srgb(0.196, 0.191, 0.205);
+const DARK: Color = Color::srgba(0.075, 0.085, 0.083, 0.95);
+const ACTIVE: Color = Color::srgb(0.24, 0.43, 0.32);
+const TILE: Color = Color::srgb(0.15, 0.18, 0.172);
+const MUTE: Color = Color::srgb(0.67, 0.73, 0.69);
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -74,31 +98,29 @@ impl Canvas<'_, '_, '_> {
                 Panel,
                 node,
                 BackgroundColor(DARK),
-                BoxShadow::new(Color::BLACK.with_alpha(0.28), px(0), px(7), px(1), px(16)),
+                BoxShadow::new(Color::BLACK.with_alpha(0.34), px(0), px(7), px(1), px(16)),
             ))
             .id();
     }
-    fn label(&mut self, x: f32, y: f32, msg: &str, size: f32, muted: bool) {
-        self.cmd.spawn((
-            ChildOf(self.root),
-            Text::new(msg),
-            TextFont {
-                font: self.font.clone().into(),
-                font_size: FontSize::Px(size),
-                ..default()
-            },
-            TextColor(if muted {
-                Color::srgb(0.71, 0.69, 0.73)
-            } else {
-                Color::WHITE
-            }),
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(x),
-                top: px(y),
-                ..default()
-            },
-        ));
+    fn label(&mut self, x: f32, y: f32, msg: &str, size: f32, muted: bool) -> Entity {
+        self.cmd
+            .spawn((
+                ChildOf(self.root),
+                Text::new(msg),
+                TextFont {
+                    font: self.font.clone().into(),
+                    font_size: FontSize::Px(size),
+                    ..default()
+                },
+                TextColor(if muted { MUTE } else { Color::WHITE }),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(x),
+                    top: px(y),
+                    ..default()
+                },
+            ))
+            .id()
     }
     fn button(&mut self, node: Node, text: &str, action: Action, on: bool) {
         let id = self
@@ -115,64 +137,169 @@ impl Canvas<'_, '_, '_> {
             Text::new(text),
             TextFont {
                 font: self.font.clone().into(),
-                font_size: FontSize::Px(14.),
+                font_size: FontSize::Px(13.),
                 ..default()
             },
             TextColor(Color::WHITE),
         ));
     }
-    fn icon(&mut self, y: f32, rows: [u8; 5]) {
-        for (i, bits) in rows.iter().enumerate() {
-            for j in 0..5 {
-                if bits & (1 << j) != 0 {
-                    self.cmd.spawn((
-                        ChildOf(self.root),
-                        Node {
-                            border_radius: default(),
-                            ..rect(16. + j as f32 * 3., y + i as f32 * 3., 3., 3.)
-                        },
-                        BackgroundColor(Color::WHITE),
-                    ));
-                }
-            }
-        }
+    fn slider(&mut self, index: usize, y: f32, name: &str, w: &Weather) {
+        self.label(15., y, name, 13., true);
+        let id = self.label(153., y, &readout(index, w), 13., false);
+        self.cmd.entity(id).insert(Readout(index));
+        let id = self
+            .cmd
+            .spawn((
+                ChildOf(self.root),
+                rect(15., y + 21., 260., 19.),
+                BackgroundColor(TILE),
+                Action::Slider(index),
+            ))
+            .id();
+        self.cmd.spawn((
+            ChildOf(id),
+            Node {
+                width: percent(normalized(index, w) * 100.),
+                height: percent(100),
+                left: px(0),
+                top: px(0),
+                position_type: PositionType::Absolute,
+                border_radius: BorderRadius::all(px(5)),
+                ..default()
+            },
+            BackgroundColor(ACTIVE),
+            Fill(index),
+        ));
     }
 }
+fn normalized(i: usize, w: &Weather) -> f32 {
+    match i {
+        0 => w.minutes as f32 / 1439.,
+        1 => w.cover as f32 / 10.,
+        2 => w.fog as f32 / 10.,
+        3 => w.ibl as f32 / 10.,
+        4 => w.ao as f32 / 10.,
+        _ => w.season as f32 / 364.,
+    }
+}
+fn readout(i: usize, w: &Weather) -> String {
+    match i {
+        0 => format!("{:02}:{:02}", w.minutes / 60, w.minutes % 60),
+        1 => format!("{}%", w.cover * 10),
+        2 => format!("{}%", w.fog * 10),
+        3 => format!("{}%", w.ibl * 20),
+        4 => format!("{:.2} м", w.ao as f32 * 0.13),
+        _ => date(w.season),
+    }
+}
+fn date(day: i32) -> String {
+    let m = [
+        "Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек",
+    ];
+    let sizes = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut left = day.clamp(0, 364);
+    for (i, n) in sizes.iter().enumerate() {
+        if left < *n {
+            return format!("{:02} {}", left + 1, m[i]);
+        }
+        left -= n;
+    }
+    String::from("31 Дек")
+}
+fn active(a: Action, w: &Weather, v: &View) -> bool {
+    match a {
+        Action::Camera(i) => v.mode == i,
+        Action::Shadow => w.shadow,
+        Action::Preset(0) => w.cover < 2 && w.precipitation == 0,
+        Action::Preset(1) => w.cover >= 2 && w.cover < 8 && w.precipitation == 0,
+        Action::Preset(2) => w.cover >= 8 && w.precipitation == 0,
+        Action::Preset(3) => w.precipitation == 1,
+        Action::Preset(4) => w.precipitation == 2,
+        Action::Month(d) => (w.season - d).abs() < 28,
+        _ => false,
+    }
+}
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
     mut cmd: Commands,
     old: Query<Entity, With<Panel>>,
     face: Res<Face>,
     v: Res<View>,
     w: Res<Weather>,
+    garden: Res<planting::Garden>,
     mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
-    mut prev: Local<Option<(u8, bool)>>,
+    mut previous_hide: Local<Option<bool>>,
+    mut values: Query<(&Readout, &mut Text), Without<Datum>>,
+    mut fills: Query<(&Fill, &mut Node)>,
+    mut buttons: Query<(&Action, &mut BackgroundColor), Without<Fill>>,
+    mut data: Query<(&Datum, &mut Text), Without<Readout>>,
 ) {
-    let center = Vec3::Y * 6.;
     if v.is_changed() {
         let dir = Vec3::new(
             v.pitch.cos() * v.yaw.sin(),
             v.pitch.sin(),
             v.pitch.cos() * v.yaw.cos(),
         );
-        *cam.0 = Transform::from_translation(center + dir * v.distance)
-            .looking_at(center, if v.mode == 1 { Vec3::NEG_Z } else { Vec3::Y });
-        *cam.1 = if v.mode == 0 {
-            Projection::Perspective(default())
-        } else {
+        let mut eye = v.center + dir * v.distance;
+        if v.mode != 1 {
+            eye.y = eye.y.max(planting::altitude(eye.x, eye.z) + 0.6);
+        }
+        *cam.0 = Transform::from_translation(eye)
+            .looking_at(v.center, if v.mode == 1 { Vec3::NEG_Z } else { Vec3::Y });
+        *cam.1 = if v.mode == 1 {
             Projection::Orthographic(OrthographicProjection {
                 scaling_mode: ScalingMode::FixedVertical {
-                    viewport_height: v.distance * 0.8,
+                    viewport_height: v.distance,
                 },
                 ..OrthographicProjection::default_3d()
             })
+        } else {
+            Projection::Perspective(PerspectiveProjection {
+                fov: if v.mode == 2 {
+                    51f32.to_radians()
+                } else {
+                    57f32.to_radians()
+                },
+                near: 0.08,
+                far: 180.,
+                ..default()
+            })
         };
     }
-    if !w.is_changed() && *prev == Some((v.mode, v.hide)) {
+    if w.is_changed() {
+        for (i, mut label) in &mut values {
+            **label = readout(i.0, &w);
+        }
+        for (i, mut fill) in &mut fills {
+            fill.width = percent(normalized(i.0, &w) * 100.);
+        }
+        for (d, mut text) in &mut data {
+            if d.0 == 0 {
+                let p = planting::phenology(w.season, w.precipitation);
+                **text = format!(
+                    "Листва  {:02.0}%   Снег  {:02.0}%",
+                    p.leaf_fraction * 100.,
+                    p.snow * 100.
+                );
+            }
+        }
+    }
+    if w.is_changed() || v.is_changed() {
+        for (a, mut color) in &mut buttons {
+            if !matches!(a, Action::Slider(_)) {
+                color.0 = if active(*a, &w, &v) { ACTIVE } else { TILE };
+            }
+        }
+    }
+    if *previous_hide == Some(v.hide) {
         return;
     }
-    *prev = Some((v.mode, v.hide));
-    for id in &old {
-        cmd.entity(id).despawn();
+    *previous_hide = Some(v.hide);
+    for e in &old {
+        cmd.entity(e).despawn();
+    }
+    if v.hide {
+        return;
     }
     let mut ui = Canvas {
         cmd: &mut cmd,
@@ -184,87 +311,122 @@ pub(super) fn update(
         border_radius: default(),
         ..rect(0., 0., 0., 46.)
     });
-    ui.icon(15., [21, 14, 31, 14, 21]);
-    ui.label(42., 12., "lndscpthat!", 16., false);
-    for (i, s) in ["3D", "Сверху", "Аксо"].iter().enumerate() {
+    ui.label(17., 10., "lndscpthat!  /  GROVE", 18., false);
+    for (i, t) in ["Уровень глаз", "Сверху", "Обзор", "Детали"]
+        .iter()
+        .enumerate()
+    {
+        let action = Action::Camera(i as u8);
         ui.button(
-            rect(162. + i as f32 * 80., 7., 74., 32.),
-            s,
-            Action::Camera(i as u8),
-            v.mode == i as u8,
+            rect(217. + i as f32 * 112., 7., 106., 32.),
+            t,
+            action,
+            active(action, &w, &v),
         );
     }
-    ui.button(
-        rect(412., 7., 88., 32.),
-        "Вписать",
-        Action::Camera(v.mode),
+    ui.button(rect(671., 7., 105., 32.), "Панели Tab", Action::Hide, false);
+    ui.panel(rect(16., 62., 226., 250.));
+    ui.label(15., 12., "Лесной фрагмент", 18., false);
+    ui.label(15., 42., "ТЕХНОДЕМО  /  900 м²", 11., true);
+    ui.label(
+        15.,
+        75.,
+        &format!("Берёзы         {}", garden.trees),
+        14.,
         false,
     );
-    ui.button(
-        rect(508., 7., 112., 32.),
-        "Панели   Tab",
-        Action::Hide,
-        !v.hide,
+    ui.label(
+        15.,
+        100.,
+        &format!("Травы            {}", garden.grass),
+        14.,
+        false,
     );
-    if v.hide {
-        return;
-    }
-    ui.panel(rect(16., 62., 209., 206.));
-    ui.icon(16., [31, 0, 31, 0, 31]);
-    ui.label(43., 12., "Инструменты", 17., false);
-    ui.label(16., 53., "СОСТАВ СЦЕНЫ", 11., true);
-    ui.icon(81., [4, 14, 31, 4, 31]);
-    ui.label(43., 79., "Betula pendula", 15., false);
-    ui.icon(113., [0, 4, 10, 17, 31]);
-    ui.label(43., 111., "Поверхность", 15., false);
-    ui.label(16., 150., "ПКМ   /   Вращение", 13., true);
-    ui.label(16., 174., "Колесо   /   Масштаб", 13., true);
+    ui.label(
+        15.,
+        125.,
+        &format!("Папоротники   {}", garden.ferns),
+        14.,
+        false,
+    );
+    ui.label(
+        15.,
+        150.,
+        &format!("Кустарники     {}", garden.shrubs),
+        14.,
+        false,
+    );
+    ui.label(15., 187., "ПКМ   /   Вращение", 12., true);
+    ui.label(15., 206., "Колесо   /   Масштаб", 12., true);
+    ui.label(15., 225., "WASD   /   Перемещение", 12., true);
+
     ui.panel(Node {
         left: Val::Auto,
         right: px(16),
-        ..rect(0., 62., 262., 432.)
+        ..rect(0., 62., 290., 590.)
     });
-    ui.icon(16., [17, 14, 10, 14, 17]);
-    ui.label(43., 12., "Свойства", 17., false);
-    ui.label(15., 54., "НЕБО И ОСВЕЩЕНИЕ", 11., true);
-    for (i, s) in ["Ясно", "Облака", "Пасмурно"].iter().enumerate() {
-        let preset = [0, 4, 10][i];
+    ui.label(15., 13., "Атмосфера", 18., false);
+    ui.label(15., 41., "ПОГОДА", 11., true);
+    for (i, t) in ["Солнце", "Облака", "Хмуро", "Дождь", "Снег"]
+        .iter()
+        .enumerate()
+    {
+        let action = Action::Preset(i as i32);
         ui.button(
-            rect(12. + i as f32 * 80., 78., 76., 31.),
-            s,
-            Action::Preset(preset),
-            w.cover == preset,
+            rect(12. + i as f32 * 54., 60., 51., 29.),
+            t,
+            action,
+            active(action, &w, &v),
         );
     }
-    for (i, (s, val)) in [
-        ("Время", format!("{:02}:00", w.hour)),
-        ("Облака", format!("{}%", w.cover * 10)),
-        ("Туман", format!("{}", w.fog)),
-        ("HDRI", format!("{}%", w.ibl * 20)),
-        ("Радиус AO", format!("{:.2} м", w.ao as f32 * 0.15)),
+    for (i, name) in [
+        "Время суток",
+        "Облачность",
+        "Туман",
+        "Сила IBL",
+        "Радиус AO",
     ]
     .iter()
     .enumerate()
     {
-        let y = 124. + i as f32 * 42.;
-        ui.label(15., y + 6., s, 14., false);
-        ui.label(137., y + 6., val, 14., false);
-        ui.button(rect(98., y, 30., 30.), "−", Action::Change(i, -1), false);
-        ui.button(rect(218., y, 30., 30.), "+", Action::Change(i, 1), false);
+        ui.slider(i, 104. + i as f32 * 49., name, &w);
     }
+    ui.label(15., 357., "СЕЗОННОСТЬ  /  ГОД", 11., true);
+    ui.slider(5, 379., "Дата", &w);
+    for (i, (t, d)) in [("Зима", 18), ("Весна", 127), ("Лето", 175), ("Осень", 278)]
+        .iter()
+        .enumerate()
+    {
+        let a = Action::Month(*d);
+        ui.button(
+            rect(12. + i as f32 * 67., 431., 64., 30.),
+            t,
+            a,
+            active(a, &w, &v),
+        );
+    }
+    let p = planting::phenology(w.season, w.precipitation);
+    let id = ui.label(
+        15.,
+        472.,
+        &format!(
+            "Листва  {:02.0}%   Снег  {:02.0}%",
+            p.leaf_fraction * 100.,
+            p.snow * 100.
+        ),
+        12.,
+        true,
+    );
+    ui.cmd.entity(id).insert(Datum(0));
     ui.button(
-        rect(12., 341., 236., 32.),
-        if w.shadow {
-            "Тени включены"
-        } else {
-            "Тени выключены"
-        },
+        rect(12., 500., 266., 31.),
+        "Тени   •   вкл / выкл",
         Action::Shadow,
         w.shadow,
     );
     ui.button(
-        rect(12., 383., 236., 32.),
-        "Сбросить освещение",
+        rect(12., 543., 266., 32.),
+        "Сбросить окружение",
         Action::Reset,
         false,
     );
@@ -275,7 +437,20 @@ pub(super) fn update(
         border_radius: default(),
         ..rect(0., 0., 0., 29.)
     });
-    ui.label(15.,6.,"Студия     /     Берёза повислая     •     12 м           |           1 дерево     •     1 поверхность",13.,true);
+    ui.label(15.,6.,"Студия   /   GROVE   •   30 × 30 м   •   PBR   •   HDR   •   геометрия растений   •   три LOD",12.,true);
+    let metrics = ui.label(790., 6., "FPS —   •   мс —", 12., true);
+    ui.cmd.entity(metrics).insert(Metrics);
+}
+fn set_slider(i: usize, f: f32, w: &mut Weather) {
+    let f = f.clamp(0., 1.);
+    match i {
+        0 => w.minutes = ((f * 1439. / 5.).round() as i32 * 5).min(1439),
+        1 => w.cover = (f * 10.).round() as i32,
+        2 => w.fog = (f * 10.).round() as i32,
+        3 => w.ibl = (f * 10.).round() as i32,
+        4 => w.ao = (f * 10.).round() as i32,
+        _ => w.season = (f * 364.).round() as i32,
+    }
 }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn controls(
@@ -285,16 +460,35 @@ pub(super) fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
+    time: Res<Time>,
     mut v: ResMut<View>,
     mut w: ResMut<Weather>,
+    mut dragging: Local<Option<usize>>,
 ) {
     if keys.just_pressed(KeyCode::Tab) {
         v.hide = !v.hide;
     }
+    if !mouse.pressed(MouseButton::Left) {
+        *dragging = None;
+    }
     let Some(cursor) = win.iter().next().and_then(Window::physical_cursor_position) else {
         return;
     };
-    if let Some((action, _, _)) = buttons
+    if let Some(i) = *dragging {
+        if let Some((_, node, transform)) =
+            buttons.iter().find(|(a, _, _)| **a == Action::Slider(i))
+            && let Some(inverse) = transform.try_inverse()
+        {
+            let f = inverse.transform_point2(cursor).x / node.size().x + 0.5;
+            let mut next = w.clone();
+            set_slider(i, f, &mut next);
+            if *w != next {
+                *w = next;
+            }
+        }
+        return;
+    }
+    if let Some((action, node, t)) = buttons
         .iter()
         .find(|(_, n, t)| n.contains_point(**t, cursor))
     {
@@ -303,51 +497,106 @@ pub(super) fn controls(
                 Action::Hide => v.hide = !v.hide,
                 Action::Reset => *w = default(),
                 Action::Camera(mode) => {
-                    *v = View {
-                        mode,
-                        hide: v.hide,
-                        ..default()
-                    };
-                    if mode == 1 {
-                        v.pitch = std::f32::consts::FRAC_PI_2;
-                    }
-                    if mode == 2 {
-                        v.pitch = 0.61548;
-                        v.yaw = std::f32::consts::FRAC_PI_4;
-                    }
+                    let hide = v.hide;
+                    *v = View::with_mode(mode);
+                    v.hide = hide;
                 }
                 Action::Shadow => w.shadow = !w.shadow,
                 Action::Preset(c) => {
-                    w.cover = c;
-                    w.fog = c / 2 + 1;
+                    let (cov, fog, precipitation) = match c {
+                        0 => (0, 1, 0),
+                        1 => (4, 2, 0),
+                        2 => (10, 4, 0),
+                        3 => (10, 6, 1),
+                        _ => (9, 6, 2),
+                    };
+                    w.cover = cov;
+                    w.fog = fog;
+                    w.precipitation = precipitation;
                 }
-                Action::Change(i, d) => {
-                    let item = match i {
-                        0 => &mut w.hour,
-                        1 => &mut w.cover,
-                        2 => &mut w.fog,
-                        3 => &mut w.ibl,
-                        _ => &mut w.ao,
-                    };
-                    *item = if i == 0 {
-                        (*item + d).rem_euclid(24)
-                    } else {
-                        (*item + d).clamp(0, 10)
-                    };
+                Action::Month(day) => {
+                    w.season = day;
+                    w.precipitation = 0;
+                }
+                Action::Slider(i) => {
+                    if let Some(inv) = t.try_inverse() {
+                        set_slider(
+                            i,
+                            inv.transform_point2(cursor).x / node.size().x + 0.5,
+                            &mut w,
+                        );
+                        *dragging = Some(i);
+                    }
                 }
             }
         }
         return;
     }
     if mouse.pressed(MouseButton::Right) && motion.delta != Vec2::ZERO {
-        v.mode = 0;
+        if v.mode == 1 {
+            v.mode = 2;
+            v.pitch = 0.8;
+        }
         v.yaw -= motion.delta.x * 0.006;
-        v.pitch = (v.pitch + motion.delta.y * 0.006).clamp((-5.7 / v.distance).asin(), 1.54);
+        v.pitch = (v.pitch + motion.delta.y * 0.006).clamp(-0.2, 1.5);
     }
     if scroll.delta.y != 0. {
-        v.distance = (v.distance * (-scroll.delta.y * 0.09).exp()).clamp(6., 100.);
-        if v.pitch < 0. {
-            v.pitch = v.pitch.max((-5.7 / v.distance).asin());
+        v.distance = (v.distance * (-scroll.delta.y * 0.09).exp()).clamp(2.5, 65.);
+    }
+    let speed = time.delta_secs() * 4.;
+    let right = Vec3::new(v.yaw.cos(), 0., -v.yaw.sin());
+    let forward = Vec3::new(-v.yaw.sin(), 0., -v.yaw.cos());
+    let mut step = Vec3::ZERO;
+    for (key, dir) in [
+        (KeyCode::KeyW, forward),
+        (KeyCode::KeyS, -forward),
+        (KeyCode::KeyD, right),
+        (KeyCode::KeyA, -right),
+    ] {
+        if keys.pressed(key) {
+            step += dir;
         }
+    }
+    if step.length_squared() > 0. {
+        v.center += step.normalize() * speed;
+        v.center.x = v.center.x.clamp(-20., 20.);
+        v.center.z = v.center.z.clamp(-20., 20.);
+    }
+}
+pub(super) fn update_metrics(
+    time: Res<Time<Real>>,
+    diagnostics: Res<bevy::diagnostic::DiagnosticsStore>,
+    mut q: Query<&mut Text, With<Metrics>>,
+    mut last: Local<f64>,
+) {
+    if time.elapsed_secs_f64() - *last < 0.25 {
+        return;
+    }
+    *last = time.elapsed_secs_f64();
+    let fps = diagnostics
+        .get(&bevy::diagnostic::FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(|d| d.smoothed());
+    let ms = diagnostics
+        .get(&bevy::diagnostic::FrameTimeDiagnosticsPlugin::FRAME_TIME)
+        .and_then(|d| d.smoothed());
+    if let (Some(fps), Some(ms)) = (fps, ms) {
+        for mut text in &mut q {
+            **text = format!("{fps:.1} FPS   •   {ms:.1} мс");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn date_and_slider_bounds() {
+        let mut w = Weather::default();
+        set_slider(5, -1., &mut w);
+        assert_eq!(date(w.season), "01 Янв");
+        set_slider(5, 2., &mut w);
+        assert_eq!(date(w.season), "31 Дек");
+        set_slider(0, 0.5, &mut w);
+        assert_eq!(w.minutes, 720);
     }
 }
