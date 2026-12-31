@@ -3,6 +3,7 @@ mod exchange_cli;
 mod grove;
 mod landscape;
 mod spaces;
+mod ui_font;
 use bevy::{
     app::ScheduleRunnerPlugin,
     prelude::*,
@@ -14,13 +15,16 @@ use render_3d::{LabConfig, RenderLabPlugin};
 use std::time::Duration;
 fn main() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args
-        .first()
-        .is_some_and(|arg| matches!(arg.as_str(), "--spaces" | "--spaces-demo" | "--studio-demo"))
-    {
+    if args.first().is_some_and(|arg| {
+        matches!(
+            arg.as_str(),
+            "--spaces" | "--spaces-demo" | "--studio-demo" | "--sources-demo"
+        )
+    }) {
         let mode = match args[0].as_str() {
             "--spaces-demo" => spaces::DemoMode::Legacy,
             "--studio-demo" => spaces::DemoMode::Visual,
+            "--sources-demo" => spaces::DemoMode::Sources,
             _ => spaces::DemoMode::Native,
         };
         let path = args.get(1).map_or_else(
@@ -28,6 +32,7 @@ fn main() -> AppExit {
                 spaces::DemoMode::Native => "project.lndscp.json".into(),
                 spaces::DemoMode::Legacy => "benchmarks/output/spaces-demo.json".into(),
                 spaces::DemoMode::Visual => "benchmarks/output/studio-demo.json".into(),
+                spaces::DemoMode::Sources => "benchmarks/output/sources-demo.json".into(),
             },
             std::path::PathBuf::from,
         );

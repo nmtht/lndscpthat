@@ -46,14 +46,14 @@ impl Document {
         let line = self.drafts[self.active as usize].trim();
         let mut parts = line.split_whitespace();
         let number = |v: Option<&str>| {
-            v.ok_or("Missing ID")?
+            v.ok_or("Не указан идентификатор")?
                 .parse::<u64>()
-                .map_err(|_| "Invalid ID")
+                .map_err(|_| "Неверный идентификатор")
         };
         let meters = |v: Option<&str>| {
-            v.ok_or("Missing coordinate")?
+            v.ok_or("Не указана координата")?
                 .parse::<f64>()
-                .map_err(|_| "Invalid metres")
+                .map_err(|_| "Неверное значение в метрах")
         };
         let cmd = match self.active {
             Space::Vision if line.starts_with("sheet ") => {
@@ -80,7 +80,7 @@ impl Document {
                     })
                 };
                 if parts.next().is_some() {
-                    return Err("Extra parameter".into());
+                    return Err("Лишний параметр".into());
                 }
                 c
             }
@@ -91,7 +91,7 @@ impl Document {
                     let transform =
                         Similarity2::translation(meters(parts.next())?, meters(parts.next())?);
                     if parts.next().is_some() {
-                        return Err("Extra parameter".into());
+                        return Err("Лишний параметр".into());
                     }
                     Command::Transform { id, transform }
                 } else {
@@ -102,23 +102,28 @@ impl Document {
                 }
             }
         };
-        let delta = self.model.execute(cmd).map_err(|e| e.to_string())?;
+        let delta = self.model.execute(cmd).map_err(|e| {
+            eprintln!("Document edit: {e}");
+            "Не удалось изменить проект: проверьте параметры.".to_owned()
+        })?;
         self.draft().clear();
-        Ok(format!("Updated #{}", delta.id))
+        Ok(format!("Обновлено: №{}", delta.id))
     }
     pub fn rows(&self) -> Vec<String> {
         let mut rows = vec![];
         for (id, item) in self.model.records() {
             let label = match item {
-                Artifact::Note { text } if self.active != Space::Detail => format!("Note   {text}"),
+                Artifact::Note { text } if self.active != Space::Detail => {
+                    format!("Заметка   {text}")
+                }
                 Artifact::Sheet { note, title } if self.active == Space::Vision => {
-                    format!("Sheet   {title}   <- note #{note}")
+                    format!("Лист {title} ← заметка №{note}")
                 }
                 Artifact::Concept { note, geometry } => {
-                    format!("Concept   note #{note}  ->  shape #{geometry}")
+                    format!("Концепция: заметка №{note} → объект №{geometry}")
                 }
                 Artifact::Detail { concept, material } if self.active == Space::Detail => {
-                    format!("Material   {material}   <- concept #{concept}")
+                    format!("Материал {material} ← идея №{concept}")
                 }
                 _ => continue,
             };
@@ -127,14 +132,14 @@ impl Document {
         if self.active != Space::Vision {
             for (id, shape) in self.model.shapes() {
                 let label = match shape {
-                    Shape::Point { at } => format!("Point   X {}    Y {} m", at.x, at.y),
+                    Shape::Point { at } => format!("Точка X {}    Y {} м", at.x, at.y),
                     Shape::Polyline { vertices } => {
-                        format!("Polyline   {} vertices", vertices.len())
+                        format!("Полилиния · {} вершин", vertices.len())
                     }
                     Shape::Polygon { .. } => {
-                        format!("Polygon   {:.2} m2", shape.area().unwrap_or_default())
+                        format!("Полигон · {:.2} м²", shape.area().unwrap_or_default())
                     }
-                    Shape::Arc { radius, .. } => format!("Arc   R {radius} m"),
+                    Shape::Arc { radius, .. } => format!("Дуга · R {radius} м"),
                 };
                 rows.push(format!("#{id}     {label}"));
             }

@@ -50,6 +50,17 @@ enum DesignMode {
     Realistic,
     Technical,
 }
+impl DesignMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Conceptual => "Концепция",
+            Self::Realistic => "Реалистичный",
+            Self::Technical => "Технический",
+        }
+    }
+}
+#[derive(Resource)]
+struct ViewFont(Handle<Font>);
 #[derive(Resource)]
 struct State {
     model: Project,
@@ -78,7 +89,8 @@ impl State {
         {
             Ok(t) => settings.terrain = t,
             Err(e) => {
-                self.status = e.to_string();
+                warn!("Terrain edit error: {e}");
+                self.status = "Ошибка изменения рельефа".into();
                 return;
             }
         }
@@ -90,9 +102,12 @@ impl State {
         {
             Ok(_) => {
                 self.invalidate();
-                self.status = "Edited source site".into();
+                self.status = "Исходные данные участка изменены".into();
             }
-            Err(e) => self.status = e.to_string(),
+            Err(e) => {
+                warn!("Site edit error: {e}");
+                self.status = "Ошибка изменения участка".into();
+            }
         }
     }
     fn save(&self, path: &Path) -> Result<(), String> {
@@ -105,7 +120,7 @@ impl State {
             Project::from_json(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
         if reopened.to_json().map_err(|e| e.to_string())? != json {
-            return Err("site save round-trip mismatch".into());
+            return Err("Проект после повторного чтения отличается".into());
         }
         Ok(())
     }
@@ -202,7 +217,7 @@ pub fn run(config: Config) -> AppExit {
     } else {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "LNDSCPTHAT | Landscape 03".into(),
+                title: "landscapethat | Ландшафт 03".into(),
                 resolution: WindowResolution::new(1920, 1080),
                 ..default()
             }),
@@ -230,7 +245,7 @@ pub fn run(config: Config) -> AppExit {
                 DesignMode::Realistic
             },
             selected,
-            status: "Ready".into(),
+            status: "Готово".into(),
             counts: [0; 3],
         })
         .insert_resource(Orbit {
@@ -282,15 +297,19 @@ fn grass_mesh(cross: bool) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
 }
+#[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut fonts: ResMut<Assets<Font>>,
     mut media: ResMut<Assets<ScatteringMedium>>,
     config: Res<Config>,
     orbit: Res<Orbit>,
 ) {
+    let font = crate::ui_font::load(&mut fonts);
+    commands.insert_resource(ViewFont(font.clone()));
     let mut foliage = mat(Color::srgb(0.23, 0.46, 0.16));
     foliage.double_sided = true;
     foliage.cull_mode = None;
@@ -358,7 +377,7 @@ fn setup(
             SampleMarker,
             Mesh3d(meshes.add(Sphere::new(0.35))),
             MeshMaterial3d(mats.add(StandardMaterial {
-                base_color: Color::srgb(1.0, 0.52, 0.08),
+                base_color: Color::WHITE,
                 unlit: true,
                 ..default()
             })),
@@ -366,9 +385,10 @@ fn setup(
         ));
         commands.spawn((
             Hud,
-            Text::new("LANDSCAPE 03"),
+            Text::new("ЛАНДШАФТ 03"),
             TextFont {
-                font_size: FontSize::Px(20.),
+                font: font.clone().into(),
+                font_size: FontSize::Px(16.),
                 ..default()
             },
             TextColor(Color::WHITE),
@@ -376,10 +396,11 @@ fn setup(
                 position_type: PositionType::Absolute,
                 top: px(14),
                 left: px(14),
+                width: px(500),
                 padding: UiRect::all(px(14)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.04, 0.07, 0.06, 0.8)),
+            BackgroundColor(Color::BLACK),
         ));
     }
 }
@@ -418,7 +439,7 @@ fn select_sample(
         .map(|(i, _)| i);
     if let Some(i) = selected {
         state.selected = i;
-        state.status = format!("Selected survey point #{i}");
+        state.status = format!("Выбрана точка съёмки #{i}");
     }
 }
 fn marker(state: Res<State>, mut query: Query<&mut Transform, With<SampleMarker>>) {
@@ -472,12 +493,15 @@ fn input(
             let path = documentation_directory(&config.path);
             state.status = match documentation::export_bundle(&state.model, &path) {
                 Ok(q) => format!(
-                    "Exported {} | {:.2} m2 paving | {} trees",
+                    "Экспорт: {} | {:.2} м² мощения | {} деревьев",
                     path.display(),
                     q.paving_m2,
                     q.trees
                 ),
-                Err(e) => format!("Export rejected: {e}"),
+                Err(e) => {
+                    warn!("Export rejected: {e}");
+                    "Ошибка экспорта".into()
+                }
             };
         }
     }
@@ -485,8 +509,11 @@ fn input(
     if ctrl && keys.just_pressed(KeyCode::KeyS) {
         state.status = state
             .save(&config.path)
-            .map(|_| "Saved and reopened".into())
-            .unwrap_or_else(|e| e);
+            .map(|_| "Сохранено и проверено повторным чтением".into())
+            .unwrap_or_else(|e| {
+                warn!("Save error: {e}");
+                "Ошибка сохранения".into()
+            });
     } else if ctrl && (keys.just_pressed(KeyCode::KeyZ) || keys.just_pressed(KeyCode::KeyY)) {
         let redo = keys.just_pressed(KeyCode::KeyY) || keys.pressed(KeyCode::ShiftLeft);
         let result = if redo {
@@ -497,10 +524,13 @@ fn input(
         match result {
             Ok(Some(_)) => {
                 state.invalidate();
-                state.status = "History applied".into();
+                state.status = "Действие истории применено".into();
             }
             Ok(None) => {}
-            Err(e) => state.status = e.to_string(),
+            Err(e) => {
+                warn!("History error: {e}");
+                state.status = "Ошибка применения истории".into();
+            }
         }
     }
     if keys.just_pressed(KeyCode::KeyO) && ctrl {
@@ -512,10 +542,13 @@ fn input(
                 state.selected = p.site().unwrap().terrain.samples.len() / 2;
                 state.model = p;
                 state.invalidate();
-                state.status = "Reopened".into();
+                state.status = "Проект открыт заново".into();
             }
-            Ok(_) => state.status = "No site settings".into(),
-            Err(e) => state.status = e,
+            Ok(_) => state.status = "Нет параметров участка".into(),
+            Err(e) => {
+                warn!("Open error: {e}");
+                state.status = "Не удалось открыть проект".into();
+            }
         }
     }
     let n = state.model.site().unwrap().terrain.samples.len();
@@ -711,7 +744,8 @@ fn rebuild(
     let snapshot = match derived {
         Ok(Some(s)) => s,
         other => {
-            state.status = format!("Site derivation failed: {:?}", other.err());
+            warn!("Site derivation failed: {:?}", other.err());
+            state.status = "Не удалось рассчитать участок".into();
             if config.demo {
                 exit.write(AppExit::error());
             }
@@ -727,7 +761,7 @@ fn rebuild(
         0.,
         Some(terrain_colors(&snapshot, state.slope, state.mode)),
     ) else {
-        state.status = "Terrain outside render precision".into();
+        state.status = "Рельеф за пределами точности отрисовки".into();
         if config.demo {
             exit.write(AppExit::error());
         }
@@ -736,7 +770,7 @@ fn rebuild(
     let mut path_meshes = Vec::new();
     for path in &snapshot.geometry.draped_paths {
         let Some(mesh) = surface(&path.vertices, &path.triangles, frame, 0.04, None) else {
-            state.status = "Path outside render precision".into();
+            state.status = "Дорожка за пределами точности отрисовки".into();
             if config.demo {
                 exit.write(AppExit::error());
             }
@@ -867,7 +901,7 @@ fn rebuild(
                 .any(|path| path.excludes(p.at, 0.))
         })
     {
-        state.status = "Graph produced a plant on a path".into();
+        state.status = "Граф разместил растение на дорожке".into();
         if config.demo {
             exit.write(AppExit::error());
         }
@@ -930,13 +964,13 @@ fn animate_plants(
         }
     }
 }
-fn hud(state: Res<State>, mut texts: Query<&mut Text, With<Hud>>) {
+fn hud(state: Res<State>, config: Res<Config>, mut texts: Query<&mut Text, With<Hud>>) {
     if let Ok(mut text) = texts.single_mut() {
         let s = state.model.site().unwrap();
         **text = format!(
-            "LNDSCPTHAT / LANDSCAPE   Rev {}   {:?}\nTIN {} faces  |  {} trees  |  {} grass\nSample #{}  height {:.2} m  Click point / [ ] select, ↑↓ edit\nTree {:.0}% (T/G)  Grass {:.0}% (Y/H)\nV slope overlay  1 orbit / 2 plan  RMB drag / wheel\nCtrl+S save / Ctrl+O open / Ctrl+Z undo\n{}",
+            "landscapethat / ЛАНДШАФТ | версия {} | {}\nTIN: {} граней | {} деревьев | {} трав\nТочка #{} | высота {:.2} м\nЩелчок / [ ]: выбор, ↑↓: высота\nДеревья {:.0}% (T/G), травы {:.0}% (Y/H)\nV: уклоны, 1: орбита, 2: план, ПКМ / колесо\nCtrl+S: сохранить, Ctrl+O: открыть, Ctrl+Z: отмена{}\n{}",
             state.model.revision(),
-            state.mode,
+            state.mode.label(),
             state.counts[0],
             state.counts[1],
             state.counts[2],
@@ -944,6 +978,11 @@ fn hud(state: Res<State>, mut texts: Query<&mut Text, With<Hud>>) {
             s.terrain.samples[state.selected].elevation,
             s.trees.density * 100.,
             s.grass.density * 100.,
+            if config.integrated {
+                "\n3/4/5: вид, Ctrl+E: экспорт"
+            } else {
+                ""
+            },
             state.status
         );
     }

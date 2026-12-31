@@ -317,7 +317,7 @@ pub fn run(shot: Option<ShotConfig>) -> AppExit {
     } else {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "landscapethat / Grove • 30 × 30 m".into(),
+                title: "landscapethat / Роща • 30 × 30 м".into(),
                 resolution: WindowResolution::new(1440, 900),
                 ..default()
             }),

@@ -5,6 +5,7 @@ use super::{
     concept_pattern::Pattern,
     detail_scene::DetailProjection,
     paving_edit::{self, Edit as PavingEdit, Field as PavingField, Page as PavingPage},
+    source_workspace::{self, CoordinatesChoice, SourceState},
 };
 use bevy::{
     input::mouse::MouseScrollUnit,
@@ -39,6 +40,8 @@ pub(super) enum TextKind {
     NewSheet(EntityId),
     Edit(EntityId),
     PavingNumber(EntityId, PavingField),
+    SourceImport,
+    SourceExport(EntityId),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -114,6 +117,7 @@ pub(super) struct State {
     pub detail_preview_world: Option<(EntityId, Point2)>,
     pub paving_page: PavingPage,
     pub paving_layer_start: usize,
+    pub source: SourceState,
 }
 impl Default for State {
     fn default() -> Self {
@@ -142,6 +146,7 @@ impl Default for State {
             detail_preview_world: None,
             paving_page: PavingPage::Surface,
             paving_layer_start: 0,
+            source: SourceState::default(),
         }
     }
 }
@@ -178,6 +183,14 @@ pub(super) enum Action {
     PavingLayerScroll(i32),
     Paving(PavingEdit),
     EditPavingNumber(PavingField),
+    VisionSources(bool),
+    SourceKind(project::SourceKind),
+    SourceCoordinates(CoordinatesChoice),
+    SourceImport,
+    SourceExport,
+    SourceSelect(EntityId),
+    SourceToggle(EntityId),
+    SourceScroll(i32),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlantField {
@@ -282,6 +295,20 @@ impl State {
                 .flat_map(|(_, s)| s.snap_points())
                 .map(convert)
                 .collect::<Vec<_>>();
+            for (_, l) in
+                source_workspace::layers(p).filter(|(_, l)| l.visible && l.overlays(p.crs()))
+            {
+                if let Ok(v) = l.preview()
+                    && source_workspace::overlay_safe(l, p, &v)
+                {
+                    list.extend(
+                        v.paths
+                            .iter()
+                            .flat_map(|r| r.points.iter().copied())
+                            .map(convert),
+                    );
+                }
+            }
             for (_, a) in p.records() {
                 match a {
                     Artifact::Symbol { symbol } => {
@@ -337,13 +364,14 @@ impl State {
     }
     fn jump_note(&mut self, e: &mut Editor, id: EntityId, size: Vec2) {
         if self.editing.is_some() {
-            e.status = "Apply or cancel the open card first".into();
+            e.status = "Сначала примените или отмените редактирование".into();
             return;
         }
         if e.doc.model.record(id).is_none() {
             return;
         }
         self.switch(e, Space::Vision, size);
+        self.source.open = false;
         self.choose(Space::Vision, Some(Selection::Record(id)));
         let p = vision_position(&e.doc.model, id);
         let v = &mut self.views[0];
@@ -368,7 +396,7 @@ impl State {
     }
     pub fn switch(&mut self, e: &mut Editor, space: Space, size: Vec2) {
         if self.editing.is_some() {
-            e.status = "Apply or cancel the open card first".into();
+            e.status = "Сначала примените или отмените редактирование".into();
             return;
         }
         let old = e.doc.active;
@@ -410,19 +438,22 @@ impl State {
             self.fit(&e.doc.model, space, size);
         }
         e.status = match space {
-            Space::Vision => "Make ideas, connect notes, collect sheets".into(),
-            Space::Concept => "Sketch freely and place intentions".into(),
-            Space::Detail => "Develop selected ideas into separate specified objects".into(),
+            Space::Vision => "Создавайте идеи, связи и листы альбома".into(),
+            Space::Concept => "Рисуйте эскиз и размещайте замыслы".into(),
+            Space::Detail => "Детализируйте идеи отдельными объектами".into(),
         };
     }
     fn change(&mut self, e: &mut Editor, cmd: Command) -> Result<EntityId, String> {
-        let d = e.doc.model.execute(cmd).map_err(|x| x.to_string())?;
+        let d = e.doc.model.execute(cmd).map_err(|x| {
+            eprintln!("Project edit: {x}");
+            "Не удалось изменить проект: проверьте геометрию и значения".to_owned()
+        })?;
         self.confirm_reload = false;
         Ok(d.id)
     }
     fn open_editor(&mut self, e: &mut Editor, kind: TextKind) {
         if self.editing.is_some() {
-            e.status = "Apply or cancel the open card first".into();
+            e.status = "Сначала примените или отмените редактирование".into();
             return;
         }
         let buffer = match kind {
@@ -433,6 +464,8 @@ impl State {
                 Some(Artifact::Sheet { title, .. }) => title.clone(),
                 _ => return,
             },
+            TextKind::SourceImport => String::new(),
+            TextKind::SourceExport(_) => String::new(),
             TextKind::PavingNumber(id, field) => match e.doc.model.record(id) {
                 Some(Artifact::Paving { paving }) => match field.get(paving) {
                     Some(n) => format!("{n}"),
@@ -444,19 +477,54 @@ impl State {
         self.editing = Some(TextEdit {
             kind,
             buffer,
-            select_all: matches!(kind, TextKind::PavingNumber(..)),
+            select_all: matches!(kind, TextKind::PavingNumber(..) | TextKind::SourceExport(_)),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
-            "Enter a size in mm (or cm/m), Enter to apply".into()
+            "Введите размер в мм, см или м · Enter: применить".into()
         } else {
-            "Type in the card, then Apply (Enter) | Shift+Enter adds a line".into()
+            "Введите текст · Enter: применить · Shift+Enter: новая строка".into()
         };
     }
     fn apply_text(&mut self, e: &mut Editor) -> Result<(), String> {
-        let edit = self.editing.clone().ok_or("No open card")?;
+        let edit = self
+            .editing
+            .clone()
+            .ok_or("Поле редактирования не открыто")?;
         let value = edit.buffer.trim().to_owned();
         if value.is_empty() {
-            return Err("Write something in the card first".into());
+            return Err("Введите текст или значение".into());
+        }
+        if matches!(
+            edit.kind,
+            TextKind::SourceImport | TextKind::SourceExport(_)
+        ) {
+            match edit.kind {
+                TextKind::SourceImport => {
+                    let layer = source_workspace::import_path(
+                        &value,
+                        self.source.kind,
+                        self.source.coordinates,
+                        &e.doc.model,
+                    )?;
+                    let id = self.change(e, Command::Append(Artifact::SourceLayer { layer }))?;
+                    self.source.selected = Some(id);
+                    self.source.page = source_workspace::layers(&e.doc.model)
+                        .count()
+                        .saturating_sub(3);
+                    self.source.data_ready = false;
+                    e.status = "Исходный слой загружен, геометрия проекта не изменена".into();
+                }
+                TextKind::SourceExport(id) => {
+                    let Some(Artifact::SourceLayer { layer }) = e.doc.model.record(id) else {
+                        return Err("Выберите исходный слой".into());
+                    };
+                    source_workspace::export_path(&value, layer)?;
+                    e.status = "Исходный GeoJSON выгружен без изменений".into();
+                }
+                _ => unreachable!(),
+            }
+            self.editing = None;
+            return Ok(());
         }
         if let TextKind::PavingNumber(id, field) = edit.kind {
             self.edit_paving(
@@ -470,7 +538,9 @@ impl State {
         let cmd = match edit.kind {
             TextKind::NewNote => Command::Append(Artifact::Note { text: value }),
             TextKind::NewSheet(note) => Command::Append(Artifact::Sheet { note, title: value }),
-            TextKind::PavingNumber(..) => unreachable!("handled above"),
+            TextKind::PavingNumber(..) | TextKind::SourceImport | TextKind::SourceExport(_) => {
+                unreachable!("handled above")
+            }
             TextKind::Edit(id) => {
                 let item = match e.doc.model.record(id) {
                     Some(Artifact::Note { .. }) => Artifact::Note { text: value },
@@ -478,7 +548,7 @@ impl State {
                         note: *note,
                         title: value,
                     },
-                    _ => return Err("Card no longer exists".into()),
+                    _ => return Err("Карточка не найдена".into()),
                 };
                 Command::ReplaceRecord { id, item }
             }
@@ -486,7 +556,7 @@ impl State {
         let id = self.change(e, cmd)?;
         self.editing = None;
         self.choose(Space::Vision, Some(Selection::Record(id)));
-        e.status = "Card saved in project history".into();
+        e.status = "Карточка сохранена в истории проекта".into();
         Ok(())
     }
     fn link(
@@ -500,25 +570,25 @@ impl State {
         let mut layout = e.doc.model.vision().clone();
         let existing = layout.links.iter().position(|l| *l == link);
         if from == to {
-            return Err("Connect two different ideas".into());
+            return Err("Соедините две разные идеи".into());
         }
         if let Some(i) = existing {
             if remove {
                 layout.links.remove(i);
             } else {
-                return Err("These ideas are already connected".into());
+                return Err("Эти идеи уже связаны".into());
             }
         } else if remove {
-            return Err("Link does not exist".into());
+            return Err("Связь не найдена".into());
         } else {
             layout.links.push(link);
             layout.links.sort_unstable();
         }
         self.change(e, Command::SetVision(Box::new(layout)))?;
         e.status = if remove {
-            "Connection removed".into()
+            "Связь удалена".into()
         } else {
-            "Ideas connected".into()
+            "Идеи связаны".into()
         };
         Ok(())
     }
@@ -529,9 +599,9 @@ impl State {
         at: Point2,
     ) -> Result<(), String> {
         let (label, diameter) = match kind {
-            ConceptKind::Tree => ("Tree", 5.),
-            ConceptKind::Shrub => ("Shrub", 2.),
-            ConceptKind::PlantingMass => ("Planting mass", 8.),
+            ConceptKind::Tree => ("Дерево", 5.),
+            ConceptKind::Shrub => ("Куст", 2.),
+            ConceptKind::PlantingMass => ("Посадочный массив", 8.),
         };
         let note = self.note(&e.doc.model);
         let id = self.change(
@@ -547,7 +617,7 @@ impl State {
             }),
         )?;
         self.choose(Space::Concept, Some(Selection::Record(id)));
-        e.status = "Placed a design intention | drag to move".into();
+        e.status = "Замысел размещён · перемещайте мышью".into();
         Ok(())
     }
     fn finish_draft(&mut self, e: &mut Editor) -> Result<(), String> {
@@ -558,13 +628,19 @@ impl State {
                 e,
                 Command::CreateConceptSurface(SurfaceDraft {
                     vertices: points,
-                    label: "Surface sketch".into(),
+                    label: "Эскиз покрытия".into(),
                     note,
                     tint: [165, 150, 115],
                     texture_ref: None,
                 }),
             )?;
-            let id = e.doc.model.records().last().ok_or("Missing surface")?.0;
+            let id = e
+                .doc
+                .model
+                .records()
+                .last()
+                .ok_or("Контур покрытия не найден")?
+                .0;
             self.choose(Space::Concept, Some(Selection::Record(id)));
             id
         } else {
@@ -574,7 +650,7 @@ impl State {
         };
         self.draft.clear();
         self.drawing = false;
-        e.status = format!("Sketch committed as one edit (ref {id})");
+        e.status = format!("Эскиз сохранён одним действием (№{id})");
         Ok(())
     }
     fn source(&self, e: &Editor) -> Option<EntityId> {
@@ -589,12 +665,12 @@ impl State {
         }
     }
     fn detail_birch(&mut self, e: &mut Editor, size: Vec2) -> Result<(), String> {
-        let source = self.source(e).ok_or("Select a concept tree first")?;
+        let source = self.source(e).ok_or("Сначала выберите условное дерево")?;
         let Some(Artifact::Symbol { symbol }) = e.doc.model.record(source) else {
-            return Err("Select a concept tree".into());
+            return Err("Выберите условное дерево".into());
         };
         if symbol.kind == ConceptKind::Shrub {
-            return Err("This first detail preset is a birch tree, not a shrub".into());
+            return Err("Этот тип детализации — берёза, не куст".into());
         }
         let position = symbol.position;
         let plant = DetailedPlant {
@@ -608,18 +684,18 @@ impl State {
             mature_height_m: 12.,
             mature_crown_m: 5.,
             growth_years: 15,
-            specification: "Illustrative design sizes; verify nursery stock".into(),
+            specification: "Эскизные габариты; уточните параметры посадочного материала".into(),
             associated_material: Some("Mulch".into()),
         };
         let id = self.change(e, Command::Append(Artifact::Plant { plant }))?;
         self.switch(e, Space::Detail, size);
         self.choose(Space::Detail, Some(Selection::Record(id)));
         self.choose(Space::Concept, Some(Selection::Record(source)));
-        e.status = "One specified birch added; concept remains unchanged".into();
+        e.status = "Берёза добавлена отдельно; концепция сохранена".into();
         Ok(())
     }
     fn detail_paving(&mut self, e: &mut Editor, size: Vec2) -> Result<(), String> {
-        let source = self.source(e).ok_or("Select a concept surface")?;
+        let source = self.source(e).ok_or("Выберите эскиз покрытия")?;
         let draft = PavingDraft {
             source_surface: source,
             kind: PavingKind::UnitPaving,
@@ -637,14 +713,20 @@ impl State {
                     thickness_mm: 150.,
                 },
             ],
-            specification: "Illustrative assembly; not engineered".into(),
+            specification: "Эскиз конструкции; инженерный расчёт не выполнен".into(),
         };
         self.change(e, Command::CreateDetailedPaving(draft))?;
-        let id = e.doc.model.records().last().ok_or("Missing paving")?.0;
+        let id = e
+            .doc
+            .model
+            .records()
+            .last()
+            .ok_or("Детальное покрытие не найдено")?
+            .0;
         self.switch(e, Space::Detail, size);
         self.choose(Space::Detail, Some(Selection::Record(id)));
         self.choose(Space::Concept, Some(Selection::Record(source)));
-        e.status = "Paving created with its own copied outline and construction assumptions".into();
+        e.status = "Покрытие создано с отдельным контуром и эскизной конструкцией".into();
         Ok(())
     }
     fn adjust_plant(
@@ -653,9 +735,11 @@ impl State {
         field: PlantField,
         delta: f64,
     ) -> Result<(), String> {
-        let id = self.choice_record(Space::Detail).ok_or("Select a plant")?;
+        let id = self
+            .choice_record(Space::Detail)
+            .ok_or("Выберите растение")?;
         let Some(Artifact::Plant { plant }) = e.doc.model.record(id) else {
-            return Err("Select a detailed plant".into());
+            return Err("Выберите детальное растение".into());
         };
         let mut plant = plant.clone();
         match field {
@@ -685,7 +769,7 @@ impl State {
                 item: Artifact::Plant { plant },
             },
         )?;
-        e.status = "Plant specification updated".into();
+        e.status = "Параметры растения обновлены".into();
         Ok(())
     }
     fn edit_paving(
@@ -695,7 +779,7 @@ impl State {
         action: PavingEdit,
     ) -> Result<(), String> {
         let Some(Artifact::Paving { paving }) = e.doc.model.record(id) else {
-            return Err("Select a developed paving first".into());
+            return Err("Сначала выберите детальное покрытие".into());
         };
         let mut next = paving.clone();
         paving_edit::edit(&mut next, action)?;
@@ -708,7 +792,7 @@ impl State {
                 },
             )?;
         }
-        e.status = "Paving specification updated | illustrative assembly".into();
+        e.status = "Параметры покрытия обновлены · без инженерного расчёта".into();
         Ok(())
     }
     pub(super) fn move_detail_world(
@@ -718,7 +802,7 @@ impl State {
         delta: Point2,
     ) -> Result<(), String> {
         if !delta.finite() || delta.x.hypot(delta.y) > 10000. {
-            return Err("Invalid 3D move distance".into());
+            return Err("Недопустимое расстояние переноса в 3D".into());
         }
         if delta.x.hypot(delta.y) < 0.001 {
             return Ok(());
@@ -736,10 +820,10 @@ impl State {
                 id: paving.boundary,
                 transform: Similarity2::translation(delta.x, delta.y),
             },
-            _ => return Err("Only a developed object can be moved in 3D".into()),
+            _ => return Err("В 3D перемещаются только детальные объекты".into()),
         };
         self.change(e, cmd)?;
-        e.status = "Moved developed object | source intention retained".into();
+        e.status = "Объект перенесён · исходная идея сохранена".into();
         Ok(())
     }
     pub fn action(&mut self, e: &mut Editor, a: Action, size: Vec2) {
@@ -751,7 +835,7 @@ impl State {
         let space = e.doc.active;
         self.detail_preview_world = None;
         if self.editing.is_some() && !matches!(a, Action::ApplyText | Action::CancelText) {
-            return Err("Apply or cancel the open field first".into());
+            return Err("Сначала примените или отмените ввод".into());
         }
         match a {
             Action::Tab(s) => self.switch(e, s, size),
@@ -765,17 +849,19 @@ impl State {
                 self.draft.clear();
                 self.drawing = false;
                 e.status = match t {
-                    Tool::Pick => "Click to select | drag to move",
-                    Tool::Connect => "Click source and target ideas, or drag an output port",
-                    Tool::Tree | Tool::Shrub | Tool::Mass => "Click the site to place an intention",
-                    Tool::Sketch => "Press and draw a line freely",
-                    Tool::Area => "Click polygon corners, then Finish",
+                    Tool::Pick => "Клик: выбрать · перетаскивание: переместить",
+                    Tool::Connect => "Выберите две идеи или протяните связь из порта",
+                    Tool::Tree | Tool::Shrub | Tool::Mass => {
+                        "Кликните на плане для размещения замысла"
+                    }
+                    Tool::Sketch => "Нажмите и рисуйте свободную линию",
+                    Tool::Area => "Задайте вершины контура и нажмите «Готово»",
                 }
                 .into();
             }
             Action::Save => {
                 if self.editing.is_some() {
-                    return Err("Apply or cancel the open card before saving".into());
+                    return Err("Перед сохранением примените или отмените ввод".into());
                 }
                 e.status = e.key(KeyCode::KeyS, true, None)?;
                 self.saved_revision = e.doc.model.revision();
@@ -783,16 +869,18 @@ impl State {
             }
             Action::Open => {
                 if self.editing.is_some() {
-                    return Err("Apply or cancel the open card before loading".into());
+                    return Err("Перед открытием примените или отмените ввод".into());
                 }
                 if e.doc.model.revision() != self.saved_revision && !self.confirm_reload {
                     self.confirm_reload = true;
-                    return Err("Unsaved edits. Press Open again to discard or Save first".into());
+                    return Err("Есть несохранённые изменения. Нажмите «Открыть» повторно или сначала сохраните.".into());
                 }
                 e.status = e.key(KeyCode::KeyO, true, None)?;
                 self.saved_revision = e.doc.model.revision();
                 self.confirm_reload = false;
                 self.prune(&e.doc.model);
+                self.source.prune(&e.doc.model);
+                self.source.data_ready = false;
                 for s in [Space::Vision, Space::Concept, Space::Detail] {
                     self.views[s as usize].initialized = false;
                 }
@@ -804,7 +892,7 @@ impl State {
             }
             Action::Undo | Action::Redo => {
                 if self.editing.is_some() {
-                    return Err("Apply or cancel the open card first".into());
+                    return Err("Сначала примените или отмените редактирование".into());
                 }
                 e.status = e.key(
                     if a == Action::Undo {
@@ -819,10 +907,16 @@ impl State {
                 self.wire = None;
                 self.draft.clear();
                 self.prune(&e.doc.model);
+                self.source.prune(&e.doc.model);
+                self.source.data_ready = false;
                 self.confirm_reload = false;
             }
             Action::Fit => {
-                self.fit(&e.doc.model, space, size);
+                if space == Space::Vision && self.source.open {
+                    self.source.fit(&e.doc.model, size);
+                } else {
+                    self.fit(&e.doc.model, space, size);
+                }
                 if space == Space::Detail {
                     self.detail_distance = 1.;
                     self.detail_orbit = Vec2::new(0.65, 0.48);
@@ -830,25 +924,70 @@ impl State {
                     self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
                 }
             }
+            Action::VisionSources(on) => {
+                self.source.open = on;
+                self.source.data_ready = false;
+                self.drag = None;
+                self.wire = None;
+                e.status = if on {
+                    "Исходные данные · GeoJSON · только чтение"
+                } else {
+                    "Видение · идеи, связи и альбом"
+                }
+                .into();
+            }
+            Action::SourceKind(kind) => self.source.kind = kind,
+            Action::SourceCoordinates(mode) => self.source.coordinates = mode,
+            Action::SourceImport => self.open_editor(e, TextKind::SourceImport),
+            Action::SourceExport => {
+                let id = self
+                    .source
+                    .selected
+                    .ok_or("Выберите исходный слой для выгрузки")?;
+                self.open_editor(e, TextKind::SourceExport(id));
+            }
+            Action::SourceSelect(id) => self.source.select(&e.doc.model, id, size),
+            Action::SourceToggle(id) => {
+                let Some(Artifact::SourceLayer { layer }) = e.doc.model.record(id) else {
+                    return Err("Исходный слой не найден".into());
+                };
+                let mut layer = layer.clone();
+                layer.visible = !layer.visible;
+                self.change(
+                    e,
+                    Command::ReplaceRecord {
+                        id,
+                        item: Artifact::SourceLayer { layer },
+                    },
+                )?;
+                self.source.data_ready = false;
+            }
+            Action::SourceScroll(d) => {
+                self.source.page = self.source.page.saturating_add_signed(d as isize).min(
+                    source_workspace::layers(&e.doc.model)
+                        .count()
+                        .saturating_sub(3),
+                );
+            }
             Action::Previous => self.cycle(e, false, size),
             Action::Next => self.cycle(e, true, size),
             Action::NewNote => self.open_editor(e, TextKind::NewNote),
             Action::NewSheet => {
                 let id = self
                     .note(&e.doc.model)
-                    .ok_or("Select an idea for the album sheet")?;
+                    .ok_or("Выберите идею для листа альбома")?;
                 self.open_editor(e, TextKind::NewSheet(id));
             }
             Action::EditText => {
                 let id = self
                     .choice_record(Space::Vision)
-                    .ok_or("Select a card first")?;
+                    .ok_or("Сначала выберите карточку")?;
                 self.open_editor(e, TextKind::Edit(id));
             }
             Action::ApplyText => self.apply_text(e)?,
             Action::CancelText => {
                 self.editing = None;
-                e.status = "Card edit canceled".into();
+                e.status = "Редактирование отменено".into();
             }
             Action::GoNote(id) | Action::GoRecord(id) => self.jump_note(e, id, size),
             Action::LinkRemove(l) => self.link(e, l.from, l.to, true)?,
@@ -856,9 +995,9 @@ impl State {
             Action::Resize(delta) => {
                 let id = self
                     .choice_record(Space::Concept)
-                    .ok_or("Select a symbol")?;
+                    .ok_or("Выберите условный символ")?;
                 let Some(Artifact::Symbol { symbol }) = e.doc.model.record(id) else {
-                    return Err("Select a planting symbol first".into());
+                    return Err("Сначала выберите посадочный символ".into());
                 };
                 let mut symbol = symbol.clone();
                 symbol.diameter_m = (symbol.diameter_m + delta).max(0.3);
@@ -869,14 +1008,14 @@ impl State {
                         item: Artifact::Symbol { symbol },
                     },
                 )?;
-                e.status = "Intent size changed".into();
+                e.status = "Размер замысла изменён".into();
             }
             Action::DetailBirch => self.detail_birch(e, size)?,
             Action::DetailPaving => self.detail_paving(e, size)?,
             Action::GoSource => {
                 let id = self
                     .source(e)
-                    .ok_or("Select a detailed object with a source")?;
+                    .ok_or("Выберите объект со связанным замыслом")?;
                 self.switch(e, Space::Concept, size);
                 self.choose(Space::Concept, Some(Selection::Record(id)));
             }
@@ -889,9 +1028,9 @@ impl State {
                     self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
                 }
                 e.status = if on {
-                    "3D | select/drag object, right-drag orbit, wheel zoom"
+                    "3D · выбор и перенос · ПКМ вращение · колесо масштаб"
                 } else {
-                    "Plan | select and drag to edit"
+                    "План · выберите и перемещайте объект"
                 }
                 .into();
             }
@@ -916,13 +1055,13 @@ impl State {
             Action::Paving(action) => {
                 let id = self
                     .choice_record(Space::Detail)
-                    .ok_or("Select a developed paving")?;
+                    .ok_or("Выберите детальное покрытие")?;
                 self.edit_paving(e, id, action)?;
             }
             Action::EditPavingNumber(field) => {
                 let id = self
                     .choice_record(Space::Detail)
-                    .ok_or("Select a developed paving")?;
+                    .ok_or("Выберите детальное покрытие")?;
                 self.open_editor(e, TextKind::PavingNumber(id, field));
             }
             Action::DetailAge(age) => {
@@ -931,9 +1070,9 @@ impl State {
             Action::SurfacePattern(pattern) => {
                 let id = self
                     .choice_record(Space::Concept)
-                    .ok_or("Select a freeform surface")?;
+                    .ok_or("Выберите эскиз покрытия")?;
                 let Some(Artifact::Surface { surface }) = e.doc.model.record(id) else {
-                    return Err("Select a freeform surface".into());
+                    return Err("Выберите эскиз покрытия".into());
                 };
                 let mut surface = surface.clone();
                 surface.texture_ref = pattern.key();
@@ -944,14 +1083,14 @@ impl State {
                         item: Artifact::Surface { surface },
                     },
                 )?;
-                e.status = "Concept pattern changed; no construction specification inferred".into();
+                e.status = "Рисунок эскиза изменён; технические параметры не назначены".into();
             }
             Action::Tint(tint) => {
                 let id = self
                     .choice_record(Space::Concept)
-                    .ok_or("Select a freeform surface")?;
+                    .ok_or("Выберите эскиз покрытия")?;
                 let Some(Artifact::Surface { surface }) = e.doc.model.record(id) else {
-                    return Err("Select a freeform surface".into());
+                    return Err("Выберите эскиз покрытия".into());
                 };
                 let mut surface = surface.clone();
                 surface.tint = tint;
@@ -962,7 +1101,7 @@ impl State {
                         item: Artifact::Surface { surface },
                     },
                 )?;
-                e.status = "Visual treatment changed, no construction properties assigned".into();
+                e.status = "Вид эскиза изменён; конструктивные параметры не назначены".into();
             }
         }
         Ok(())
@@ -1032,14 +1171,14 @@ impl State {
     }
     pub fn press(&mut self, e: &mut Editor, at: Vec2) -> Result<(), String> {
         if self.editing.is_some() {
-            return Err("Apply or cancel the open card first".into());
+            return Err("Сначала примените или отмените редактирование".into());
         }
         let space = e.doc.active;
         if space == Space::Vision {
             if let Some(id) = self.port_at(&e.doc.model, at) {
                 self.wire = Some(id);
                 self.cursor = Some(at);
-                e.status = "Drag wire onto another idea".into();
+                e.status = "Протяните связь к другой идее".into();
                 return Ok(());
             }
             if let Some(id) = self.card_at(&e.doc.model, at) {
@@ -1049,7 +1188,7 @@ impl State {
                     } else if matches!(e.doc.model.record(id), Some(Artifact::Note { .. })) {
                         self.wire = Some(id);
                         self.cursor = Some(at);
-                        e.status = "Click another idea to connect".into();
+                        e.status = "Выберите другую идею для связи".into();
                     }
                     return Ok(());
                 }
@@ -1131,7 +1270,7 @@ impl State {
                 CanvasPoint::new(p.x + f64::from(shift.x), p.y + f64::from(shift.y)),
             );
             self.change(e, Command::SetVision(Box::new(layout)))?;
-            e.status = "Card position saved".into();
+            e.status = "Положение карточки сохранено".into();
             return Ok(());
         }
         let dx = f64::from(shift.x);
@@ -1174,7 +1313,7 @@ impl State {
             },
         };
         self.change(e, cmd)?;
-        e.status = "Object moved in its own workspace".into();
+        e.status = "Объект перенесён в своём пространстве".into();
         Ok(())
     }
     pub fn release(&mut self, e: &mut Editor, at: Vec2) -> Result<(), String> {
@@ -1217,7 +1356,13 @@ impl State {
                 return;
             }
             if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter) {
-                if shift && !ctrl && !matches!(edit.kind, TextKind::PavingNumber(..)) {
+                if shift
+                    && !ctrl
+                    && matches!(
+                        edit.kind,
+                        TextKind::NewNote | TextKind::NewSheet(_) | TextKind::Edit(_)
+                    )
+                {
                     edit.buffer.push('\n');
                 } else {
                     self.action(e, Action::ApplyText, size);
@@ -1311,13 +1456,13 @@ pub(super) fn note_title(p: &Project, id: EntityId) -> String {
         Some(Artifact::Note { text }) => text
             .lines()
             .next()
-            .unwrap_or("Untitled idea")
+            .unwrap_or("Идея без названия")
             .trim()
             .chars()
             .take(40)
             .collect(),
         Some(Artifact::Sheet { title, .. }) => title.clone(),
-        _ => "Idea".into(),
+        _ => "Идея".into(),
     }
 }
 
@@ -1370,6 +1515,7 @@ pub(super) fn input(
     mut events: MessageReader<WindowEvent>,
     actions: Query<(&Action, &ComputedNode, &UiGlobalTransform)>,
     projection: Res<DetailProjection>,
+    mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
     mut pointer: Local<PointerState>,
 ) {
     let Some(w) = window else {
@@ -1401,6 +1547,41 @@ pub(super) fn input(
                     continue;
                 }
                 if ev.state.is_pressed() {
+                    if ev.key_code == KeyCode::KeyV
+                        && pointer.mods[..4].iter().any(|b| *b)
+                        && state.editing.is_some()
+                    {
+                        if let Some(value) = clipboard
+                            .as_mut()
+                            .and_then(|clip| clip.fetch_text().poll_result())
+                            .and_then(Result::ok)
+                        {
+                            if let Some(edit) = &mut state.editing {
+                                if edit.select_all {
+                                    edit.buffer.clear();
+                                    edit.select_all = false;
+                                }
+                                let remaining = 8192usize.saturating_sub(edit.buffer.len());
+                                edit.buffer.extend(
+                                    value
+                                        .chars()
+                                        .filter(|c| {
+                                            !c.is_control()
+                                                || (*c == '\n'
+                                                    && matches!(
+                                                        edit.kind,
+                                                        TextKind::NewNote | TextKind::Edit(_)
+                                                    ))
+                                        })
+                                        .take(remaining),
+                                );
+                            }
+                            e.status = "Текст вставлен".into();
+                        } else {
+                            e.status = "Буфер обмена недоступен — введите путь вручную".into();
+                        }
+                        continue;
+                    }
                     if pointer.scene_drag.take().is_some() {
                         state.detail_preview_world = None;
                         pointer.canvas_press = false;
@@ -1418,6 +1599,14 @@ pub(super) fn input(
             WindowEvent::CursorMoved(ev) => {
                 let prev = pointer.cursor.replace(ev.position);
                 let local = ev.position - layout.canvas.min;
+                if e.doc.active == Space::Vision && state.source.open {
+                    if (pointer.pan || pointer.canvas_press)
+                        && let Some(prev) = prev
+                    {
+                        state.source.pan += ev.position - prev;
+                    }
+                    continue;
+                }
                 if e.doc.active == Space::Detail && state.detail_3d {
                     if let Some(drag) = &pointer.scene_drag {
                         state.detail_preview_world = drag
@@ -1477,6 +1666,11 @@ pub(super) fn input(
                         state.action(&mut e, *a, size);
                         continue;
                     }
+                    if e.doc.active == Space::Vision && state.source.open {
+                        pointer.canvas_press =
+                            layout.canvas.contains(cursor) && state.editing.is_none();
+                        continue;
+                    }
                     if e.doc.active == Space::Detail && state.detail_3d {
                         if state.editing.is_some() {
                             continue;
@@ -1500,11 +1694,10 @@ pub(super) fn input(
                                 } else {
                                     pointer.canvas_press = false;
                                 }
-                                e.status = "Selected developed object | drag to move".into();
+                                e.status = "Детальный объект выбран · перемещайте мышью".into();
                             } else {
                                 state.choose(Space::Detail, None);
-                                e.status =
-                                    "Drag empty space to orbit | select an object to edit".into();
+                                e.status = "Пустое место: вращение · объект: редактирование".into();
                             }
                         }
                         continue;
@@ -1517,6 +1710,10 @@ pub(super) fn input(
                         e.status = err;
                     }
                 } else if pointer.canvas_press {
+                    if e.doc.active == Space::Vision && state.source.open {
+                        pointer.canvas_press = false;
+                        continue;
+                    }
                     if e.doc.active == Space::Detail && state.detail_3d {
                         pointer.canvas_press = false;
                         state.detail_preview_world = None;
@@ -1544,6 +1741,10 @@ pub(super) fn input(
                     } else {
                         ev.y
                     };
+                    if e.doc.active == Space::Vision && state.source.open {
+                        state.source.zoom_at(cursor - layout.canvas.min, amount);
+                        continue;
+                    }
                     if e.doc.active == Space::Detail && state.detail_3d {
                         if pointer.scene_drag.is_some()
                             || !viewport.contains(cursor - layout.canvas.min)
@@ -1554,6 +1755,27 @@ pub(super) fn input(
                             (state.detail_distance * (-amount * 0.12).exp()).clamp(0.18, 3.0);
                     } else {
                         state.zoom(e.doc.active, cursor - layout.canvas.min, amount);
+                    }
+                }
+            }
+            WindowEvent::FileDragAndDrop(bevy::window::FileDragAndDrop::DroppedFile {
+                path_buf,
+                ..
+            }) if e.doc.active == Space::Vision
+                && state.source.open
+                && state
+                    .editing
+                    .as_ref()
+                    .is_none_or(|edit| matches!(edit.kind, TextKind::SourceImport)) =>
+            {
+                if let Some(path) = path_buf.to_str() {
+                    if state.editing.is_none() {
+                        state.open_editor(&mut e, TextKind::SourceImport);
+                    }
+                    if let Some(edit) = &mut state.editing {
+                        edit.buffer = path.into();
+                        e.status =
+                            "Проверьте выбранные категорию и координаты, затем импортируйте".into();
                     }
                 }
             }
@@ -1575,13 +1797,71 @@ pub(super) fn input(
     }
 }
 
+/// Reproducible import/export workflow through the same editable source panel actions.
+pub(super) fn seed_sources(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
+    use project::SourceKind;
+    s.apply(e, Action::VisionSources(true), size)?;
+    let records = [
+        (
+            "boundary.geojson",
+            SourceKind::Boundary,
+            CoordinatesChoice::Wgs84,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Граница"},"geometry":{"type":"Polygon","coordinates":[[[48.000,54.000],[48.004,54.000],[48.004,54.003],[48.000,54.003],[48.000,54.000]]]}}]}"#,
+        ),
+        (
+            "buildings.geojson",
+            SourceKind::Buildings,
+            CoordinatesChoice::Metres,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"source":"Обмер"},"geometry":{"type":"MultiPolygon","coordinates":[[[[0,0],[12,0],[12,8],[0,8],[0,0]],[[2,2],[5,2],[5,4],[2,4],[2,2]]],[[[17,4],[23,4],[23,10],[17,10],[17,4]]]]}}]}"#,
+        ),
+        (
+            "utilities.geojson",
+            SourceKind::Utilities,
+            CoordinatesChoice::Millimetres,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"network":"Вода"},"geometry":{"type":"MultiLineString","coordinates":[[[0,12000],[26000,12000]],[[8000,12000],[8000,-5000]]]}}]}"#,
+        ),
+    ];
+    for (name, kind, coords, json) in records {
+        let path = e.path.with_extension(name);
+        std::fs::write(&path, json).map_err(|e| e.to_string())?;
+        s.apply(e, Action::SourceKind(kind), size)?;
+        s.apply(e, Action::SourceCoordinates(coords), size)?;
+        s.apply(e, Action::SourceImport, size)?;
+        s.editing.as_mut().unwrap().buffer = path.to_string_lossy().into_owned();
+        s.apply(e, Action::ApplyText, size)?;
+    }
+    s.apply(e, Action::SourceExport, size)?;
+    let export = e.path.with_extension("export.geojson");
+    s.editing.as_mut().unwrap().buffer = export.to_string_lossy().into_owned();
+    s.apply(e, Action::ApplyText, size)?;
+    if std::fs::read(&export).map_err(|e| e.to_string())?
+        != std::fs::read(e.path.with_extension("utilities.geojson")).map_err(|e| e.to_string())?
+    {
+        return Err("Выгрузка отличается от исходного файла".into());
+    }
+    s.apply(e, Action::SourceToggle(2), size)?;
+    s.apply(e, Action::Undo, size)?;
+    s.apply(e, Action::Tab(Space::Concept), size)?;
+    s.fit(&e.doc.model, Space::Concept, size);
+    s.apply(e, Action::Tool(Tool::Tree), size)?;
+    let q = s.local_position(&e.doc.model, Space::Concept, Point2::new(8., 16.));
+    s.press(e, q)?;
+    s.apply(e, Action::Save, size)?;
+    let saved = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    e.key(KeyCode::KeyO, true, None)?;
+    if e.doc.model.to_json().map_err(|x| x.to_string())? != saved {
+        return Err("Исходный слой изменился после открытия".into());
+    }
+    s.saved_revision = e.doc.model.revision();
+    Ok(())
+}
 /// Reproducible vertical scenario through the same visual actions and pointer gestures as the window.
 pub(super) fn seed(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
     s.fit(&e.doc.model, Space::Vision, size);
     for text in [
-        "Shade garden\nKeep the existing canopy and make a cool place to sit.",
-        "Rain garden\nCollect water in a soft planted edge.",
-        "Quiet terrace\nA warm stone surface with a clear path.",
+        "Теневой сад\nСохранить кроны и создать прохладное место для отдыха.",
+        "Дождевой сад\nСобирать воду в мягкой посадочной зоне.",
+        "Тихая терраса\nТёплое каменное покрытие и ясный маршрут.",
     ] {
         s.apply(e, Action::NewNote, size)?;
         s.editing.as_mut().unwrap().buffer = text.into();
@@ -1603,10 +1883,10 @@ pub(super) fn seed(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), Stri
     s.choose(Space::Vision, Some(Selection::Record(a)));
     s.apply(e, Action::EditText, size)?;
     s.editing.as_mut().unwrap().buffer =
-        "Shade garden\nKeep canopy; create two distinct planting layers.".into();
+        "Теневой сад\nСохранить кроны и создать два яруса посадок.".into();
     s.apply(e, Action::ApplyText, size)?;
     s.apply(e, Action::NewSheet, size)?;
-    s.editing.as_mut().unwrap().buffer = "Courtyard concept sheet".into();
+    s.editing.as_mut().unwrap().buffer = "Лист концепции двора".into();
     s.apply(e, Action::ApplyText, size)?;
     s.choose(Space::Vision, Some(Selection::Record(a)));
     s.apply(e, Action::Tab(Space::Concept), size)?;
@@ -1617,7 +1897,7 @@ pub(super) fn seed(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), Stri
     s.press(e, q)?;
     let source = s
         .choice_record(Space::Concept)
-        .ok_or("Could not place tree concept")?;
+        .ok_or("Не удалось разместить условное дерево")?;
     let q = s.local_position(&e.doc.model, Space::Concept, Point2::new(7., 4.));
     s.apply(e, Action::Tool(Tool::Shrub), size)?;
     s.press(e, q)?;
@@ -1629,19 +1909,19 @@ pub(super) fn seed(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), Stri
     s.apply(e, Action::Finish, size)?;
     let surface = s
         .choice_record(Space::Concept)
-        .ok_or("Missing concept surface")?;
+        .ok_or("Не найден эскиз покрытия")?;
     s.apply(e, Action::SurfacePattern(Pattern::Meadow), size)?;
     s.choose(Space::Concept, Some(Selection::Record(source)));
     s.apply(e, Action::DetailBirch, size)?;
     let first = s
         .choice_record(Space::Detail)
-        .ok_or("Missing first detail")?;
+        .ok_or("Не найден первый детальный объект")?;
     s.apply(e, Action::DetailBirch, size)?;
     let second = s
         .choice_record(Space::Detail)
-        .ok_or("Missing second detail")?;
+        .ok_or("Не найден второй детальный объект")?;
     if first == second {
-        return Err("Detail IDs reused".into());
+        return Err("Повторный идентификатор детального объекта".into());
     }
     let at = s.local_position(&e.doc.model, Space::Detail, p);
     s.press(e, at)?;
@@ -1660,7 +1940,7 @@ pub(super) fn seed(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), Stri
     let saved = e.doc.model.to_json().map_err(|x| x.to_string())?;
     e.key(KeyCode::KeyO, true, None)?;
     if e.doc.model.to_json().map_err(|x| x.to_string())? != saved {
-        return Err("Visual studio save/reopen mismatch".into());
+        return Err("Данные проекта изменились после повторного открытия".into());
     }
     s.saved_revision = e.doc.model.revision();
     Ok(())
@@ -1676,6 +1956,7 @@ mod tests {
             path: "unused.json".into(),
             status: String::new(),
             offset: 0,
+            load_epoch: 0,
         }
     }
     #[test]

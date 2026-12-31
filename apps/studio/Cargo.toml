@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-bevy.workspace = true
+bevy = { workspace = true, features = ["system_clipboard"] }
 half = "2.7"
 render-3d = { path = "../../crates/render-3d" }
 geometry = { path = "../../crates/geometry" }

@@ -1,5 +1,5 @@
 //! Native procedural graph inspector and cancellable background evaluation.
-use super::{Config, State};
+use super::{Config, State, ViewFont};
 use bevy::{prelude::*, window::PrimaryWindow};
 use geometry::Similarity2;
 use procedural::{
@@ -63,7 +63,7 @@ impl Worker {
             if let Some((_, token)) = self.requested.take() {
                 token.cancel();
             }
-            let site = state.model.site().ok_or("no site")?;
+            let site = state.model.site().ok_or("Нет параметров участка")?;
             let src = site.sources(
                 |id| state.model.get(id).map(|e| &e.shape),
                 state.model.frame().origin,
@@ -78,7 +78,7 @@ impl Worker {
                 })
                 .map_err(|e| e.to_string())?;
             self.requested = Some((state.serial, cancel));
-            state.status = "Computing current graph (old render is not an output)".into();
+            state.status = "Расчёт текущего графа (предыдущий вид не является результатом)".into();
         }
         let receiver = self.receive.get_mut().map_err(|e| e.to_string())?;
         while let Ok(reply) = receiver.try_recv() {
@@ -87,7 +87,7 @@ impl Worker {
             }
             let evaluation = reply.value.map_err(|e| e.to_string())?;
             state.status = format!(
-                "Graph: {} recomputed | {} reused",
+                "Граф: пересчитано {} | из кэша {}",
                 evaluation.recomputed.len(),
                 evaluation.reused.len()
             );
@@ -121,13 +121,20 @@ struct Inspector;
 pub(super) struct PanelEntry;
 fn label(kind: &NodeKind) -> String {
     match kind {
-        NodeKind::SiteBoundary => "SiteBoundary [polygon]".into(),
-        NodeKind::Terrain => "Terrain [TIN, m]".into(),
-        NodeKind::Path { entity } => format!("Path #{} [axis, m]", entity),
-        NodeKind::Offset { step_m } => format!("Offset {:.2} m [surface]", step_m),
-        NodeKind::DensityField { plant } => format!("DensityField {plant:?} [0..1]"),
-        NodeKind::Scatter => "Scatter [instances]".into(),
-        NodeKind::PlantSet { overrides } => format!("PlantSet [{} overrides]", overrides.len()),
+        NodeKind::SiteBoundary => "Граница участка [полигон]".into(),
+        NodeKind::Terrain => "Рельеф [TIN, м]".into(),
+        NodeKind::Path { entity } => format!("Дорожка #{} [ось, м]", entity),
+        NodeKind::Offset { step_m } => format!("Отступ {:.2} м [поверхность]", step_m),
+        NodeKind::DensityField { plant } => format!(
+            "Поле плотности: {} [0..1]",
+            if *plant == PlantKind::Tree {
+                "деревья"
+            } else {
+                "трава"
+            }
+        ),
+        NodeKind::Scatter => "Размещение [экземпляры]".into(),
+        NodeKind::PlantSet { overrides } => format!("Набор растений [{} правок]", overrides.len()),
     }
 }
 pub(super) fn setup_panel(mut commands: Commands, config: Res<Config>) {
@@ -146,14 +153,16 @@ pub(super) fn setup_panel(mut commands: Commands, config: Res<Config>) {
             row_gap: px(5),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.055, 0.08, 0.095, 0.93)),
+        BackgroundColor(Color::BLACK),
     ));
 }
+#[allow(clippy::too_many_arguments)]
 pub(super) fn panel(
     mut commands: Commands,
     config: Res<Config>,
     state: Res<State>,
     editor: Res<Editor>,
+    font: Res<ViewFont>,
     dock: Query<Entity, With<Dock>>,
     children: Query<Entity, With<PanelEntry>>,
     mut signature: Local<String>,
@@ -183,28 +192,31 @@ pub(super) fn panel(
         commands.entity(entity).despawn();
     }
     commands.entity(parent).with_children(|parent|{
-        parent.spawn((PanelEntry,Inspector,Text::new("PROCEDURAL GRAPH / 04"),TextFont{font_size:FontSize::Px(22.),..default()},TextColor(Color::WHITE)));
+        parent.spawn((PanelEntry,Inspector,Text::new("ПРОЦЕДУРНЫЙ ГРАФ / 04"),TextFont{font:font.0.clone().into(),font_size:FontSize::Px(20.),..default()},TextColor(Color::WHITE)));
         for n in &graph.nodes{
             let selected=n.id==selected_id;
-            parent.spawn((PanelEntry,NodeButton(n.id),Node{min_height:px(31),padding:UiRect::all(px(5)),..default()},
-                BackgroundColor(if selected{Color::srgb(0.25,0.48,0.39)}else{Color::srgb(0.12,0.18,0.21)})))
-                .with_child((Text::new(format!("#{:02}  {}   ← {:?}",n.id,label(&n.kind),n.inputs)),TextFont{font_size:FontSize::Px(15.),..default()},TextColor(Color::WHITE)));
+            parent.spawn((PanelEntry,NodeButton(n.id),Node{min_height:px(31),padding:UiRect::all(px(5)),border:UiRect::all(px(1.5)),..default()},
+                BackgroundColor(Color::BLACK),BorderColor::all(if selected{Color::WHITE}else{Color::srgb(0.42,0.42,0.42)})))
+                .with_child((Text::new(format!("#{:02}  {}   ← {:?}",n.id,label(&n.kind),n.inputs)),TextFont{font:font.0.clone().into(),font_size:FontSize::Px(14.),..default()},TextColor(Color::WHITE)));
         }
         let n=graph.node(selected_id).unwrap();
         let properties=match n.kind{
-            NodeKind::DensityField{plant}=>{let s=if plant==PlantKind::Tree{&site.trees}else{&site.grass};format!("Seed {} | density {:.2}\nK/L seed ±1",s.seed,s.density)}
-            NodeKind::Path{entity}=>format!("CAD path #{entity} — WASD shift, ,/. width"),
-            NodeKind::Offset{step_m}=>format!("Drape step {step_m:.2} m — ,/. edit"),
-            NodeKind::PlantSet{..}=>"R remove nearest tree; U clear overrides".into(),
+            NodeKind::DensityField{plant}=>{let s=if plant==PlantKind::Tree{&site.trees}else{&site.grass};format!("Сид {} | плотность {:.2}\nK/L: сид ±1",s.seed,s.density)}
+            NodeKind::Path{entity}=>format!("Дорожка #{entity} — WASD: сдвиг, ,/.: ширина"),
+            NodeKind::Offset{step_m}=>format!("Шаг проекции {step_m:.2} м — ,/.: изменить"),
+            NodeKind::PlantSet{..}=>"R: убрать ближайшее дерево; U: сбросить правки".into(),
             _=>String::new()
         };
-        parent.spawn((PanelEntry,Inspector,Text::new(format!("INSPECTOR #{}\n{}\ninput {} → candidate {:?}\nI input / C candidate / Enter connect\nN duplicate / Delete unused node / F GPU field\n{}",n.id,properties,editor.port,editor.candidate,state.status)),TextFont{font_size:FontSize::Px(16.),..default()},TextColor(Color::srgb(0.85,0.91,0.93))));
+        parent.spawn((PanelEntry,Inspector,Text::new(format!("СВОЙСТВА #{}\n{}\nВход {} → узел {}\nI: вход / C: узел / Enter: связать\nN: копировать / Delete: удалить / F: поле GPU\n{}",n.id,properties,editor.port,editor.candidate.map_or("—".into(), |id| id.to_string()),state.status)),TextFont{font:font.0.clone().into(),font_size:FontSize::Px(14.),..default()},TextColor(Color::WHITE)));
     });
 }
 fn commit_site(state: &mut State, site: project::site::SiteSettings) {
     match state.model.execute(Command::SetSite(Some(Box::new(site)))) {
         Ok(_) => state.invalidate(),
-        Err(e) => state.status = format!("Rejected: {e}"),
+        Err(e) => {
+            warn!("Graph edit rejected: {e}");
+            state.status = "Изменение графа отклонено".into();
+        }
     }
 }
 pub(super) fn interact(
@@ -279,7 +291,10 @@ pub(super) fn interact(
                 site.graph = Some(graph);
                 commit_site(&mut state, site);
             }
-            Err(e) => state.status = format!("Rejected: {e}"),
+            Err(e) => {
+                warn!("Graph edit rejected: {e}");
+                state.status = "Изменение графа отклонено".into();
+            }
         }
         return;
     }
@@ -326,7 +341,10 @@ pub(super) fn interact(
                     transform: Similarity2::translation(dx, dy),
                 }) {
                     Ok(_) => state.invalidate(),
-                    Err(e) => state.status = e.to_string(),
+                    Err(e) => {
+                        warn!("Graph edit error: {e}");
+                        state.status = "Ошибка изменения графа".into();
+                    }
                 }
             } else if step != 0.
                 && let Some(path) = site.paths.iter_mut().find(|p| p.entity == entity)

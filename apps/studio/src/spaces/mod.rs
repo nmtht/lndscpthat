@@ -2,6 +2,7 @@ mod concept_pattern;
 mod detail_scene;
 mod document;
 mod paving_edit;
+mod source_workspace;
 mod visual;
 mod visual_ui;
 use bevy::{
@@ -25,12 +26,14 @@ struct Editor {
     path: PathBuf,
     status: String,
     offset: usize,
+    load_epoch: u64,
 }
 #[derive(Resource, Clone, Copy, PartialEq, Eq)]
 pub enum DemoMode {
     Native,
     Legacy,
     Visual,
+    Sources,
 }
 pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     let demo = mode != DemoMode::Native;
@@ -41,7 +44,7 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     } {
         Ok(doc) => doc,
         Err(e) => {
-            eprintln!("Cannot open {}: {e}", path.display());
+            eprintln!("Не удалось открыть {}: {e}", path.display());
             return AppExit::error();
         }
     };
@@ -49,10 +52,11 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     app.insert_resource(Editor {
         doc,
         path,
-        status: "Ready".into(),
+        status: "Готово".into(),
         offset: 0,
+        load_epoch: 0,
     })
-    .insert_resource(ClearColor(Color::srgb(0.038, 0.077, 0.075)))
+    .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(mode)
     .init_resource::<visual::State>();
     if demo {
@@ -73,7 +77,7 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     } else {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "landscapethat  /  Studio".into(),
+                title: "landscapethat / Студия".into(),
                 resolution: bevy::window::WindowResolution::new(1440, 900),
                 resize_constraints: bevy::window::WindowResizeConstraints {
                     min_width: 1024.,
@@ -119,7 +123,13 @@ fn demo_tick(
         return;
     };
     if !cap.seeded {
-        let result = if *mode == DemoMode::Visual {
+        let result = if *mode == DemoMode::Sources {
+            visual::seed_sources(
+                &mut editor,
+                &mut state,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            )
+        } else if *mode == DemoMode::Visual {
             visual::seed(
                 &mut editor,
                 &mut state,
@@ -128,8 +138,8 @@ fn demo_tick(
         } else {
             (|| -> Result<(), String> {
                 for (tab, line) in [
-                    (KeyCode::F1, "Shade Garden"),
-                    (KeyCode::F1, "sheet 1 Site"),
+                    (KeyCode::F1, "Теневой сад"),
+                    (KeyCode::F1, "sheet 1 Участок"),
                     (KeyCode::F2, "point 10m;5000mm"),
                     (KeyCode::F2, "1 3"),
                     (KeyCode::F3, "4 granite"),
@@ -144,13 +154,13 @@ fn demo_tick(
                 editor.key(KeyCode::KeyZ, true, None)?;
                 editor.key(KeyCode::KeyO, true, None)?;
                 if editor.doc.model.to_json().map_err(|e| e.to_string())? != saved {
-                    return Err("Workspace reload mismatch".into());
+                    return Err("Несовпадение проекта после открытия".into());
                 }
                 Ok(())
             })()
         };
         if let Err(e) = result {
-            eprintln!("Spaces demo: {e}");
+            eprintln!("Ошибка демонстрации: {e}");
             exit.write(AppExit::error());
             return;
         }
@@ -158,26 +168,34 @@ fn demo_tick(
     }
     let phases = if *mode == DemoMode::Visual { 6 } else { 3 };
     if cap.phase >= phases {
-        println!("Spaces demo saved {phases} verified UI captures");
+        println!("Сохранено проверенных кадров: {phases}");
         exit.write(AppExit::Success);
         return;
     }
     if cap.waiting {
         cap.waited += 1;
         if cap.waited > 160 {
-            eprintln!("Spaces capture timed out");
+            eprintln!("Превышено время ожидания кадра");
             exit.write(AppExit::error());
         }
         return;
     }
-    let (tab, label) = [
-        (KeyCode::F1, "vision"),
-        (KeyCode::F2, "concept"),
-        (KeyCode::F3, "detail"),
-        (KeyCode::F3, "detail3d-young"),
-        (KeyCode::F3, "detail3d-mature"),
-        (KeyCode::F3, "detail-return"),
-    ][cap.phase];
+    let (tab, label) = if *mode == DemoMode::Sources {
+        [
+            (KeyCode::F1, "geographic"),
+            (KeyCode::F1, "projected"),
+            (KeyCode::F2, "overlay"),
+        ][cap.phase]
+    } else {
+        [
+            (KeyCode::F1, "vision"),
+            (KeyCode::F2, "concept"),
+            (KeyCode::F3, "detail"),
+            (KeyCode::F3, "detail3d-young"),
+            (KeyCode::F3, "detail3d-mature"),
+            (KeyCode::F3, "detail-return"),
+        ][cap.phase]
+    };
     if cap.ticks == 0 {
         if let Err(e) = editor.key(tab, false, None) {
             eprintln!("{e}");
@@ -189,13 +207,24 @@ fn demo_tick(
             editor.doc.active,
             visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
         );
-        state.detail_3d = matches!(cap.phase, 3 | 4);
+        if *mode == DemoMode::Sources {
+            let size = visual::Layout::new(Vec2::new(1280., 800.)).canvas.size();
+            state.source.open = cap.phase < 2;
+            if cap.phase < 2 {
+                state.source.selected = Some(if cap.phase == 0 { 1 } else { 2 });
+                state.source.fit(&editor.doc.model, size);
+            }
+            editor.status = "Исходные данные · экспорт без изменений проверен".into();
+        }
+        state.detail_3d = *mode == DemoMode::Visual && matches!(cap.phase, 3 | 4);
         if cap.phase == 3 {
             state.detail_focus = state.choice_record(Space::Detail);
             state.detail_focus_epoch = state.detail_focus_epoch.wrapping_add(1);
         }
         state.detail_age = if cap.phase == 3 { 0. } else { 1. };
-        editor.status = "Shared project | save/reopen verified".into();
+        if *mode != DemoMode::Sources {
+            editor.status = "Общий проект · сохранение и чтение проверены".into();
+        }
     }
     cap.ticks += 1;
     if cap.ticks >= 20 {
@@ -214,13 +243,13 @@ fn demo_tick(
                     .and_then(|i| i.save(&path).map_err(|e| e.to_string()))
                 {
                     Ok(()) => {
-                        println!("Saved {}", path.display());
+                        println!("Сохранено: {}", path.display());
                         c.phase += 1;
                         c.ticks = 0;
                         c.waiting = false;
                     }
                     Err(e) => {
-                        eprintln!("Spaces screenshot failed: {e}");
+                        eprintln!("Ошибка захвата кадра: {e}");
                         exit.write(AppExit::error());
                     }
                 }
@@ -264,16 +293,26 @@ impl Editor {
         if ctrl {
             match key {
                 KeyS => {
-                    crate::cad::save_project(&self.doc.model, &self.path)?;
-                    return Ok("Saved".into());
+                    crate::cad::save_project(&self.doc.model, &self.path).map_err(|e| {
+                        eprintln!("Save: {e}");
+                        "Не удалось сохранить проект. Проверьте путь и права доступа.".to_owned()
+                    })?;
+                    return Ok("Сохранено".into());
                 }
                 KeyO => {
-                    let json = std::fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
-                    self.doc.model =
-                        project::Project::from_json(&json).map_err(|e| e.to_string())?;
+                    self.load_epoch = self.load_epoch.wrapping_add(1);
+                    let json = std::fs::read_to_string(&self.path).map_err(|e| {
+                        eprintln!("Open: {e}");
+                        "Не удалось прочитать файл проекта.".to_owned()
+                    })?;
+                    self.doc.model = project::Project::from_json(&json).map_err(|e| {
+                        eprintln!("Project decode: {e}");
+                        "Не удалось открыть: неверный или неподдерживаемый формат проекта."
+                            .to_owned()
+                    })?;
                     self.doc.drafts = default();
                     self.offset = 0;
-                    return Ok("Reopened".into());
+                    return Ok("Проект открыт".into());
                 }
                 KeyZ | KeyY => {
                     let change = if key == KeyZ {
@@ -281,8 +320,13 @@ impl Editor {
                     } else {
                         self.doc.model.redo()
                     }
-                    .map_err(|e| e.to_string())?;
-                    return Ok(change.map_or("No change".into(), |d| format!("History #{}", d.id)));
+                    .map_err(|e| {
+                        eprintln!("History: {e}");
+                        "Не удалось изменить историю проекта.".to_owned()
+                    })?;
+                    return Ok(change.map_or("Нет изменений".into(), |d| {
+                        format!("История №{}", d.id)
+                    }));
                 }
                 _ => return Ok(self.status.clone()),
             }
@@ -337,10 +381,11 @@ mod tests {
             path,
             status: String::new(),
             offset: 0,
+            load_epoch: 0,
         };
         for (tab, line) in [
             (KeyCode::F1, "Garden"),
-            (KeyCode::F1, "sheet 1 Site"),
+            (KeyCode::F1, "sheet 1 Участок"),
             (KeyCode::F2, "point 10 5"),
             (KeyCode::F2, "1 3"),
             (KeyCode::F3, "4 stone"),

@@ -13,10 +13,10 @@ impl Pattern {
     pub const ALL: [Self; 4] = [Self::Plain, Self::Meadow, Self::Hatch, Self::Mosaic];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Plain => "Plain",
-            Self::Meadow => "Meadow",
-            Self::Hatch => "Hatch",
-            Self::Mosaic => "Mosaic",
+            Self::Plain => "Без",
+            Self::Meadow => "Луг",
+            Self::Hatch => "Штрих",
+            Self::Mosaic => "Мозаика",
         }
     }
     pub fn key(self) -> Option<String> {

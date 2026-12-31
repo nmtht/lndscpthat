@@ -4,21 +4,24 @@ use super::{
     concept_pattern::{self, Pattern},
     detail_scene::DetailImage,
     paving_edit::{self, Edit as PavingEdit, Field as PavingField, Page as PavingPage},
+    source_workspace::{self, CoordinatesChoice},
     visual::{self, Action, Layout, PlantField, Selection, State, TextKind, Tool},
 };
 use bevy::{prelude::*, window::PrimaryWindow};
 use geometry::Shape;
-use project::{Artifact, ConceptKind, EntityId, Project};
+use project::{
+    Artifact, ConceptKind, EntityId, Project, ReferencePreview, SourceCoordinates, SourceKind,
+    SourceLayer,
+};
 
-const BG: Color = Color::srgb(0.055, 0.085, 0.085);
-const PANEL: Color = Color::srgb(0.085, 0.135, 0.13);
-const TILE: Color = Color::srgb(0.13, 0.205, 0.19);
-const ACTIVE: Color = Color::srgb(0.28, 0.55, 0.36);
-const LIGHT: Color = Color::srgb(0.92, 0.95, 0.89);
-const MUTE: Color = Color::srgb(0.65, 0.76, 0.70);
-const LIME: Color = Color::srgb(0.69, 0.90, 0.43);
-const AMBER: Color = Color::srgb(1., 0.74, 0.38);
-const TEAL: Color = Color::srgb(0.37, 0.83, 0.7);
+const BG: Color = Color::srgb(0., 0., 0.);
+const PANEL: Color = Color::srgb(0.025, 0.025, 0.025);
+const ACTIVE: Color = Color::srgb(0.24, 0.24, 0.24);
+const LIGHT: Color = Color::WHITE;
+const MUTE: Color = Color::srgb(0.82, 0.82, 0.82);
+const LIME: Color = Color::srgb(0.86, 0.86, 0.86);
+const AMBER: Color = Color::WHITE;
+const TEAL: Color = Color::srgb(0.63, 0.63, 0.63);
 #[derive(Component)]
 pub(super) struct WorkspaceRoot;
 #[derive(Resource)]
@@ -28,22 +31,13 @@ pub(super) struct RenderKey {
     state: State,
     space: Space,
     revision: u64,
+    load_epoch: u64,
     status: String,
     size: Vec2,
 }
 
 pub(super) fn setup_font(commands: &mut Commands, fonts: &mut Assets<Font>) {
-    let font = [
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "C:/Windows/Fonts/segoeui.ttf",
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
-    .iter()
-    .find_map(|p| std::fs::read(p).ok())
-    .map(|b| fonts.add(Font::from_bytes(b)))
-    .unwrap_or_default();
+    let font = crate::ui_font::load(fonts);
     commands.insert_resource(StudioFont(font));
 }
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
@@ -67,6 +61,7 @@ impl Painter<'_, '_, '_> {
                 ChildOf(parent),
                 Node {
                     border_radius: BorderRadius::all(px(8.)),
+                    border: UiRect::all(px(1.)),
                     overflow: if clip {
                         Overflow::clip()
                     } else {
@@ -75,6 +70,7 @@ impl Painter<'_, '_, '_> {
                     ..rect(r.min.x, r.min.y, r.width(), r.height())
                 },
                 BackgroundColor(color),
+                BorderColor::all(Color::srgb(0.17, 0.17, 0.17)),
             ))
             .id()
     }
@@ -120,11 +116,17 @@ impl Painter<'_, '_, '_> {
                 ChildOf(parent),
                 Node {
                     border_radius: BorderRadius::all(px(6.)),
+                    border: UiRect::all(px(if on { 1.5 } else { 1. })),
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     ..rect(x, y, w, h)
                 },
-                BackgroundColor(if on { ACTIVE } else { TILE }),
+                BackgroundColor(if on { ACTIVE } else { BG }),
+                BorderColor::all(if on {
+                    Color::WHITE
+                } else {
+                    Color::srgb(0.32, 0.32, 0.32)
+                }),
                 action,
             ))
             .id();
@@ -133,7 +135,9 @@ impl Painter<'_, '_, '_> {
             Text::new(label),
             TextFont {
                 font: self.font.clone().into(),
-                font_size: FontSize::Px(14.),
+                font_size: FontSize::Px(
+                    ((w - 10.) / (label.chars().count().max(1) as f32 * 0.64)).clamp(10., 14.),
+                ),
                 ..default()
             },
             TextColor(LIGHT),
@@ -194,7 +198,7 @@ impl Painter<'_, '_, '_> {
     }
     fn grid(&mut self, parent: Entity, size: Vec2, pan: Vec2, step: f32) {
         let step = step.max(14.);
-        let color = Color::srgb(0.10, 0.17, 0.16);
+        let color = Color::srgb(0.15, 0.15, 0.15);
         let mut x = pan.x.rem_euclid(step);
         while x < size.x {
             self.block(parent, x, 0., 0.7, size.y, color);
@@ -255,6 +259,67 @@ impl Painter<'_, '_, '_> {
 fn bounds(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_corners(Vec2::new(x, y), Vec2::new(x + w, y + h))
 }
+fn ru_material(v: &str) -> &str {
+    match v {
+        "Stone pavers" => "Каменная брусчатка",
+        "Granite pavers" => "Гранитная брусчатка",
+        "Clay brick" => "Клинкер",
+        "Granite slab" => "Гранитная плита",
+        "Concrete slab" => "Бетонная плита",
+        "Sandstone slab" => "Песчаник",
+        "Gravel" => "Гравий",
+        "Sand" => "Песок",
+        "Crushed stone" => "Щебень",
+        "Timber deck" => "Деревянный настил",
+        "Thermowood" => "Термодревесина",
+        "Wood composite" => "ДПК",
+        "Bedding" => "Подстилающий слой",
+        "Base" => "Основание",
+        "Gravel base" => "Щебёночное основание",
+        "Concrete base" => "Бетонное основание",
+        "Drainage aggregate" => "Дренажный щебень",
+        "Subbase" => "Подоснование",
+        "Mulch" => "Мульча",
+        "granite" => "Гранит",
+        "stone" => "Камень",
+        _ => v,
+    }
+}
+fn ru_pattern(v: &str) -> &str {
+    match v {
+        "Running bond" => "Вразбежку",
+        "Stacked bond" => "Шов в шов",
+        "Loose scatter" => "Насыпь",
+        "Parallel boards" => "Параллельные доски",
+        _ => v,
+    }
+}
+fn ru_species(v: &str) -> &str {
+    match v {
+        "Betula pendula" => "Берёза повислая",
+        _ => v,
+    }
+}
+fn ru_symbol(v: &str) -> &str {
+    match v {
+        "Tree" => "Дерево",
+        "Shrub" => "Куст",
+        "Planting mass" => "Посадочный массив",
+        "Surface sketch" => "Эскиз покрытия",
+        _ => v,
+    }
+}
+fn ru_spec(v: &str) -> &str {
+    match v {
+        "Illustrative design sizes; verify nursery stock" => {
+            "Эскизные габариты; уточните параметры посадочного материала"
+        }
+        "Illustrative assembly; not engineered" => {
+            "Эскиз конструкции; инженерный расчёт не выполнен"
+        }
+        _ => v,
+    }
+}
 fn short(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
@@ -272,9 +337,9 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
     p.text(root, 18., 12., 205., 25., "landscapethat!", 21., LIGHT);
     let mut x = 217.;
     for (name, space) in [
-        ("Vision", Space::Vision),
-        ("Concept", Space::Concept),
-        ("Detail", Space::Detail),
+        ("Видение", Space::Vision),
+        ("Концепция", Space::Concept),
+        ("Детали", Space::Detail),
     ] {
         p.button(
             root,
@@ -288,76 +353,89 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
         );
         x += 106.;
     }
-    let x = (size.x - 328.).max(550.);
+    let x = (size.x - 386.).max(550.);
     for (i, (label, action)) in [
-        ("Undo", Action::Undo),
-        ("Redo", Action::Redo),
-        ("Save", Action::Save),
-        ("Open", Action::Open),
+        ("Отменить", Action::Undo),
+        ("Вернуть", Action::Redo),
+        ("Сохранить", Action::Save),
+        ("Открыть", Action::Open),
     ]
     .into_iter()
     .enumerate()
     {
-        p.button(root, x + i as f32 * 77., 7., 70., 34., label, action, false);
+        p.button(root, x + i as f32 * 94., 7., 90., 34., label, action, false);
     }
     let tools: Vec<(&str, Action, bool)> = match e.doc.active {
+        Space::Vision if s.source.open => vec![
+            ("Идеи", Action::VisionSources(false), false),
+            ("Исходные данные", Action::VisionSources(true), true),
+            ("Импорт", Action::SourceImport, false),
+            ("Выгрузка", Action::SourceExport, false),
+            ("Вписать", Action::Fit, false),
+        ],
         Space::Vision => vec![
-            ("Select", Action::Tool(Tool::Pick), s.tool == Tool::Pick),
-            ("Add note", Action::NewNote, false),
-            ("Add sheet", Action::NewSheet, false),
+            ("Идеи", Action::VisionSources(false), true),
+            ("Исходные данные", Action::VisionSources(true), false),
+            ("Заметка", Action::NewNote, false),
+            ("Лист", Action::NewSheet, false),
             (
-                "Connect",
+                "Связь",
                 Action::Tool(Tool::Connect),
                 s.tool == Tool::Connect,
             ),
-            ("Fit board", Action::Fit, false),
-            ("Previous", Action::Previous, false),
-            ("Next", Action::Next, false),
+            ("Выбор", Action::Tool(Tool::Pick), s.tool == Tool::Pick),
+            ("Вписать", Action::Fit, false),
+            ("←", Action::Previous, false),
+            ("→", Action::Next, false),
         ],
         Space::Concept => vec![
-            ("Select", Action::Tool(Tool::Pick), s.tool == Tool::Pick),
-            ("Tree", Action::Tool(Tool::Tree), s.tool == Tool::Tree),
-            ("Shrub", Action::Tool(Tool::Shrub), s.tool == Tool::Shrub),
-            (
-                "Planting mass",
-                Action::Tool(Tool::Mass),
-                s.tool == Tool::Mass,
-            ),
-            ("Sketch", Action::Tool(Tool::Sketch), s.tool == Tool::Sketch),
-            ("Draw area", Action::Tool(Tool::Area), s.tool == Tool::Area),
-            ("Finish", Action::Finish, false),
-            ("Fit site", Action::Fit, false),
+            ("Выбор", Action::Tool(Tool::Pick), s.tool == Tool::Pick),
+            ("Дерево", Action::Tool(Tool::Tree), s.tool == Tool::Tree),
+            ("Куст", Action::Tool(Tool::Shrub), s.tool == Tool::Shrub),
+            ("Массив", Action::Tool(Tool::Mass), s.tool == Tool::Mass),
+            ("Эскиз", Action::Tool(Tool::Sketch), s.tool == Tool::Sketch),
+            ("Контур", Action::Tool(Tool::Area), s.tool == Tool::Area),
+            ("Готово", Action::Finish, false),
+            ("Вписать", Action::Fit, false),
         ],
         Space::Detail => vec![
-            ("Select", Action::Tool(Tool::Pick), !s.detail_3d),
-            ("Add birch", Action::DetailBirch, false),
-            ("Detail paving", Action::DetailPaving, false),
-            ("Show source", Action::GoSource, false),
-            ("Fit site", Action::Fit, false),
-            ("Plan", Action::DetailView(false), !s.detail_3d),
+            ("Выбор", Action::Tool(Tool::Pick), !s.detail_3d),
+            ("Берёза", Action::DetailBirch, false),
+            ("Покрытие", Action::DetailPaving, false),
+            ("Источник", Action::GoSource, false),
+            ("Вписать", Action::Fit, false),
+            ("План", Action::DetailView(false), !s.detail_3d),
             ("3D", Action::DetailView(true), s.detail_3d),
         ],
     };
+    let desired = tools
+        .iter()
+        .map(|(name, _, _)| (name.chars().count() as f32 * 7.7 + 24.).max(40.) + 5.)
+        .sum::<f32>();
+    let scale = ((size.x - 32.) / desired).min(1.);
     let mut x = 16.;
     for (label, a, on) in tools {
-        let w = (label.len() as f32 * 7.0 + 25.).max(77.);
+        let w = ((label.chars().count() as f32 * 7.7 + 24.).max(40.) + 5.) * scale - 5.;
         p.button(root, x, 47., w, 30., label, a, on);
-        x += w + 6.;
+        x += w + 5.;
     }
-    p.text(
-        root,
-        size.x - 290.,
-        51.,
-        276.,
-        24.,
-        match e.doc.active {
-            Space::Vision => "IDEAS  /  LINKS  /  ALBUM",
-            Space::Concept => "SKETCH  /  PLACE  /  INTENT",
-            Space::Detail => "SELECT  /  DEVELOP  /  SPECIFY",
-        },
-        12.,
-        MUTE,
-    );
+    if size.x - x > 200. {
+        p.text(
+            root,
+            size.x - 190.,
+            51.,
+            176.,
+            24.,
+            match e.doc.active {
+                Space::Vision if s.source.open => "ИСТОЧНИКИ / GEOJSON",
+                Space::Vision => "ИДЕИ / СВЯЗИ / АЛЬБОМ",
+                Space::Concept => "ЭСКИЗ / КОМПОЗИЦИЯ",
+                Space::Detail => "ОБЪЕКТЫ / СПЕЦИФИКАЦИЯ",
+            },
+            12.,
+            MUTE,
+        );
+    }
 }
 fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2) {
     let model = &e.doc.model;
@@ -404,7 +482,7 @@ fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec
         } else if sheet {
             AMBER
         } else {
-            Color::srgb(0.25, 0.39, 0.31)
+            Color::srgb(0.38, 0.38, 0.38)
         };
         let card = p
             .cmd
@@ -417,7 +495,7 @@ fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec
                     ..rect(pos.x, pos.y, cs.x, cs.y)
                 },
                 BackgroundColor(if selected {
-                    Color::srgb(0.15, 0.26, 0.2)
+                    Color::srgb(0.18, 0.18, 0.18)
                 } else {
                     PANEL
                 }),
@@ -432,18 +510,28 @@ fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec
             9. * z,
             cs.x - 24. * z,
             20. * z,
-            if sheet { "ALBUM SHEET" } else { "IDEA" },
+            if sheet {
+                "ЛИСТ АЛЬБОМА"
+            } else {
+                "ИДЕЯ"
+            },
             (10. * z).clamp(8., 18.),
             if sheet { AMBER } else { LIME },
         );
+        // Cyrillic captions can be wider than Latin. Keep card title on a single
+        // readable line; the complete title remains in the editable inspector.
+        let headline = short(&title, 24);
+        let title_size = (18. * z)
+            .min((cs.x - 26. * z) / (headline.chars().count().max(1) as f32 * 0.78))
+            .clamp(8., 27.);
         p.text(
             card,
             12. * z,
             31. * z,
             cs.x - 24. * z,
             37. * z,
-            short(&title, 42),
-            (18. * z).clamp(11., 27.),
+            headline,
+            title_size,
             LIGHT,
         );
         let body = match model.record(id) {
@@ -456,7 +544,7 @@ fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec
                 }
             }
             Some(Artifact::Sheet { note, .. }) => {
-                format!("From: {}", visual::note_title(model, *note))
+                format!("Из идеи: {}", visual::note_title(model, *note))
             }
             _ => String::new(),
         };
@@ -496,7 +584,7 @@ fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec
             55.,
             size.x - 64.,
             80.,
-            "Start with an idea. Add a note, then connect it to another idea.",
+            "Начните с идеи. Добавьте заметку и соедините её с другой идеей.",
             23.,
             MUTE,
         );
@@ -515,7 +603,399 @@ fn shape_record(p: &Project, space: Space, id: EntityId) -> Option<EntityId> {
         matches!(a,Artifact::Surface{surface}if surface.boundary==id).then_some(*r)
     })
 }
-fn draw_plan(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2) {
+#[derive(Default)]
+pub(super) struct ReferenceCache {
+    revision: Option<(u64, u64)>,
+    paths: Vec<(EntityId, ReferencePreview)>,
+}
+impl ReferenceCache {
+    fn update(&mut self, model: &Project, epoch: u64) {
+        if self.revision == Some((model.revision(), epoch)) {
+            return;
+        }
+        self.paths = source_workspace::layers(model)
+            .filter_map(|(id, l)| l.preview().ok().map(|p| (id, p)))
+            .collect();
+        self.revision = Some((model.revision(), epoch));
+    }
+    fn get(&self, id: EntityId) -> Option<&ReferencePreview> {
+        self.paths.iter().find(|(i, _)| *i == id).map(|(_, p)| p)
+    }
+}
+/// Clip strokes to canvas bounds before creating UI nodes (large coordinates remain safe).
+fn clip_stroke(a: Vec2, b: Vec2, size: Vec2) -> Option<(Vec2, Vec2)> {
+    if !a.is_finite() || !b.is_finite() {
+        return None;
+    }
+    let d = b - a;
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    for (q, r) in [
+        (-d.x, a.x),
+        (d.x, size.x - a.x),
+        (-d.y, a.y),
+        (d.y, size.y - a.y),
+    ] {
+        if q.abs() < 1e-8 {
+            if r < 0. {
+                return None;
+            }
+        } else {
+            let t = r / q;
+            if q < 0. {
+                lo = lo.max(t)
+            } else {
+                hi = hi.min(t)
+            }
+            if lo > hi {
+                return None;
+            }
+        }
+    }
+    Some((a + d * lo, a + d * hi))
+}
+fn reference_strokes(
+    p: &mut Painter,
+    parent: Entity,
+    preview: &ReferencePreview,
+    layer: &SourceLayer,
+    size: Vec2,
+    project: impl Fn(geometry::Point2) -> Vec2,
+    selected: bool,
+) -> bool {
+    const BUDGET: usize = 3500;
+    let color = match layer.kind {
+        SourceKind::Boundary => Color::srgba(1., 1., 1., if selected { 1. } else { 0.8 }),
+        SourceKind::Buildings => Color::srgba(0.8, 0.8, 0.8, 0.82),
+        SourceKind::Utilities => Color::srgba(0.62, 0.62, 0.62, 0.85),
+    };
+    let width = if selected {
+        2.8
+    } else if layer.kind == SourceKind::Boundary {
+        2.
+    } else {
+        1.5
+    };
+    let mut drawn = 0;
+    for path in &preview.paths {
+        if path.points.len() == 1 {
+            let q = project(path.points[0]);
+            if q.is_finite() && Rect::from_corners(Vec2::ZERO, size).contains(q) {
+                p.circle(parent, q, 3., color, color, 1.);
+                drawn += 1;
+            }
+        } else {
+            let n = path.points.len();
+            let count = if path.closed { n } else { n - 1 };
+            for i in 0..count {
+                if let Some((a, b)) = clip_stroke(
+                    project(path.points[i]),
+                    project(path.points[(i + 1) % n]),
+                    size,
+                ) {
+                    if layer.kind == SourceKind::Utilities {
+                        let len = (b - a).length();
+                        let steps = (len / 12.).ceil().clamp(1., 128.) as usize;
+                        for j in 0..steps {
+                            let f = j as f32 / steps as f32;
+                            let g = (j as f32 + 0.65) / steps as f32;
+                            p.line(parent, a.lerp(b, f), a.lerp(b, g), width, color);
+                            drawn += 1;
+                            if drawn >= BUDGET {
+                                return true;
+                            }
+                        }
+                    } else {
+                        p.line(parent, a, b, width, color);
+                        drawn += 1;
+                    }
+                    if drawn >= BUDGET {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+fn draw_sources(
+    p: &mut Painter,
+    parent: Entity,
+    e: &Editor,
+    s: &State,
+    size: Vec2,
+    cache: &ReferenceCache,
+) {
+    p.grid(parent, size, s.source.pan, 80.);
+    let group = s.source.group(&e.doc.model);
+    let mut any = false;
+    let mut limited = false;
+    for (id, l) in source_workspace::layers(&e.doc.model).filter(|(_, l)| {
+        l.visible && group.is_some_and(|g| source_workspace::same_group(g, &l.coordinates))
+    }) {
+        if let Some(v) = cache.get(id) {
+            any = true;
+            limited |= reference_strokes(
+                p,
+                parent,
+                v,
+                l,
+                size,
+                |q| s.source.local(q),
+                s.source.selected == Some(id),
+            );
+        }
+    }
+    if !any {
+        p.text(
+            parent,
+            24.,
+            size.y * 0.42,
+            size.x - 48.,
+            70.,
+            "Исходные слои не загружены.\nПеретащите GeoJSON или нажмите «Импорт».",
+            21.,
+            LIGHT,
+        );
+    }
+    let info = match group {
+        Some(SourceCoordinates::Wgs84) => {
+            "WGS84 · долгота / широта, градусы · без перепроецирования"
+        }
+        Some(SourceCoordinates::Declared { .. }) => {
+            "Объявленная система источника · метры · без перепроецирования"
+        }
+        None => "ИСХОДНЫЕ ДАННЫЕ / только чтение",
+    };
+    let box_ = p.panel(parent, bounds(10., 10., size.x - 20., 34.), PANEL, true);
+    p.text(box_, 8., 8., size.x - 36., 24., info, 13., LIGHT);
+    if limited {
+        p.text(
+            parent,
+            16.,
+            size.y - 30.,
+            size.x - 32.,
+            24.,
+            "На экране часть большой геометрии; выгрузка сохраняет весь оригинал.",
+            13.,
+            LIGHT,
+        );
+    }
+}
+fn source_inspector(
+    p: &mut Painter,
+    parent: Entity,
+    e: &Editor,
+    s: &State,
+    w: f32,
+    cache: &ReferenceCache,
+) {
+    p.text(
+        parent,
+        14.,
+        12.,
+        w - 28.,
+        30.,
+        "Исходные данные",
+        20.,
+        LIGHT,
+    );
+    if let Some(edit) = &s.editing
+        && matches!(
+            edit.kind,
+            TextKind::SourceImport | TextKind::SourceExport(_)
+        )
+    {
+        let title = if matches!(edit.kind, TextKind::SourceImport) {
+            "Импорт GeoJSON — путь к файлу"
+        } else {
+            "Выгрузка GeoJSON — новый путь"
+        };
+        label(p, parent, w, 51., title);
+        let field = p.panel(parent, bounds(14., 84., w - 28., 105.), BG, true);
+        p.text(
+            field,
+            8.,
+            8.,
+            w - 44.,
+            89.,
+            format!("{}▏", edit.buffer),
+            15.,
+            LIGHT,
+        );
+        p.button(
+            parent,
+            14.,
+            201.,
+            (w - 34.) / 2.,
+            34.,
+            "Готово",
+            Action::ApplyText,
+            true,
+        );
+        p.button(
+            parent,
+            20. + (w - 34.) / 2.,
+            201.,
+            (w - 34.) / 2.,
+            34.,
+            "Отмена",
+            Action::CancelText,
+            false,
+        );
+        p.text(parent,14.,250.,w-28.,80.,"Введите путь к файлу. Ctrl/Cmd+V: вставить. Enter: подтвердить. Исходная геометрия только для чтения.",14.,MUTE);
+        return;
+    }
+    label(p, parent, w, 47., "Категория нового слоя");
+    for (i, k) in source_workspace::kinds().into_iter().enumerate() {
+        p.button(
+            parent,
+            14. + i as f32 * ((w - 28.) / 3.),
+            68.,
+            (w - 40.) / 3.,
+            30.,
+            source_workspace::kind_label(k),
+            Action::SourceKind(k),
+            s.source.kind == k,
+        );
+    }
+    label(p, parent, w, 104., "Координаты нового слоя");
+    for (i, c) in CoordinatesChoice::choices().into_iter().enumerate() {
+        p.button(
+            parent,
+            14. + i as f32 * ((w - 28.) / 3.),
+            126.,
+            (w - 40.) / 3.,
+            30.,
+            c.label(),
+            Action::SourceCoordinates(c),
+            s.source.coordinates == c,
+        );
+    }
+    p.button(
+        parent,
+        14.,
+        163.,
+        (w - 34.) / 2.,
+        34.,
+        "Импорт",
+        Action::SourceImport,
+        false,
+    );
+    p.button(
+        parent,
+        20. + (w - 34.) / 2.,
+        163.,
+        (w - 34.) / 2.,
+        34.,
+        "Выгрузка",
+        Action::SourceExport,
+        false,
+    );
+    p.text(
+        parent,
+        14.,
+        205.,
+        w - 28.,
+        45.,
+        "GeoJSON: путь или перетащите файл. Слои не изменяют чертёж.",
+        13.,
+        MUTE,
+    );
+    let all = source_workspace::layers(&e.doc.model).collect::<Vec<_>>();
+    let start = s.source.page.min(all.len().saturating_sub(3));
+    for (i, (id, l)) in all.into_iter().skip(start).take(3).enumerate() {
+        let y = 250. + i as f32 * 36.;
+        p.button(
+            parent,
+            14.,
+            y,
+            w - 86.,
+            32.,
+            &format!(
+                "{} · {}",
+                source_workspace::kind_label(l.kind),
+                short(&l.name, 13)
+            ),
+            Action::SourceSelect(id),
+            s.source.selected == Some(id),
+        );
+        p.button(
+            parent,
+            w - 64.,
+            y,
+            50.,
+            32.,
+            if l.visible { "Вкл" } else { "Выкл" },
+            Action::SourceToggle(id),
+            l.visible,
+        );
+    }
+    p.button(
+        parent,
+        14.,
+        361.,
+        50.,
+        28.,
+        "←",
+        Action::SourceScroll(-3),
+        false,
+    );
+    p.button(
+        parent,
+        w - 64.,
+        361.,
+        50.,
+        28.,
+        "→",
+        Action::SourceScroll(3),
+        false,
+    );
+    label(p, parent, w, 398., "Выбранный слой");
+    if let Some(id) = s.source.selected
+        && let Some(Artifact::SourceLayer { layer }) = e.doc.model.record(id)
+    {
+        let n = cache.get(id).map(|v| v.features).unwrap_or_default();
+        let mode = if layer.overlays(e.doc.model.crs()) {
+            if cache
+                .get(id)
+                .is_some_and(|v| source_workspace::overlay_safe(layer, &e.doc.model, v))
+            {
+                "CRS проекта · совмещено, без трансформации"
+            } else {
+                "CRS проекта, но далеко от локального начала · отдельно"
+            }
+        } else if layer.coordinates == SourceCoordinates::Wgs84 {
+            "WGS84 · градусы, показывается отдельно"
+        } else {
+            "Отдельная система, не совмещено"
+        };
+        p.text(
+            parent,
+            14.,
+            420.,
+            w - 28.,
+            64.,
+            format!(
+                "{} · {} объектов\n{}\n{}",
+                short(&layer.name, 24),
+                n,
+                source_workspace::coordinate_label(&layer.coordinates),
+                mode
+            ),
+            13.,
+            LIGHT,
+        );
+    }
+}
+fn draw_plan(
+    p: &mut Painter,
+    parent: Entity,
+    e: &Editor,
+    s: &State,
+    size: Vec2,
+    cache: &ReferenceCache,
+) {
     let model = &e.doc.model;
     let space = e.doc.active;
     let v = s.view(space);
@@ -525,6 +1005,23 @@ fn draw_plan(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2)
         v.pan,
         if v.zoom < 12. { v.zoom * 5. } else { v.zoom },
     );
+    for (id, l) in
+        source_workspace::layers(model).filter(|(_, l)| l.visible && l.overlays(model.crs()))
+    {
+        if let Some(v) = cache.get(id)
+            && source_workspace::overlay_safe(l, model, v)
+        {
+            reference_strokes(
+                p,
+                parent,
+                v,
+                l,
+                size,
+                |q| s.local_position(model, space, q),
+                false,
+            );
+        }
+    }
     for (id, shape) in model.shapes() {
         if space == Space::Concept
             && model
@@ -636,7 +1133,7 @@ fn draw_plan(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2)
                     q.y + radius + 2.,
                     130.,
                     24.,
-                    symbol.label.clone(),
+                    ru_symbol(&symbol.label).to_owned(),
                     13.,
                     if selected { AMBER } else { LIGHT },
                 );
@@ -647,7 +1144,7 @@ fn draw_plan(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2)
                     q.y + radius + 1.,
                     144.,
                     22.,
-                    format!("Idea: {}", symbol.label),
+                    format!("Идея: {}", ru_symbol(&symbol.label)),
                     12.,
                     MUTE,
                 );
@@ -686,7 +1183,7 @@ fn draw_plan(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2)
                     q.y + mature + 3.,
                     160.,
                     38.,
-                    short(&plant.species, 35),
+                    short(ru_species(&plant.species), 35),
                     13.,
                     if selected { AMBER } else { LIGHT },
                 );
@@ -731,7 +1228,7 @@ fn draw_plan(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2)
         y - 20.,
         80.,
         20.,
-        format!("{scale:.0} m"),
+        format!("{scale:.0} м"),
         12.,
         LIGHT,
     );
@@ -744,13 +1241,14 @@ fn full(p: &mut Painter, parent: Entity, w: f32, y: f32, name: &str, a: Action) 
 }
 fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32, h: f32) {
     let m = &e.doc.model;
-    p.text(parent, 14., 12., w - 28., 28., "Idea card", 20., LIGHT);
+    p.text(parent, 14., 12., w - 28., 28., "Карточка идеи", 20., LIGHT);
     if let Some(edit) = &s.editing {
         let title = match edit.kind {
-            TextKind::NewNote => "New idea",
-            TextKind::NewSheet(_) => "New album sheet",
-            TextKind::Edit(_) => "Edit card",
-            TextKind::PavingNumber(..) => "Edit paving dimension",
+            TextKind::NewNote => "Новая идея",
+            TextKind::NewSheet(_) => "Новый лист альбома",
+            TextKind::Edit(_) => "Редактировать карточку",
+            TextKind::PavingNumber(..) => "Размер покрытия",
+            TextKind::SourceImport | TextKind::SourceExport(_) => "Путь GeoJSON",
         };
         label(p, parent, w, 43., title);
         let box_h = (h - 210.).clamp(130., 310.);
@@ -762,7 +1260,7 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             w - 48.,
             box_h - 20.,
             if edit.select_all {
-                format!("[selected] {}", edit.buffer)
+                format!("[выделено] {}", edit.buffer)
             } else {
                 format!("{}_", edit.buffer)
             },
@@ -775,7 +1273,7 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             80. + box_h,
             (w - 34.) / 2.,
             34.,
-            "Apply",
+            "Применить",
             Action::ApplyText,
             true,
         );
@@ -785,7 +1283,7 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             80. + box_h,
             (w - 34.) / 2.,
             34.,
-            "Cancel",
+            "Отмена",
             Action::CancelText,
             false,
         );
@@ -794,7 +1292,7 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             parent,
             w,
             123. + box_h,
-            "Enter: apply | Shift+Enter: line",
+            "Enter: применить · Shift+Enter: строка",
         );
         return;
     }
@@ -821,9 +1319,16 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
                     15.,
                     MUTE,
                 );
-                full(p, parent, w, 232., "Edit note", Action::EditText);
-                full(p, parent, w, 272., "Add album sheet", Action::NewSheet);
-                label(p, parent, w, 318., "Connected ideas");
+                full(p, parent, w, 232., "Изменить заметку", Action::EditText);
+                full(
+                    p,
+                    parent,
+                    w,
+                    272.,
+                    "Добавить лист альбома",
+                    Action::NewSheet,
+                );
+                label(p, parent, w, 318., "Связанные идеи");
                 let mut y = 342.;
                 for l in m
                     .vision()
@@ -863,27 +1368,36 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
                     parent,
                     w,
                     125.,
-                    format!("From: {}", visual::note_title(m, *note)),
+                    format!("Из идеи: {}", visual::note_title(m, *note)),
                 );
                 full(
                     p,
                     parent,
                     w,
                     155.,
-                    "Open source idea",
+                    "Открыть исходную идею",
                     Action::GoNote(*note),
                 );
-                full(p, parent, w, 195., "Edit title", Action::EditText);
+                full(p, parent, w, 195., "Изменить название", Action::EditText);
             }
             _ => {}
         }
     } else {
-        p.text(parent,14.,55.,w-28.,95.,"Create a note and connect its right port to another idea. Drag cards to arrange your board.",16.,MUTE);
-        full(p, parent, w, 165., "Add an idea", Action::NewNote);
+        p.text(
+            parent,
+            14.,
+            55.,
+            w - 28.,
+            95.,
+            "Создайте заметку. Соедините правый порт с другой идеей. Перемещайте карточки мышью.",
+            16.,
+            MUTE,
+        );
+        full(p, parent, w, 165., "Добавить идею", Action::NewNote);
     }
     let y = (h - 124.).max(435.);
     if y < h - 30. {
-        label(p, parent, w, y, "Album sheets");
+        label(p, parent, w, y, "Листы альбома");
         let mut at = y + 23.;
         for (id, a) in m
             .records()
@@ -970,7 +1484,7 @@ fn paving_number(
         y,
         w - 116.,
         30.,
-        &format!("{name}  {val:.1} mm"),
+        &format!("{name}  {val:.1} мм"),
         Action::EditPavingNumber(field),
         false,
     );
@@ -1008,13 +1522,13 @@ fn paving_inspector(
         48.,
         w - 28.,
         43.,
-        paving.material.clone(),
+        ru_material(&paving.material).to_owned(),
         22.,
         LIGHT,
     );
     for (i, (name, page)) in [
-        ("Surface", PavingPage::Surface),
-        ("Assembly", PavingPage::Assembly),
+        ("Покрытие", PavingPage::Surface),
+        ("Конструкция", PavingPage::Assembly),
     ]
     .into_iter()
     .enumerate()
@@ -1032,7 +1546,7 @@ fn paving_inspector(
     }
     match s.paving_page {
         PavingPage::Surface => {
-            label(p, parent, w, 128., "Surface type preset");
+            label(p, parent, w, 128., "Тип покрытия");
             for (i, k) in paving_edit::kinds().into_iter().enumerate() {
                 p.button(
                     parent,
@@ -1050,7 +1564,7 @@ fn paving_inspector(
                 parent,
                 w,
                 184.,
-                &format!("Material: {}  ›", paving.material),
+                &format!("Материал: {}  ›", ru_material(&paving.material)),
                 Action::Paving(PavingEdit::MaterialNext),
             );
             for (i, f) in paving_edit::formats(paving.kind).into_iter().enumerate() {
@@ -1070,7 +1584,7 @@ fn paving_inspector(
                 parent,
                 w,
                 260.,
-                "Format X",
+                "Формат X",
                 PavingField::Width,
                 paving.format_mm[0],
                 10.,
@@ -1080,7 +1594,7 @@ fn paving_inspector(
                 parent,
                 w,
                 294.,
-                "Format Y",
+                "Формат Y",
                 PavingField::Length,
                 paving.format_mm[1],
                 10.,
@@ -1090,7 +1604,7 @@ fn paving_inspector(
                 parent,
                 w,
                 330.,
-                &format!("Pattern: {}  ›", paving.pattern),
+                &format!("Раскладка: {}  ›", ru_pattern(&paving.pattern)),
                 Action::Paving(PavingEdit::PatternNext),
             );
             paving_number(
@@ -1098,19 +1612,13 @@ fn paving_inspector(
                 parent,
                 w,
                 370.,
-                "Top",
+                "Верх",
                 PavingField::Thickness,
                 paving.thickness_mm,
                 5.,
             );
-            label(
-                p,
-                parent,
-                w,
-                406.,
-                "Click a value to enter exact millimetres",
-            );
-            full(p, parent, w, 430., "Open concept outline", Action::GoSource);
+            label(p, parent, w, 406., "Нажмите размер для точного ввода, мм");
+            full(p, parent, w, 430., "Исходный контур", Action::GoSource);
         }
         PavingPage::Assembly => {
             let total =
@@ -1120,7 +1628,7 @@ fn paving_inspector(
                 parent,
                 w,
                 129.,
-                format!("Total {total:.1} mm | top {:.1} mm", paving.thickness_mm),
+                format!("Всего {total:.1} мм | верх {:.1} мм", paving.thickness_mm),
             );
             let start = s
                 .paving_layer_start
@@ -1133,7 +1641,7 @@ fn paving_inspector(
                     y,
                     w - 78.,
                     27.,
-                    &format!("{}. {}  ›", i + 1, l.material),
+                    &format!("{}. {}  ›", i + 1, ru_material(&l.material)),
                     Action::Paving(PavingEdit::LayerMaterial(i)),
                     false,
                 );
@@ -1152,7 +1660,7 @@ fn paving_inspector(
                     parent,
                     w,
                     y + 30.,
-                    "Layer",
+                    "Слой",
                     PavingField::Layer(i),
                     l.thickness_mm,
                     10.,
@@ -1174,7 +1682,7 @@ fn paving_inspector(
                 368.,
                 w - 136.,
                 30.,
-                "Add layer",
+                "Добавить слой",
                 Action::Paving(PavingEdit::LayerAdd),
                 false,
             );
@@ -1188,8 +1696,8 @@ fn paving_inspector(
                 Action::PavingLayerScroll(3),
                 false,
             );
-            label(p, parent, w, 406., "Illustrative assembly | not engineered");
-            full(p, parent, w, 430., "Open concept outline", Action::GoSource);
+            label(p, parent, w, 406., "Эскиз конструкции · без расчёта");
+            full(p, parent, w, 430., "Исходный контур", Action::GoSource);
         }
     }
 }
@@ -1203,9 +1711,9 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
         w - 28.,
         30.,
         if space == Space::Concept {
-            "Design intention"
+            "Замысел"
         } else {
-            "Developed object"
+            "Детальный объект"
         },
         20.,
         LIGHT,
@@ -1222,7 +1730,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             w - 48.,
             43.,
             if edit.select_all {
-                format!("[selected] {}", edit.buffer)
+                format!("[выделено] {}", edit.buffer)
             } else {
                 format!("{}_", edit.buffer)
             },
@@ -1235,7 +1743,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             158.,
             (w - 34.) / 2.,
             34.,
-            "Apply",
+            "Применить",
             Action::ApplyText,
             true,
         );
@@ -1245,11 +1753,11 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             158.,
             (w - 34.) / 2.,
             34.,
-            "Cancel",
+            "Отмена",
             Action::CancelText,
             false,
         );
-        label(p, parent, w, 204., "mm, cm or m | Enter to apply");
+        label(p, parent, w, 204., "мм, см или м · Enter: применить");
         return;
     }
     let item = s
@@ -1264,18 +1772,18 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     48.,
                     w - 28.,
                     34.,
-                    symbol.label.clone(),
+                    ru_symbol(&symbol.label).to_owned(),
                     24.,
                     LIGHT,
                 );
-                label(p, parent, w, 90., "Approximate canopy / envelope");
+                label(p, parent, w, 90., "Примерный диаметр кроны / объёма");
                 p.text(
                     parent,
                     14.,
                     117.,
                     w - 116.,
                     27.,
-                    format!("{:.1} m", symbol.diameter_m),
+                    format!("{:.1} м", symbol.diameter_m),
                     20.,
                     LIGHT,
                 );
@@ -1307,7 +1815,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     160.,
                     w - 28.,
                     62.,
-                    "A symbol is an idea, not a nursery specification. Develop it only when ready.",
+                    "Условный символ — идея, а не посадочная спецификация. Детализируйте, когда будете готовы.",
                     14.,
                     MUTE,
                 );
@@ -1317,14 +1825,21 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                         parent,
                         w,
                         234.,
-                        format!("Idea: {}", visual::note_title(m, note)),
+                        format!("Идея: {}", visual::note_title(m, note)),
                     );
-                    full(p, parent, w, 258., "Open idea", Action::GoNote(note));
+                    full(p, parent, w, 258., "Открыть идею", Action::GoNote(note));
                 }
                 if symbol.kind != ConceptKind::Shrub {
-                    full(p, parent, w, 310., "Develop as birch", Action::DetailBirch);
+                    full(
+                        p,
+                        parent,
+                        w,
+                        310.,
+                        "Детализировать берёзу",
+                        Action::DetailBirch,
+                    );
                 } else {
-                    label(p, parent, w, 310., "Shrub catalog is a later slice");
+                    label(p, parent, w, 310., "Каталог кустарников пока не подключён");
                 }
             }
             Artifact::Plant { plant } => {
@@ -1334,22 +1849,22 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     48.,
                     w - 28.,
                     35.,
-                    plant.species.clone(),
+                    ru_species(&plant.species).to_owned(),
                     22.,
                     LIGHT,
                 );
-                label(p, parent, w, 87., "Independent planting instance");
+                label(p, parent, w, 87., "Отдельный экземпляр растения");
                 label(
                     p,
                     parent,
                     w,
                     109.,
                     if !super::detail_scene::model_resolved(plant) {
-                        "Model unavailable | schematic bounds"
+                        "Модель не найдена · условный объём"
                     } else if s.detail_3d {
-                        "Grove birch | live design size"
+                        "Модель берёзы · проектный размер"
                     } else {
-                        "Grove birch | switch to 3D preview"
+                        "Модель берёзы · смотреть в 3D"
                     },
                 );
                 adjust_row(
@@ -1357,8 +1872,8 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     parent,
                     w,
                     141.,
-                    "Planting H",
-                    format!("{:.1} m", plant.planting_height_m),
+                    "Пос. высота",
+                    format!("{:.1} м", plant.planting_height_m),
                     PlantField::PlantingHeight,
                     0.5,
                 );
@@ -1367,8 +1882,8 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     parent,
                     w,
                     176.,
-                    "Planting W",
-                    format!("{:.1} m", plant.planting_crown_m),
+                    "Пос. крона",
+                    format!("{:.1} м", plant.planting_crown_m),
                     PlantField::PlantingCrown,
                     0.2,
                 );
@@ -1377,8 +1892,8 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     parent,
                     w,
                     211.,
-                    "Mature H",
-                    format!("{:.1} m", plant.mature_height_m),
+                    "Зрел. высота",
+                    format!("{:.1} м", plant.mature_height_m),
                     PlantField::MatureHeight,
                     1.,
                 );
@@ -1387,8 +1902,8 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     parent,
                     w,
                     246.,
-                    "Mature W",
-                    format!("{:.1} m", plant.mature_crown_m),
+                    "Зрел. крона",
+                    format!("{:.1} м", plant.mature_crown_m),
                     PlantField::MatureCrown,
                     0.5,
                 );
@@ -1397,8 +1912,8 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     parent,
                     w,
                     281.,
-                    "Growth",
-                    format!("{} y", plant.growth_years),
+                    "Рост",
+                    format!("{} лет", plant.growth_years),
                     PlantField::Growth,
                     1.,
                 );
@@ -1408,12 +1923,12 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     328.,
                     w - 28.,
                     54.,
-                    plant.specification.clone(),
+                    ru_spec(&plant.specification).to_owned(),
                     13.,
                     MUTE,
                 );
-                full(p, parent, w, 390., "Open concept source", Action::GoSource);
-                full(p, parent, w, 430., "Add another birch", Action::DetailBirch);
+                full(p, parent, w, 390., "Исходный замысел", Action::GoSource);
+                full(p, parent, w, 430., "Добавить берёзу", Action::DetailBirch);
             }
             Artifact::Surface { surface } => {
                 p.text(
@@ -1422,7 +1937,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     48.,
                     w - 28.,
                     45.,
-                    surface.label.clone(),
+                    ru_symbol(&surface.label).to_owned(),
                     22.,
                     LIGHT,
                 );
@@ -1435,7 +1950,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     parent,
                     w,
                     102.,
-                    format!("Freeform outline  |  {:.2} m2", area),
+                    format!("Свободный контур · {:.2} м²", area),
                 );
                 p.text(
                     parent,
@@ -1443,15 +1958,15 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     132.,
                     w - 28.,
                     78.,
-                    "Choose a sketch look and generative texture. Exact material and construction belong to Detail.",
+                    "Выберите вид и рисунок эскиза. Материал и конструкция задаются при детализации.",
                     15.,
                     MUTE,
                 );
                 if space == Space::Concept {
                     for (i, (name, t)) in [
-                        ("Sand", [165, 150, 115]),
-                        ("Moss", [80, 135, 86]),
-                        ("Stone", [155, 166, 171]),
+                        ("Песок", [165, 150, 115]),
+                        ("Мох", [80, 135, 86]),
+                        ("Камень", [155, 166, 171]),
                     ]
                     .into_iter()
                     .enumerate()
@@ -1469,7 +1984,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     }
                 }
                 if space == Space::Concept {
-                    label(p, parent, w, 270., "Concept pattern (visual only)");
+                    label(p, parent, w, 270., "Рисунок эскиза (условный)");
                     for (i, pattern) in Pattern::ALL.into_iter().enumerate() {
                         p.button(
                             parent,
@@ -1483,17 +1998,26 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                         );
                     }
                 }
-                full(p, parent, w, 340., "Develop paving", Action::DetailPaving);
+                full(
+                    p,
+                    parent,
+                    w,
+                    340.,
+                    "Детализировать покрытие",
+                    Action::DetailPaving,
+                );
             }
             Artifact::Paving { paving } => paving_inspector(p, parent, s, w, paving),
             _ => {}
         }
     } else if let Some(Selection::Geometry(id)) = s.selected(space) {
-        let text = m.get(id).map_or("Sketch".into(), |x| match &x.shape {
-            Shape::Point { at } => format!("Point\nX {:.3} m\nY {:.3} m", at.x, at.y),
-            Shape::Polygon { .. } => format!("Area {:.3} m2", x.shape.area().unwrap_or_default()),
-            Shape::Polyline { vertices } => format!("Sketch line • {} vertices", vertices.len()),
-            Shape::Arc { radius, .. } => format!("Arc radius {:.3} m", radius),
+        let text = m.get(id).map_or("Эскиз".into(), |x| match &x.shape {
+            Shape::Point { at } => format!("Точка\nX {:.3} м\nY {:.3} м", at.x, at.y),
+            Shape::Polygon { .. } => {
+                format!("Площадь {:.3} м²", x.shape.area().unwrap_or_default())
+            }
+            Shape::Polyline { vertices } => format!("Линия эскиза · {} вершин", vertices.len()),
+            Shape::Arc { radius, .. } => format!("Радиус дуги {:.3} м", radius),
         });
         p.text(parent, 14., 50., w - 28., 96., text, 19., LIGHT);
         if let Some((concept, note)) = m.records().iter().find_map(|(r, a)| {
@@ -1510,9 +2034,9 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                 parent,
                 w,
                 155.,
-                format!("Idea: {}", visual::note_title(m, note)),
+                format!("Идея: {}", visual::note_title(m, note)),
             );
-            full(p, parent, w, 181., "Open idea", Action::GoNote(note));
+            full(p, parent, w, 181., "Открыть идею", Action::GoNote(note));
             if let Some(material) = m.records().iter().rev().find_map(|(_, a)| {
                 if let Artifact::Detail {
                     concept: c,
@@ -1525,12 +2049,18 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     None
                 }
             }) {
-                label(p, parent, w, 230., format!("Material: {material}"));
+                label(
+                    p,
+                    parent,
+                    w,
+                    230.,
+                    format!("Материал: {}", ru_material(material)),
+                );
             }
         }
-        p.text(parent,14.,275.,w-28.,82.,"Existing linked geometry remains editable. For numerical CAD, the separate precision workspace reads the same project.",14.,MUTE);
+        p.text(parent,14.,275.,w-28.,82.,"Связанная геометрия редактируется. Точные числовые параметры доступны в CAD того же проекта.",14.,MUTE);
     } else {
-        p.text(parent,14.,55.,w-28.,160.,if space==Space::Concept{"Place a tree or draw an area directly on the site. Select and drag any intention; decide how to build it later."}else{"Choose a concept symbol or a developed object. Add one specified plant or surface explicitly; the original idea stays intact."},17.,MUTE);
+        p.text(parent,14.,55.,w-28.,160.,if space==Space::Concept{"Разместите дерево или нарисуйте область прямо на плане. Перемещайте замыслы мышью, а конструкцию определите позже."}else{"Выберите замысел или детальный объект. Добавляйте растения и покрытия отдельно; исходная идея сохраняется."},17.,MUTE);
         if space == Space::Concept
             && let Some(note) = s.note(m)
         {
@@ -1539,7 +2069,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                 parent,
                 w,
                 218.,
-                format!("Working idea: {}", visual::note_title(m, note)),
+                format!("Рабочая идея: {}", visual::note_title(m, note)),
             );
         }
     }
@@ -1566,7 +2096,7 @@ fn draw_detail_preview(
     let badge = p.panel(
         parent,
         bounds(10., 7., (size.x - 20.).min(480.), 30.),
-        Color::srgba(0.055, 0.085, 0.085, 0.90),
+        Color::srgba(0., 0., 0., 0.90),
         true,
     );
     p.text(
@@ -1575,7 +2105,7 @@ fn draw_detail_preview(
         6.,
         (size.x - 36.).min(460.),
         24.,
-        "3D DETAIL  /  drag objects  ·  right-drag orbit  ·  wheel zoom",
+        "ДЕТАЛИ 3D · перетащить · ПКМ вращение · колесо масштаб",
         13.,
         LIGHT,
     );
@@ -1587,8 +2117,8 @@ fn draw_detail_preview(
         .record(s.choice_record(Space::Detail).unwrap_or_default());
     let heading = match selected {
         Some(Artifact::Plant { plant }) => format!(
-            "{} | growth preview: {:.0} years",
-            plant.species,
+            "{} · рост: {:.0} лет",
+            ru_species(&plant.species),
             plant.growth_years as f32 * s.detail_age
         ),
         Some(Artifact::Paving { paving }) => {
@@ -1601,11 +2131,13 @@ fn draw_detail_preview(
                 .and_then(|b| b.shape.area())
                 .unwrap_or_default();
             format!(
-                "{} | {:.2} m² · total assembly {:.1} mm",
-                paving.material, area, total
+                "{} · {:.2} м² · конструкция {:.1} мм",
+                ru_material(&paving.material),
+                area,
+                total
             )
         }
-        _ => "Select a developed tree or surface directly in 3D".into(),
+        _ => "Выберите дерево или покрытие прямо в 3D".into(),
     };
     p.text(parent, 12., y, size.x - 24., 20., heading, 13., MUTE);
     if matches!(selected, Some(Artifact::Paving { .. })) {
@@ -1615,7 +2147,7 @@ fn draw_detail_preview(
             y + 20.,
             136.,
             30.,
-            "Surface",
+            "Покрытие",
             Action::PavingPage(PavingPage::Surface),
             s.paving_page == PavingPage::Surface,
         );
@@ -1625,7 +2157,7 @@ fn draw_detail_preview(
             y + 20.,
             136.,
             30.,
-            "Assembly",
+            "Конструкция",
             Action::PavingPage(PavingPage::Assembly),
             s.paving_page == PavingPage::Assembly,
         );
@@ -1636,11 +2168,11 @@ fn draw_detail_preview(
     }
     let w = ((size.x - 40.) / 5.).min(150.);
     for (i, (name, age)) in [
-        ("Planting", 0.),
+        ("Посадка", 0.),
         ("25%", 0.25),
         ("50%", 0.5),
         ("75%", 0.75),
-        ("Mature", 1.),
+        ("Зрелость", 1.),
     ]
     .into_iter()
     .enumerate()
@@ -1669,11 +2201,16 @@ pub(super) fn draw(
     camera: Single<Entity, With<Camera2d>>,
     old: Query<Entity, With<WorkspaceRoot>>,
     mut previous: Local<Option<RenderKey>>,
+    mut references: Local<ReferenceCache>,
 ) {
     let size = window.map_or(Vec2::new(1280., 800.), |w| Vec2::new(w.width(), w.height()));
     let layout = Layout::new(size);
     if !state.views[e.doc.active as usize].initialized {
         state.fit(&e.doc.model, e.doc.active, layout.canvas.size());
+    }
+    references.update(&e.doc.model, e.load_epoch);
+    if e.doc.active == Space::Vision && state.source.open && !state.source.data_ready {
+        state.source.fit(&e.doc.model, layout.canvas.size());
     }
     let mut render_state = state.clone();
     // Orbit/distance belong to the offscreen camera; keep the UI tree stable during drag.
@@ -1685,6 +2222,7 @@ pub(super) fn draw(
         state: render_state,
         space: e.doc.active,
         revision: e.doc.model.revision(),
+        load_epoch: e.load_epoch,
         status: e.status.clone(),
         size,
     };
@@ -1713,9 +2251,26 @@ pub(super) fn draw(
         font: font.0.clone(),
     };
     header(&mut p, root, &e, &state, size);
-    let canvas = p.panel(root, layout.canvas, Color::srgb(0.045, 0.075, 0.073), true);
+    let canvas = p.panel(root, layout.canvas, BG, true);
     let inspector = p.panel(root, layout.inspector, PANEL, true);
-    if e.doc.active == Space::Vision {
+    if e.doc.active == Space::Vision && state.source.open {
+        draw_sources(
+            &mut p,
+            canvas,
+            &e,
+            &state,
+            layout.canvas.size(),
+            &references,
+        );
+        source_inspector(
+            &mut p,
+            inspector,
+            &e,
+            &state,
+            layout.inspector.width(),
+            &references,
+        );
+    } else if e.doc.active == Space::Vision {
         draw_vision(&mut p, canvas, &e, &state, layout.canvas.size());
         vision_inspector(
             &mut p,
@@ -1736,7 +2291,14 @@ pub(super) fn draw(
                 detail_image.0.clone(),
             );
         } else {
-            draw_plan(&mut p, canvas, &e, &state, layout.canvas.size());
+            draw_plan(
+                &mut p,
+                canvas,
+                &e,
+                &state,
+                layout.canvas.size(),
+                &references,
+            );
         }
         plan_inspector(
             &mut p,
@@ -1765,7 +2327,7 @@ pub(super) fn draw(
         size.x * 0.29,
         25.,
         format!(
-            "{} | rev {}{}",
+            "{} · версия {}{}",
             e.path.file_name().unwrap_or_default().to_string_lossy(),
             e.doc.model.revision(),
             if e.doc.model.revision() != state.saved_revision {

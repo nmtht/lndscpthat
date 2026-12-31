@@ -19,7 +19,7 @@ fn length(token: &str) -> Result<f64, String> {
         .ok()
         .map(|n| n * factor)
         .filter(|n| n.is_finite())
-        .ok_or_else(|| "Invalid length (metres or mm)".into())
+        .ok_or_else(|| "Недопустимая длина (метры или миллиметры)".into())
 }
 
 /// Absolute X;Y in world metres, @dx;dy relative to the last point, or @length<degrees.
@@ -30,7 +30,7 @@ pub(crate) fn coordinate(input: &str, base: Point2) -> Result<Point2, String> {
     let s = trimmed.strip_prefix('@').unwrap_or(trimmed);
     let out = if let Some((distance, angle)) = s.split_once('<') {
         if !relative {
-            return Err("Polar input starts with @ (e.g. @3.2m<90)".into());
+            return Err("Полярный ввод начинается с @ (например, @3.2м<90)".into());
         }
         let d = length(distance)?;
         let deg = angle
@@ -40,9 +40,9 @@ pub(crate) fn coordinate(input: &str, base: Point2) -> Result<Point2, String> {
             .parse::<f64>()
             .ok()
             .filter(|n| n.is_finite())
-            .ok_or("Invalid angle")?;
+            .ok_or("Недопустимый угол")?;
         if d < 0.0 {
-            return Err("Polar distance must be non-negative".into());
+            return Err("Полярная длина не может быть отрицательной".into());
         }
         let (sin, cos) = deg.rem_euclid(360.0).to_radians().sin_cos();
         base.offset(d * cos, d * sin)
@@ -53,7 +53,7 @@ pub(crate) fn coordinate(input: &str, base: Point2) -> Result<Point2, String> {
             s.split_whitespace().collect()
         };
         let [x, y] = tokens.as_slice() else {
-            return Err("Enter X;Y or @dx;dy, e.g. @2500mm;0".into());
+            return Err("Введите X;Y или @dx;dy, например @2500мм;0".into());
         };
         let (x, y) = (length(x)?, length(y)?);
         if relative {
@@ -64,7 +64,7 @@ pub(crate) fn coordinate(input: &str, base: Point2) -> Result<Point2, String> {
     };
     out.finite()
         .then_some(out)
-        .ok_or_else(|| "Coordinate must be finite".into())
+        .ok_or_else(|| "Координата должна быть конечной".into())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -79,12 +79,12 @@ pub(super) enum Kind {
 impl Kind {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Close => "CLOSE",
-            Self::Vertex => "END",
-            Self::Midpoint => "MID",
-            Self::Center => "CENTER",
-            Self::Edge => "EDGE",
-            Self::Grid => "GRID",
+            Self::Close => "ЗАМЫКАНИЕ",
+            Self::Vertex => "КОНЕЦ",
+            Self::Midpoint => "СЕРЕДИНА",
+            Self::Center => "ЦЕНТР",
+            Self::Edge => "КРАЙ",
+            Self::Grid => "СЕТКА",
         }
     }
 }
@@ -305,11 +305,12 @@ pub(super) fn replace_grip(shape: &Shape, index: usize, at: Point2) -> Result<Sh
         Shape::Point { at: p } if index == 0 => *p = at,
         Shape::Arc { center, .. } if index == 0 => *center = at,
         Shape::Polyline { vertices } | Shape::Polygon { vertices } => {
-            *vertices.get_mut(index).ok_or("Unknown grip")? = at
+            *vertices.get_mut(index).ok_or("Неизвестная вершина")? = at
         }
-        _ => return Err("Unknown grip".into()),
+        _ => return Err("Неизвестная вершина".into()),
     }
-    out.validate().map_err(|e| e.to_string())?;
+    out.validate()
+        .map_err(|e| super::project_error_ru(&project::ProjectError::InvalidGeometry(e)))?;
     Ok(out)
 }
 

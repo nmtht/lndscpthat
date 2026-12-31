@@ -3,7 +3,7 @@ import hashlib
 import struct
 import zlib
 
-def decode_png(path, expected):
+def decode_png(path, expected, stride=4):
     """Decode the Bevy RGB/RGBA8 PNG without extra dependencies; reject blank captures."""
     name = str(path)
     data = path.read_bytes()
@@ -43,8 +43,8 @@ def decode_png(path, expected):
                     pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
                     predict = a if pa <= pb and pa <= pc else b if pb <= pc else c
                 row[i] = (row[i]+predict) & 255
-        if y % 4 == 0:
-            pixels.extend((x, y, *row[x*bpp:x*bpp+3]) for x in range(0,w,4))
+        if y % stride == 0:
+            pixels.extend((x, y, *row[x*bpp:x*bpp+3]) for x in range(0,w,stride))
         previous = row
     return pixels, hashlib.sha256(data).hexdigest()
 

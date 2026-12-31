@@ -11,6 +11,7 @@ pub enum Artifact {
     Plant { plant: DetailedPlant },
     Surface { surface: ConceptSurface },
     Paving { paving: DetailedPaving },
+    SourceLayer { layer: SourceLayer },
 }
 
 impl Artifact {
@@ -30,6 +31,7 @@ impl Artifact {
             Self::Plant { plant } => plant.valid(file),
             Self::Surface { surface } => surface.valid(file),
             Self::Paving { paving } => paving.valid(file),
+            Self::SourceLayer { layer } => layer.valid(),
         }
     }
     pub(super) fn requires_v6(&self) -> bool {
@@ -53,6 +55,7 @@ impl Artifact {
     }
     fn same_identity(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::SourceLayer { layer: a }, Self::SourceLayer { layer: b }) => a.same_source(b),
             (Self::Plant { plant: a }, Self::Plant { plant: b }) => {
                 a.source_concept == b.source_concept
             }
@@ -94,10 +97,17 @@ impl ProjectFile {
     pub(super) fn needs_v6(&self) -> bool {
         !self.vision.is_empty() || self.records.iter().any(|(_, a)| a.requires_v6())
     }
-    // Preserve the v4 and v5 wire formats for projects not using the new semantic/layout data.
+    pub(super) fn needs_v7(&self) -> bool {
+        self.records
+            .iter()
+            .any(|(_, a)| matches!(a, Artifact::SourceLayer { .. }))
+    }
+    // Preserve the v4-v6 wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.needs_v6() {
+        self.schema_version = if self.needs_v7() {
             SCHEMA_VERSION
+        } else if self.needs_v6() {
+            6
         } else if self.records.is_empty() {
             4
         } else {

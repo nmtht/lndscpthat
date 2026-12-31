@@ -3,12 +3,13 @@ use super::*;
 
 pub(super) const TOP: f32 = 82.;
 pub(super) const BOTTOM: f32 = 118.;
-const DARK: Color = Color::srgb(0.055, 0.10, 0.105);
-const TILE: Color = Color::srgb(0.12, 0.20, 0.20);
-const ACTIVE: Color = Color::srgb(0.22, 0.48, 0.39);
-const LIGHT: Color = Color::srgb(0.88, 0.94, 0.91);
-const MUTE: Color = Color::srgb(0.65, 0.77, 0.76);
-const AMBER: Color = Color::srgb(1., 0.74, 0.35);
+const DARK: Color = Color::BLACK;
+const TILE: Color = Color::BLACK;
+const ACTIVE: Color = Color::WHITE;
+const OUTLINE: Color = Color::srgb(0.42, 0.42, 0.42);
+const LIGHT: Color = Color::WHITE;
+const MUTE: Color = Color::WHITE;
+const AMBER: Color = Color::WHITE;
 
 #[derive(Component, Clone, Copy)]
 pub(super) enum Action {
@@ -46,9 +47,11 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
         ..default()
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn text(
     cmd: &mut Commands,
     parent: Entity,
+    font: &Handle<Font>,
     node: Node,
     label: &str,
     size: f32,
@@ -60,6 +63,7 @@ fn text(
         node,
         Text::new(label),
         TextFont {
+            font: font.clone().into(),
             font_size: FontSize::Px(size),
             ..default()
         },
@@ -69,9 +73,11 @@ fn text(
         e.insert(kind);
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn button(
     cmd: &mut Commands,
     parent: Entity,
+    font: &Handle<Font>,
     x: f32,
     y: f32,
     w: f32,
@@ -82,12 +88,14 @@ fn button(
         .spawn((
             ChildOf(parent),
             Node {
-                border_radius: BorderRadius::all(px(5.)),
+                border_radius: BorderRadius::all(px(4.)),
+                border: UiRect::all(px(1.5)),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
                 ..rect(x, y, w, 32.)
             },
             BackgroundColor(TILE),
+            BorderColor::all(OUTLINE),
             action,
         ))
         .id();
@@ -95,14 +103,15 @@ fn button(
         ChildOf(e),
         Text::new(name),
         TextFont {
-            font_size: FontSize::Px(14.),
+            font: font.clone().into(),
+            font_size: FontSize::Px(12.),
             ..default()
         },
         TextColor(LIGHT),
     ));
     e
 }
-pub(super) fn setup(cmd: &mut Commands) {
+pub(super) fn setup(cmd: &mut Commands, font: &Handle<Font>) {
     let top = cmd
         .spawn((
             Node {
@@ -118,8 +127,9 @@ pub(super) fn setup(cmd: &mut Commands) {
     text(
         cmd,
         top,
+        font,
         rect(16., 8., 440., 24.),
-        "landscapethat!  /  CONCEPT  /  CAD",
+        "landscapethat! / Концепция / САПР",
         18.,
         LIGHT,
         None,
@@ -127,36 +137,37 @@ pub(super) fn setup(cmd: &mut Commands) {
     text(
         cmd,
         top,
+        font,
         Node {
             left: Val::Auto,
             right: px(20),
             ..rect(0., 10., 440., 20.)
         },
-        "PLAN  +  3D    /    ONE PROJECT    /    SI metres",
+        "ПЛАН + 3D / ЕДИНЫЙ ПРОЕКТ / МЕТРЫ",
         13.,
         MUTE,
         None,
     );
     let mut x = 16.;
     for (name, w, action) in [
-        ("1 Select", 84., Action::Tool(Tool::Select)),
-        ("2 Point", 78., Action::Tool(Tool::Point)),
-        ("3 Polyline", 94., Action::Tool(Tool::Polyline)),
-        ("4 Arc", 65., Action::Tool(Tool::Arc)),
-        ("5 Polygon", 95., Action::Tool(Tool::Polygon)),
-        ("Fit F", 68., Action::Fit),
-        ("End", 59., Action::End),
-        ("Mid", 59., Action::Mid),
-        ("Edge", 63., Action::Edge),
-        ("Grid 1m", 75., Action::Grid),
-        ("Ortho", 67., Action::Ortho),
-        ("Undo", 62., Action::Undo),
-        ("Redo", 62., Action::Redo),
-        ("Save", 62., Action::Save),
-        ("Open", 62., Action::Open),
+        ("1 Выбор", 68., Action::Tool(Tool::Select)),
+        ("2 Точка", 66., Action::Tool(Tool::Point)),
+        ("3 Линия", 68., Action::Tool(Tool::Polyline)),
+        ("4 Дуга", 58., Action::Tool(Tool::Arc)),
+        ("5 Контур", 76., Action::Tool(Tool::Polygon)),
+        ("Всё F", 50., Action::Fit),
+        ("Конец", 58., Action::End),
+        ("Серед.", 65., Action::Mid),
+        ("Край", 51., Action::Edge),
+        ("Сетка", 58., Action::Grid),
+        ("Орто", 52., Action::Ortho),
+        ("Отмена", 66., Action::Undo),
+        ("Повтор", 66., Action::Redo),
+        ("Сохр.", 55., Action::Save),
+        ("Открыть", 72., Action::Open),
     ] {
-        button(cmd, top, x, 39., w, name, action);
-        x += w + 5.;
+        button(cmd, top, font, x, 39., w, name, action);
+        x += w + 3.;
     }
     let footer = cmd
         .spawn((
@@ -173,8 +184,9 @@ pub(super) fn setup(cmd: &mut Commands) {
     text(
         cmd,
         footer,
+        font,
         rect(16., 8., 500., 22.),
-        "PRECISION INPUT   F2 / SPACE",
+        "ТОЧНЫЙ ВВОД / F2 или пробел",
         13.,
         MUTE,
         None,
@@ -182,12 +194,13 @@ pub(super) fn setup(cmd: &mut Commands) {
     text(
         cmd,
         footer,
+        font,
         Node {
             left: Val::Auto,
             right: px(18),
             ..rect(0., 8., 590., 22.)
         },
-        "X;Y  /  @dx;dy  /  @length<deg  /  m or mm",
+        "X;Y / @dx;dy / @длина<угол / м или мм",
         13.,
         MUTE,
         None,
@@ -203,27 +216,38 @@ pub(super) fn setup(cmd: &mut Commands) {
                 ..rect(16., 30., 0., 34.)
             },
             BackgroundColor(TILE),
-            BorderColor::all(MUTE),
+            BorderColor::all(OUTLINE),
             Action::Focus,
         ))
         .id();
     text(
         cmd,
         entry,
+        font,
         Node {
             width: percent(96),
             ..rect(10., 7., 0., 22.)
         },
-        "> Click to type exact coordinates",
+        "> Щёлкните для точного ввода координат",
         15.,
         LIGHT,
         Some(Label::Entry),
     );
-    let finish = button(cmd, footer, 0., 31., 110., "Finish Enter", Action::Finish);
+    let finish = button(
+        cmd,
+        footer,
+        font,
+        0.,
+        31.,
+        110.,
+        "Готово Enter",
+        Action::Finish,
+    );
     cmd.entity(finish).insert(Node {
         left: Val::Auto,
         right: px(260.),
-        border_radius: BorderRadius::all(px(5.)),
+        border_radius: BorderRadius::all(px(4.)),
+        border: UiRect::all(px(1.5)),
         align_items: AlignItems::Center,
         justify_content: JustifyContent::Center,
         ..rect(0., 31., 110., 32.)
@@ -231,6 +255,7 @@ pub(super) fn setup(cmd: &mut Commands) {
     text(
         cmd,
         footer,
+        font,
         Node {
             left: Val::Auto,
             right: px(18),
@@ -244,6 +269,7 @@ pub(super) fn setup(cmd: &mut Commands) {
     text(
         cmd,
         footer,
+        font,
         Node {
             width: percent(97),
             ..rect(16., 72., 0., 22.)
@@ -256,6 +282,7 @@ pub(super) fn setup(cmd: &mut Commands) {
     text(
         cmd,
         footer,
+        font,
         Node {
             width: percent(97),
             ..rect(16., 97., 0., 20.)
@@ -277,8 +304,9 @@ pub(super) fn setup(cmd: &mut Commands) {
     text(
         cmd,
         badges,
+        font,
         rect(16., 0., 180., 22.),
-        "TOP   /   PLAN",
+        "СВЕРХУ / ПЛАН",
         14.,
         LIGHT,
         None,
@@ -286,11 +314,12 @@ pub(super) fn setup(cmd: &mut Commands) {
     text(
         cmd,
         badges,
+        font,
         Node {
             left: percent(51),
             ..rect(0., 0., 180., 22.)
         },
-        "PERSPECTIVE   /   3D",
+        "ПЕРСПЕКТИВА / 3D",
         14.,
         LIGHT,
         None,
@@ -338,17 +367,17 @@ fn active(a: Action, s: &CadState) -> bool {
 }
 pub(super) fn update(
     state: Res<CadState>,
-    mut buttons: Query<(&Action, &mut BackgroundColor)>,
+    mut buttons: Query<(&Action, &mut BorderColor)>,
     mut labels: Query<(&Label, &mut Text)>,
 ) {
     for (action, mut bg) in &mut buttons {
-        let next = if active(*action, &state) {
+        let next = BorderColor::all(if active(*action, &state) {
             ACTIVE
         } else {
-            TILE
-        };
-        if bg.0 != next {
-            bg.0 = next;
+            OUTLINE
+        });
+        if *bg != next {
+            *bg = next;
         }
     }
     let cursor = state
@@ -363,14 +392,14 @@ pub(super) fn update(
         .and_then(|id| state.model.get(id).map(|e| (id, e)));
     let stats = if let Some((id, e)) = selected {
         let shape = match &e.shape {
-            Shape::Point { at } => format!("Point ({:.3}; {:.3})", at.x, at.y),
+            Shape::Point { at } => format!("Точка ({:.3}; {:.3})", at.x, at.y),
             Shape::Polygon { vertices } => format!(
-                "Polygon | {} vertices | {:.3} m2",
+                "Полигон | {} вершин | {:.3} м²",
                 vertices.len(),
                 e.shape.area().unwrap_or_default()
             ),
             Shape::Polyline { vertices } => format!(
-                "Polyline | {} vertices | {:.3} m",
+                "Ломаная | {} вершин | {:.3} м",
                 vertices.len(),
                 vertices
                     .windows(2)
@@ -378,12 +407,12 @@ pub(super) fn update(
                     .sum::<f64>()
             ),
             Shape::Arc { radius, sweep, .. } => {
-                format!("Arc | R {:.3} m | {:.2} deg", radius, sweep.to_degrees())
+                format!("Дуга | R {:.3} м | {:.2}°", radius, sweep.to_degrees())
             }
         };
         format!("#{id}  {shape}")
     } else {
-        "No selection".into()
+        "Нет выбора".into()
     };
     for (kind, mut t) in &mut labels {
         let next = match kind {
@@ -391,23 +420,23 @@ pub(super) fn update(
                 if state.focused {
                     format!("> {}_", state.entry)
                 } else if state.grip.is_some() {
-                    "> F2 or click here to enter exact grip destination".into()
+                    "> F2 или щелчок для точного положения вершины".into()
                 } else {
-                    "> Click or F2  |  X;Y / @dx;dy".into()
+                    "> Щелчок или F2  |  X;Y / @dx;dy".into()
                 }
             }
-            Label::Mode => format!("{:?}   |   SNAP {snap}", state.tool),
+            Label::Mode => format!("{} | ПРИВЯЗКА {snap}", state.tool.label()),
             Label::Inspector => format!(
-                "{stats}      |      {cursor}      |      {} shapes / {} linked records",
+                "{stats} | {cursor} | {} фигур / {} связей",
                 state.model.entities().count(),
                 state.model.records().len()
             ),
             Label::Status => format!(
-                "{}    |    rev {}{}   |   RMB pan/orbit | wheel zoom",
+                "{} | версия {}{} | ПКМ: панорама/орбита | колесо: масштаб",
                 state.status,
                 state.model.revision(),
                 if state.model.revision() != state.saved_revision {
-                    " * UNSAVED"
+                    " * НЕ СОХРАНЕНО"
                 } else {
                     ""
                 }
@@ -467,7 +496,7 @@ pub(super) fn markers(
                 ..rect(p.x - size / 2., p.y - size / 2., size, size)
             },
             BackgroundColor(if highlight {
-                Color::srgba(1., 0.64, 0.2, 0.52)
+                Color::srgba(1., 1., 1., 0.52)
             } else {
                 DARK
             }),

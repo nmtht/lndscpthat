@@ -54,6 +54,43 @@ enum Tool {
     Arc,
     Polygon,
 }
+impl Tool {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Выбор",
+            Self::Point => "Точка",
+            Self::Polyline => "Ломаная",
+            Self::Arc => "Дуга",
+            Self::Polygon => "Полигон",
+        }
+    }
+}
+fn project_error_ru(error: &project::ProjectError) -> String {
+    use geometry::GeometryError as G;
+    use project::ProjectError as P;
+    match error {
+        P::InvalidGeometry(g) => match g {
+            G::NonFinite => "Координата должна быть конечной",
+            G::TooFewVertices => "Недостаточно вершин",
+            G::ShortEdge => "Слишком короткое ребро",
+            G::SelfIntersection => "Самопересечение контура",
+            G::Degenerate => "Вырожденная геометрия",
+            G::InvalidArc => "Недопустимая дуга",
+            G::InvalidTransform => "Недопустимое преобразование",
+            G::TooManySegments => "Слишком много сегментов",
+            G::Triangulation => "Не удалось построить поверхность",
+        }
+        .into(),
+        P::InvalidMetadata => "Недопустимые параметры объекта".into(),
+        P::InvalidSite(_) => "Недопустимое описание участка".into(),
+        P::UnsupportedVersion(v) => format!("Неподдерживаемая версия проекта: {v}"),
+        P::Missing(id) => format!("Объект #{id} не найден"),
+        P::IdExhausted => "Исчерпаны идентификаторы объектов".into(),
+        P::RevisionExhausted => "Исчерпан журнал изменений".into(),
+        P::Json(e) => format!("Ошибка JSON: строка {}, столбец {}", e.line(), e.column()),
+    }
+}
+
 #[derive(Resource)]
 struct CadState {
     model: Project,
@@ -94,18 +131,18 @@ impl CadState {
             fit_pending: true,
             pending: vec![],
             rebuild: true,
-            status: "Ready".into(),
+            status: "Готово".into(),
         }
     }
     fn execute(&mut self, c: Command) {
         match self.model.execute(c) {
             Ok(d) => {
                 self.selected = d.entity.as_ref().map(|_| d.id);
-                self.status = format!("Revision {} | entity {}", d.revision, d.id);
+                self.status = format!("Версия {} | объект {}", d.revision, d.id);
                 self.pending.push(d);
                 self.confirm_reopen = false;
             }
-            Err(e) => self.status = format!("Rejected: {e}"),
+            Err(e) => self.status = format!("Отклонено: {}", project_error_ru(&e)),
         }
     }
     fn history(&mut self, redo: bool) {
@@ -118,15 +155,15 @@ impl CadState {
             Ok(Some(d)) => {
                 self.selected = d.entity.as_ref().map(|_| d.id);
                 self.status = format!(
-                    "{} | rev {}",
-                    if redo { "Redo" } else { "Undo" },
+                    "{} | версия {}",
+                    if redo { "Повтор" } else { "Отмена" },
                     d.revision
                 );
                 self.pending.push(d);
                 self.confirm_reopen = false;
             }
-            Ok(None) => self.status = "Nothing to change".into(),
-            Err(e) => self.status = e.to_string(),
+            Ok(None) => self.status = "Нет изменений".into(),
+            Err(e) => self.status = project_error_ru(&e),
         }
     }
     fn set_tool(&mut self, tool: Tool) {
@@ -135,7 +172,7 @@ impl CadState {
         self.grip = None;
         self.focused = false;
         self.entry.clear();
-        self.status = format!("{:?}: choose or type a point", tool);
+        self.status = format!("{}: выберите или введите точку", tool.label());
     }
     fn current_shape(&self, v: Vec<Point2>) -> Option<Shape> {
         match self.tool {
@@ -190,8 +227,8 @@ impl CadState {
         self.selected = id;
         self.grip = None;
         self.status = id
-            .map(|n| format!("Selected #{n} | click a grip to move it"))
-            .unwrap_or("Selection cleared".into());
+            .map(|n| format!("Выбран #{n} | укажите вершину для переноса"))
+            .unwrap_or("Выбор снят".into());
     }
     fn grip_anchor(&self) -> Option<Point2> {
         let (id, index) = self.grip?;
@@ -200,8 +237,8 @@ impl CadState {
             .copied()
     }
     fn move_grip(&mut self, point: Point2) -> Result<(), String> {
-        let (id, index) = self.grip.ok_or("Select a grip first")?;
-        let e = self.model.get(id).ok_or("Missing selected entity")?;
+        let (id, index) = self.grip.ok_or("Сначала выберите вершину")?;
+        let e = self.model.get(id).ok_or("Выбранный объект не найден")?;
         let shape = precision::replace_grip(&e.shape, index, point)?;
         if shape == e.shape {
             self.grip = None;
@@ -232,18 +269,18 @@ impl CadState {
         if self.grip.is_some() {
             self.move_grip(at)?;
         } else if self.tool == Tool::Select {
-            return Err("Choose a drawing tool or a selected grip before typing".into());
+            return Err("Перед вводом выберите инструмент или вершину".into());
         } else {
             self.click(at);
         }
-        if self.status.starts_with("Rejected:") {
+        if self.status.starts_with("Отклонено:") {
             return Err(self.status.clone());
         }
         self.entry.clear();
         if self.draft.is_empty() {
             self.focused = false;
         } else {
-            self.status = format!("Vertex {} | Enter next coordinate", self.draft.len());
+            self.status = format!("Вершина {} | Enter: следующая координата", self.draft.len());
         }
         Ok(())
     }
@@ -278,15 +315,19 @@ impl CadState {
             Ok(()) => {
                 self.saved_revision = self.model.revision();
                 self.confirm_reopen = false;
-                format!("Saved {}", path.display())
+                format!("Сохранено: {}", path.display())
             }
-            Err(e) => format!("Save error: {e}"),
+            Err(e) => {
+                warn!("Save error: {e}");
+                format!("Не удалось сохранить: {}", path.display())
+            }
         };
     }
     fn open(&mut self, path: &Path) {
         if self.model.revision() != self.saved_revision && !self.confirm_reopen {
             self.confirm_reopen = true;
-            self.status = "Unsaved edits. Repeat Open to discard them, or Save first.".into();
+            self.status =
+                "Есть изменения. Сохраните или повторите открытие для отмены правок.".into();
             return;
         }
         match std::fs::read_to_string(path)
@@ -295,9 +336,12 @@ impl CadState {
         {
             Ok(m) => {
                 *self = Self::new(m);
-                self.status = "Project reopened".into();
+                self.status = "Проект открыт заново".into();
             }
-            Err(e) => self.status = format!("Open error: {e}"),
+            Err(e) => {
+                warn!("Open error: {e}");
+                self.status = format!("Не удалось открыть: {}", path.display());
+            }
         }
     }
 }
@@ -318,7 +362,7 @@ struct DemoTarget(Handle<Image>);
 fn new_project() -> Project {
     Project::new(
         Crs::Local {
-            name: "Local metres".into(),
+            name: "Локальные метры".into(),
         },
         Point2::default(),
     )
@@ -393,7 +437,7 @@ pub fn run(config: CadConfig) -> AppExit {
     } else {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "landscapethat!  /  Concept | CAD".into(),
+                title: "landscapethat! / Концепция | САПР".into(),
                 resolution: WindowResolution::new(1920, 1080),
                 ..default()
             }),
@@ -403,7 +447,7 @@ pub fn run(config: CadConfig) -> AppExit {
     app.insert_resource(config)
         .insert_resource(CadState::new(model))
         .init_resource::<Rendered>()
-        .insert_resource(ClearColor(Color::srgb(0.10, 0.13, 0.15)))
+        .insert_resource(ClearColor(Color::BLACK))
         .add_systems(Startup, setup)
         .add_systems(
             Update,
@@ -425,13 +469,14 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut fonts: ResMut<Assets<Font>>,
     config: Res<CadConfig>,
     mut state: ResMut<CadState>,
 ) {
     commands.insert_resource(Palette {
-        line: mats.add(material(Color::srgb(0.19, 0.84, 0.94))),
-        fill: mats.add(material(Color::srgb(0.16, 0.39, 0.35))),
-        selected: mats.add(material(Color::srgb(1.0, 0.65, 0.20))),
+        line: mats.add(material(Color::srgb(0.72, 0.72, 0.72))),
+        fill: mats.add(material(Color::srgb(0.28, 0.28, 0.28))),
+        selected: mats.add(material(Color::WHITE)),
     });
     let target = if config.demo {
         let mut texture =
@@ -497,11 +542,12 @@ fn setup(
     if let Some(t) = &target {
         overlay.insert(RenderTarget::Image(t.clone().into()));
     }
-    ui::setup(&mut commands);
+    let font = crate::ui_font::load(&mut fonts);
+    ui::setup(&mut commands, &font);
     commands.spawn((
         Name::new("Grid plane"),
         Mesh3d(meshes.add(Plane3d::default().mesh().size(110.0, 110.0))),
-        MeshMaterial3d(mats.add(material(Color::srgb(0.17, 0.21, 0.23)))),
+        MeshMaterial3d(mats.add(material(Color::BLACK))),
         Transform::from_xyz(0.0, -0.05, 0.0),
     ));
     let mut minor = MeshParts::default();
@@ -514,7 +560,7 @@ fn setup(
     }
     commands.spawn((
         Mesh3d(meshes.add(minor.into_mesh())),
-        MeshMaterial3d(mats.add(material(Color::srgb(0.21, 0.26, 0.27)))),
+        MeshMaterial3d(mats.add(material(Color::srgb(0.13, 0.13, 0.13)))),
     ));
     let mut grid = MeshParts::default();
     for i in -10..=10 {
@@ -524,12 +570,12 @@ fn setup(
     }
     commands.spawn((
         Mesh3d(meshes.add(grid.into_mesh())),
-        MeshMaterial3d(mats.add(material(Color::srgb(0.30, 0.36, 0.38)))),
+        MeshMaterial3d(mats.add(material(Color::srgb(0.32, 0.32, 0.32)))),
     ));
     if config.demo
         && let Err(e) = seed_demo(&mut state, &config.path)
     {
-        state.status = format!("DEMO ERROR: {e}");
+        state.status = format!("ОШИБКА ДЕМО: {e}");
     }
 }
 fn seed_demo(s: &mut CadState, path: &Path) -> Result<(), String> {
@@ -596,7 +642,8 @@ fn seed_demo(s: &mut CadState, path: &Path) -> Result<(), String> {
     }
     *s = CadState::new(reopened);
     s.select(Some(path_id));
-    s.status = "Verified: 30 x 30 m = 900 m2 | grip +2.500 m | undo/redo | JSON & DXF".into();
+    s.status =
+        "Проверено: 30 × 30 м = 900 м² | вершина +2,500 м | отмена/повтор | JSON и DXF".into();
     Ok(())
 }
 
@@ -778,8 +825,11 @@ fn handle_input(
         state.status = match dxf::export_ascii(&state.model)
             .and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string()))
         {
-            Ok(()) => format!("DXF exported {}", path.display()),
-            Err(e) => e,
+            Ok(()) => format!("DXF экспортирован: {}", path.display()),
+            Err(e) => {
+                warn!("DXF export: {e}");
+                "Ошибка экспорта DXF".into()
+            }
         };
     }
     if ctrl && k.just_pressed(KeyCode::KeyI) {
@@ -793,10 +843,16 @@ fn handle_input(
                 for s in i.shapes {
                     state.execute(Command::Add(s));
                 }
-                state.status = format!("DXF imported {n}, warnings {}", i.warnings.len());
+                state.status = format!(
+                    "DXF импортировано: {n}, предупреждений: {}",
+                    i.warnings.len()
+                );
                 state.fit_pending = true;
             }
-            Err(e) => state.status = e,
+            Err(e) => {
+                warn!("DXF import: {e}");
+                state.status = "Ошибка импорта DXF".into();
+            }
         }
     }
     if !ctrl
@@ -996,7 +1052,7 @@ fn handle_input(
                                 });
                                 if let Some(g) = grip {
                                     state.grip = Some(g);
-                                    state.status="Grip active | click destination or F2 for exact input (Esc cancels)".into();
+                                    state.status="Вершина активна | укажите точку или F2 для ввода (Esc — отмена)".into();
                                 } else {
                                     let id = precision::pick(
                                         state.model.shapes(),
@@ -1163,10 +1219,8 @@ fn render_deltas(
                     .id();
                 rendered.items.insert(delta.id, (r, h));
             } else {
-                state.status = format!(
-                    "Entity {} outside render precision or tessellation budget",
-                    delta.id
-                );
+                state.status =
+                    format!("Объект {} превышает точность или лимит отрисовки", delta.id);
             }
         }
     }
@@ -1192,7 +1246,7 @@ fn render_deltas(
 }
 fn preview(state: Res<CadState>, mut gizmos: Gizmos) {
     let f = state.model.frame();
-    let amber = Color::srgb(1., 0.74, 0.35);
+    let amber = Color::WHITE;
     let mut draw = |points: &[Point2], closed: bool, color: Color| {
         let segs = points.windows(2).map(|p| (p[0], p[1])).chain(if closed {
             points.last().zip(points.first()).map(|(a, b)| (*a, *b))
@@ -1213,7 +1267,7 @@ fn preview(state: Res<CadState>, mut gizmos: Gizmos) {
                 if Some(id) == state.selected {
                     amber
                 } else {
-                    Color::srgb(0.35, 0.78, 0.71)
+                    Color::srgb(0.68, 0.68, 0.68)
                 },
             );
         }
@@ -1261,7 +1315,7 @@ fn demo_capture(
     if !config.demo {
         return;
     }
-    if state.status.starts_with("DEMO ERROR") {
+    if state.status.starts_with("ОШИБКА ДЕМО") {
         eprintln!("{}", state.status);
         exit.write(AppExit::error());
         return;

@@ -16,10 +16,10 @@ pub(super) enum Field {
 impl Field {
     pub fn label(self) -> String {
         match self {
-            Self::Width => "Format X".into(),
-            Self::Length => "Format Y".into(),
-            Self::Thickness => "Top thickness".into(),
-            Self::Layer(i) => format!("Layer {} thickness", i + 1),
+            Self::Width => "Формат X".into(),
+            Self::Length => "Формат Y".into(),
+            Self::Thickness => "Толщина верхнего слоя".into(),
+            Self::Layer(i) => format!("Толщина слоя {}", i + 1),
         }
     }
     pub fn get(self, p: &DetailedPaving) -> Option<f64> {
@@ -37,18 +37,13 @@ impl Field {
             10_000.
         };
         if !v.is_finite() || !(1. ..=max).contains(&v) {
-            return Err(format!("Enter a size from 1 to {max:.0} mm"));
+            return Err(format!("Введите размер от 1 до {max:.0} мм"));
         }
         match self {
             Self::Width => p.format_mm[0] = v,
             Self::Length => p.format_mm[1] = v,
             Self::Thickness => p.thickness_mm = v,
-            Self::Layer(i) => {
-                p.layers
-                    .get_mut(i)
-                    .ok_or("Layer no longer exists")?
-                    .thickness_mm = v
-            }
+            Self::Layer(i) => p.layers.get_mut(i).ok_or("Слой не найден")?.thickness_mm = v,
         }
         Ok(())
     }
@@ -75,10 +70,10 @@ pub(super) fn kinds() -> [PavingKind; 4] {
 }
 pub(super) fn kind_label(k: PavingKind) -> &'static str {
     match k {
-        PavingKind::UnitPaving => "Pavers",
-        PavingKind::Slab => "Slabs",
-        PavingKind::LooseAggregate => "Gravel",
-        PavingKind::Deck => "Deck",
+        PavingKind::UnitPaving => "Брусчатка",
+        PavingKind::Slab => "Плиты",
+        PavingKind::LooseAggregate => "Гравий",
+        PavingKind::Deck => "Настил",
     }
 }
 fn materials(k: PavingKind) -> &'static [&'static str] {
@@ -130,9 +125,9 @@ pub(super) fn edit(p: &mut DetailedPaving, a: Edit) -> Result<(), String> {
         }
         Edit::PatternNext => p.pattern = next(&p.pattern, patterns(p.kind)),
         Edit::Set(f, v) => f.set(p, v)?,
-        Edit::Step(f, d) => f.set(p, f.get(p).ok_or("Layer no longer exists")? + d)?,
+        Edit::Step(f, d) => f.set(p, f.get(p).ok_or("Слой не найден")? + d)?,
         Edit::LayerMaterial(i) => {
-            let l = p.layers.get_mut(i).ok_or("Layer no longer exists")?;
+            let l = p.layers.get_mut(i).ok_or("Слой не найден")?;
             l.material = next(
                 &l.material,
                 &[
@@ -147,7 +142,7 @@ pub(super) fn edit(p: &mut DetailedPaving, a: Edit) -> Result<(), String> {
         }
         Edit::LayerAdd => {
             if p.layers.len() >= 12 {
-                return Err("At most 12 layers can be added in this inspector".into());
+                return Err("В редакторе допускается до 12 слоёв".into());
             }
             p.layers.push(AssemblyLayer {
                 material: "Subbase".into(),
@@ -156,10 +151,10 @@ pub(super) fn edit(p: &mut DetailedPaving, a: Edit) -> Result<(), String> {
         }
         Edit::LayerRemove(i) => {
             if p.layers.len() <= 1 {
-                return Err("Keep at least one construction layer".into());
+                return Err("Оставьте хотя бы один слой конструкции".into());
             }
             if i >= p.layers.len() {
-                return Err("Layer no longer exists".into());
+                return Err("Слой не найден".into());
             }
             p.layers.remove(i);
         }
@@ -168,7 +163,13 @@ pub(super) fn edit(p: &mut DetailedPaving, a: Edit) -> Result<(), String> {
 }
 /// Bare values mean millimetres. Explicit cm and m also accepted.
 pub(super) fn parse_mm(s: &str) -> Result<f64, String> {
-    let s = s.trim().to_ascii_lowercase().replace(',', ".");
+    let s = s
+        .trim()
+        .to_lowercase()
+        .replace(',', ".")
+        .replace("мм", "mm")
+        .replace("см", "cm")
+        .replace("м", "m");
     let (t, f) = if let Some(v) = s.strip_suffix("mm") {
         (v, 1.)
     } else if let Some(v) = s.strip_suffix("cm") {
@@ -181,12 +182,12 @@ pub(super) fn parse_mm(s: &str) -> Result<f64, String> {
     let n = t
         .trim()
         .parse::<f64>()
-        .map_err(|_| "Enter a number in mm, cm, or m")?
+        .map_err(|_| "Введите число в мм, см или м")?
         * f;
     if n.is_finite() {
         Ok(n)
     } else {
-        Err("Enter a finite size".into())
+        Err("Введите конечный размер".into())
     }
 }
 #[cfg(test)]
@@ -195,6 +196,8 @@ mod tests {
     #[test]
     fn explicit_units() {
         assert_eq!(parse_mm("23.5 cm").unwrap(), 235.);
+        assert_eq!(parse_mm("23,5 см").unwrap(), 235.);
+        assert_eq!(parse_mm("0,6 м").unwrap(), 600.);
         assert_eq!(parse_mm("0,6 m").unwrap(), 600.);
         assert!(parse_mm("NaN").is_err());
         assert!(parse_mm("100 kilometers").is_err());

@@ -33,16 +33,21 @@ assert point["at"] == pt(500005.001, 6000006.002)
 cad_pixels, _ = png("cad-demo.png", (1920, 1080))
 for first, last in ((0, 960), (960, 1920)):
     roi = [p for p in cad_pixels if first <= p[0] < last and 100 <= p[1] < 940]
-    # The same green boundary fill must appear on BOTH plan and perspective viewport.
-    green = sum(g > r+20 and g > b+3 for _, _, r, g, b in roi)
-    assert green > len(roi)*0.08, ("missing viewport geometry", first, green, len(roi))
+    # The same solid gray boundary fill must appear on BOTH plan and perspective.
+    # The black background and thin gray grid cannot satisfy an area-coverage
+    # check, nor can white labels or strokes. Allow tone-mapping/AA variation.
+    fill = sum(35 <= min(r, g, b) <= 46 and max(r, g, b) - min(r, g, b) <= 4
+               for _, _, r, g, b in roi)
+    assert fill > len(roi)*0.08, ("missing viewport geometry", first, fill, len(roi))
+    assert sum(max(r, g, b)-min(r, g, b) <= 4 for _, _, r, g, b in roi) > len(roi)*0.98, (
+        "technical viewport is not monochrome", first)
 
 spaces = load("spaces-demo.json")
 assert spaces["schema_version"] == 5
 assert spaces["entities"]["3"]["shape"]["at"] == pt(12.5, 5)
 assert spaces["records"] == [
-    [1, {"kind": "note", "text": "Shade Garden"}],
-    [2, {"kind": "sheet", "note": 1, "title": "Site"}],
+    [1, {"kind": "note", "text": "Теневой сад"}],
+    [2, {"kind": "sheet", "note": 1, "title": "Участок"}],
     [4, {"kind": "concept", "note": 1, "geometry": 3}],
     [5, {"kind": "detail", "concept": 4, "material": "granite"}],
 ]

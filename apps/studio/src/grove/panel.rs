@@ -61,22 +61,14 @@ pub(super) struct Metrics;
 #[derive(Resource)]
 pub(super) struct Face(Handle<Font>);
 pub(super) fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
-    let font = [
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "C:/Windows/Fonts/segoeui.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
-    .iter()
-    .find_map(|p| std::fs::read(p).ok())
-    .map(|b| fonts.add(Font::from_bytes(b)))
-    .unwrap_or_default();
+    let font = crate::ui_font::load(&mut fonts);
     commands.insert_resource(Face(font));
 }
-const DARK: Color = Color::srgba(0.075, 0.085, 0.083, 0.95);
-const ACTIVE: Color = Color::srgb(0.24, 0.43, 0.32);
-const TILE: Color = Color::srgb(0.15, 0.18, 0.172);
-const MUTE: Color = Color::srgb(0.67, 0.73, 0.69);
+const DARK: Color = Color::BLACK;
+const ACTIVE: Color = Color::WHITE;
+const TILE: Color = Color::BLACK;
+const OUTLINE: Color = Color::srgb(0.42, 0.42, 0.42);
+const MUTE: Color = Color::WHITE;
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -127,13 +119,21 @@ impl Canvas<'_, '_, '_> {
             ))
             .id()
     }
-    fn button(&mut self, node: Node, text: &str, action: Action, on: bool) {
+    fn button(&mut self, mut node: Node, text: &str, action: Action, on: bool) {
+        // Weather presets share the same narrow cells; keep Cyrillic labels inside their borders.
+        let font_size = if matches!(node.width, Val::Px(w) if w <= 54.0) {
+            11.0
+        } else {
+            13.0
+        };
+        node.border = UiRect::all(px(1.5));
         let id = self
             .cmd
             .spawn((
                 ChildOf(self.root),
                 node,
-                BackgroundColor(if on { ACTIVE } else { TILE }),
+                BackgroundColor(TILE),
+                BorderColor::all(if on { ACTIVE } else { OUTLINE }),
                 action,
             ))
             .id();
@@ -142,7 +142,7 @@ impl Canvas<'_, '_, '_> {
             Text::new(text),
             TextFont {
                 font: self.font.clone().into(),
-                font_size: FontSize::Px(13.),
+                font_size: FontSize::Px(font_size),
                 ..default()
             },
             TextColor(Color::WHITE),
@@ -156,8 +156,12 @@ impl Canvas<'_, '_, '_> {
             .cmd
             .spawn((
                 ChildOf(self.root),
-                rect(15., y + 21., 260., 19.),
+                Node {
+                    border: UiRect::all(px(1)),
+                    ..rect(15., y + 21., 260., 19.)
+                },
                 BackgroundColor(TILE),
+                BorderColor::all(OUTLINE),
                 Action::Slider(index),
             ))
             .id();
@@ -245,9 +249,22 @@ pub(super) fn update(
     mut previous_wet: Local<Option<i32>>,
     mut values: Query<(&Readout, &mut Text), Without<Datum>>,
     mut fills: Query<(&Fill, &mut Node)>,
-    mut buttons: Query<(&Action, &mut BackgroundColor), Without<Fill>>,
+    mut buttons: Query<(&Action, &mut BorderColor), Without<Fill>>,
+    responsive: (Query<&Window>, Option<Res<ShotConfig>>, ResMut<UiScale>),
     mut data: Query<(&Datum, &mut Text), Without<Readout>>,
 ) {
+    let (windows, shot, mut ui_scale) = responsive;
+    let dimensions = windows
+        .iter()
+        .next()
+        .map(|w| (w.width(), w.height()))
+        .or_else(|| shot.as_ref().map(|s| (s.width as f32, s.height as f32)));
+    if let Some((width, height)) = dimensions {
+        let scale = (height / 700.).min(width / 930.).clamp(0.55, 1.);
+        if (ui_scale.0 - scale).abs() > 0.001 {
+            ui_scale.0 = scale;
+        }
+    }
     if v.is_changed() || q.is_changed() {
         let dir = Vec3::new(
             v.pitch.cos() * v.yaw.sin(),
@@ -307,7 +324,11 @@ pub(super) fn update(
     if w.is_changed() || v.is_changed() || q.is_changed() {
         for (a, mut color) in &mut buttons {
             if !matches!(a, Action::Slider(_)) {
-                color.0 = if active(*a, &w, &v, &q) { ACTIVE } else { TILE };
+                *color = BorderColor::all(if active(*a, &w, &v, &q) {
+                    ACTIVE
+                } else {
+                    OUTLINE
+                });
             }
         }
     }
@@ -331,8 +352,8 @@ pub(super) fn update(
         border_radius: default(),
         ..rect(0., 0., 0., 46.)
     });
-    ui.label(17., 10., "landscapethat / GROVE", 18., false);
-    for (i, t) in ["Уровень глаз", "Сверху", "Обзор", "Детали", "Небо"]
+    ui.label(17., 10., "landscapethat! / Роща", 16., false);
+    for (i, t) in ["Пешком", "Сверху", "Обзор", "Детали", "Небо"]
         .iter()
         .enumerate()
     {
@@ -506,7 +527,7 @@ pub(super) fn update(
         border_radius: default(),
         ..rect(0., 0., 0., 29.)
     });
-    ui.label(15.,6.,"Студия   /   GROVE   •   30 × 30 м   •   PBR   •   HDR   •   геометрия растений   •   три LOD",12.,true);
+    ui.label(15.,6.,"Студия   /   РОЩА   •   30 × 30 м   •   PBR   •   HDR   •   геометрия растений   •   три LOD",12.,true);
     let metrics = ui.label(790., 6., "FPS —   •   мс —", 12., true);
     ui.cmd.entity(metrics).insert(Metrics);
 }
