@@ -4,14 +4,272 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::{RenderTarget, visibility::RenderLayers},
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    math::DVec3,
     mesh::{Indices, VertexAttributeValues},
     prelude::*,
     render::render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat},
 };
 use geometry::{Point2, Shape, polygon_area, triangulate};
-use project::{Artifact, DetailedPaving, DetailedPlant, EntityId};
+use project::{Artifact, DetailedPaving, DetailedPlant, EntityId, Project};
 
 const LAYER: usize = 23;
+
+const ASPECT: f32 = 1024. / 768.;
+#[derive(Clone, Copy, Debug)]
+struct PlantPickBounds {
+    base: Vec3,
+    height: f32,
+    crown: f32,
+    leaf_min: Vec3,
+    leaf_max: Vec3,
+}
+#[derive(Resource, Clone, Debug)]
+pub(super) struct DetailProjection {
+    active: bool,
+    camera: Transform,
+    fov: f32,
+    aspect: f32,
+    near: f32,
+    far: f32,
+    anchor: Point2,
+    birch: Option<PlantPickBounds>,
+}
+impl Default for DetailProjection {
+    fn default() -> Self {
+        let p = PerspectiveProjection::default();
+        Self {
+            active: false,
+            camera: Transform::IDENTITY,
+            fov: p.fov,
+            aspect: ASPECT,
+            near: p.near,
+            far: p.far,
+            anchor: Point2::default(),
+            birch: None,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct DetailRay {
+    origin: DVec3,
+    direction: DVec3,
+}
+impl DetailProjection {
+    fn ray(&self, uv: Vec2) -> Option<DetailRay> {
+        if !self.active || !uv.is_finite() {
+            return None;
+        }
+        let tan = (self.fov * 0.5).tan();
+        let view = Vec3::new(
+            (uv.x * 2. - 1.) * tan * self.aspect,
+            (1. - uv.y * 2.) * tan,
+            -1.,
+        );
+        Some(DetailRay {
+            origin: self.camera.translation.as_dvec3(),
+            direction: (self.camera.rotation * view).try_normalize()?.as_dvec3(),
+        })
+    }
+    fn visible_t(&self, ray: DetailRay, t: f64) -> bool {
+        let depth = t * ray
+            .direction
+            .dot((self.camera.rotation * Vec3::NEG_Z).as_dvec3());
+        t.is_finite() && depth >= f64::from(self.near) && depth <= f64::from(self.far)
+    }
+    /// uv is normalized to the aspect-fitted image: x right, y down.
+    pub(super) fn ground(&self, uv: Vec2) -> Option<Point2> {
+        let ray = self.ray(uv)?;
+        if ray.direction.y.abs() < 1e-8 {
+            return None;
+        }
+        let t = -ray.origin.y / ray.direction.y;
+        if !self.visible_t(ray, t) {
+            return None;
+        }
+        let p = ray.origin + ray.direction * t;
+        let world = self.anchor.offset(p.x, -p.z);
+        world.finite().then_some(world)
+    }
+    #[allow(dead_code)]
+    pub(super) fn project(&self, point: Point2, elevation: f32) -> Option<Vec2> {
+        if !self.active || !point.finite() || !elevation.is_finite() {
+            return None;
+        }
+        let p = local(point, self.anchor) + Vec3::Y * elevation;
+        let v = self.camera.rotation.inverse() * (p - self.camera.translation);
+        let depth = -v.z;
+        if depth < self.near || depth > self.far {
+            return None;
+        }
+        let tan = (self.fov * 0.5).tan();
+        let uv = Vec2::new(
+            0.5 + 0.5 * v.x / (depth * tan * self.aspect),
+            0.5 - 0.5 * v.y / (depth * tan),
+        );
+        uv.is_finite().then_some(uv)
+    }
+    pub(super) fn pick(&self, uv: Vec2, project: &Project, age: f32) -> Option<EntityId> {
+        if !(0. ..=1.).contains(&uv.x) || !(0. ..=1.).contains(&uv.y) {
+            return None;
+        }
+        let ray = self.ray(uv)?;
+        project
+            .records()
+            .iter()
+            .filter_map(|(id, artifact)| {
+                let t = match artifact {
+                    Artifact::Plant { plant } => {
+                        plant_hit(ray, plant, age, self.anchor, self.birch)
+                    }
+                    Artifact::Paving { paving } => match &project.get(paving.boundary)?.shape {
+                        Shape::Polygon { vertices } => {
+                            paving_hit(ray, vertices, self.anchor, paving_height(paving))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }?;
+                self.visible_t(ray, t).then_some((t, *id))
+            })
+            .min_by(|(a, ida), (b, idb)| a.total_cmp(b).then_with(|| ida.cmp(idb)))
+            .map(|(_, id)| id)
+    }
+}
+fn local64(p: Point2, anchor: Point2) -> DVec3 {
+    DVec3::new(p.x - anchor.x, 0., anchor.y - p.y)
+}
+fn ellipse_hit(ray: DetailRay, center: DVec3, radii: DVec3) -> Option<f64> {
+    if !radii.is_finite() || radii.min_element() <= 0. {
+        return None;
+    }
+    let o = (ray.origin - center) / radii;
+    let d = ray.direction / radii;
+    let a = d.length_squared();
+    let b = o.dot(d);
+    let c = o.length_squared() - 1.;
+    let disc = b * b - a * c;
+    if disc < 0. || a <= 1e-20 {
+        return None;
+    }
+    [(-b - disc.sqrt()) / a, (-b + disc.sqrt()) / a]
+        .into_iter()
+        .find(|t| *t >= 0. && t.is_finite())
+}
+fn trunk_hit(ray: DetailRay, origin: DVec3, radius: f64, height: f64) -> Option<f64> {
+    let o = ray.origin - origin;
+    let d = ray.direction;
+    let mut hits = Vec::with_capacity(4);
+    let a = d.x * d.x + d.z * d.z;
+    let b = o.x * d.x + o.z * d.z;
+    let c = o.x * o.x + o.z * o.z - radius * radius;
+    if a > 1e-14 {
+        let disc = b * b - a * c;
+        if disc >= 0. {
+            for t in [(-b - disc.sqrt()) / a, (-b + disc.sqrt()) / a] {
+                let y = o.y + d.y * t;
+                if t >= 0. && y >= 0. && y <= height {
+                    hits.push(t);
+                }
+            }
+        }
+    }
+    if d.y.abs() > 1e-12 {
+        for y in [0., height] {
+            let t = (y - o.y) / d.y;
+            let p = o + d * t;
+            if t >= 0. && p.x * p.x + p.z * p.z <= radius * radius {
+                hits.push(t);
+            }
+        }
+    }
+    hits.into_iter().min_by(f64::total_cmp)
+}
+fn plant_hit(
+    ray: DetailRay,
+    p: &DetailedPlant,
+    age: f32,
+    anchor: Point2,
+    birch: Option<PlantPickBounds>,
+) -> Option<f64> {
+    let (h, c) = dimensions(p, age);
+    let at = local64(p.position, anchor);
+    if !model_resolved(p) {
+        return ellipse_hit(
+            ray,
+            at + DVec3::Y * (f64::from(h) * 0.5),
+            DVec3::new(f64::from(c) * 0.5, f64::from(h) * 0.5, f64::from(c) * 0.5),
+        );
+    }
+    let b = birch?;
+    let scale = DVec3::new(
+        f64::from(c / b.crown),
+        f64::from(h / b.height),
+        f64::from(c / b.crown),
+    );
+    let center = at + ((b.leaf_min + b.leaf_max) * 0.5 - b.base).as_dvec3() * scale;
+    let radii = ((b.leaf_max - b.leaf_min) * 0.5).as_dvec3() * scale;
+    // Canopy ellipsoid approximates actual leaf bounds; trunk is finite.
+    [
+        ellipse_hit(ray, center, radii * 1.08),
+        trunk_hit(ray, at, (0.28 * scale.x).max(0.045), f64::from(h)),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by(f64::total_cmp)
+}
+fn paving_height(p: &DetailedPaving) -> f64 {
+    (p.thickness_mm + p.layers.iter().map(|l| l.thickness_mm).sum::<f64>()) / 1000.
+}
+fn polygon_contains(vertices: &[Point2], p: Point2) -> bool {
+    let mut inside = false;
+    for i in 0..vertices.len() {
+        let a = vertices[i];
+        let b = vertices[(i + 1) % vertices.len()];
+        let (ax, ay, bx, by) = (a.x - p.x, a.y - p.y, b.x - p.x, b.y - p.y);
+        let cross = ax * by - ay * bx;
+        if cross.abs() <= 1e-8 * (bx - ax).hypot(by - ay).max(1.) && ax * bx + ay * by <= 1e-8 {
+            return true;
+        }
+        if (ay > 0.) != (by > 0.) && ax + (bx - ax) * (-ay) / (by - ay) > 0. {
+            inside = !inside;
+        }
+    }
+    inside
+}
+fn paving_hit(ray: DetailRay, vertices: &[Point2], anchor: Point2, height: f64) -> Option<f64> {
+    let mut nearest = None::<f64>;
+    let mut accept = |t: f64| {
+        if t.is_finite() && t >= 0. && nearest.is_none_or(|n| t < n) {
+            nearest = Some(t);
+        }
+    };
+    if ray.direction.y.abs() > 1e-12 {
+        let t = (height - ray.origin.y) / ray.direction.y;
+        let p = ray.origin + ray.direction * t;
+        if t >= 0. && polygon_contains(vertices, anchor.offset(p.x, -p.z)) {
+            accept(t);
+        }
+    }
+    for i in 0..vertices.len() {
+        let a = local64(vertices[i], anchor);
+        let b = local64(vertices[(i + 1) % vertices.len()], anchor);
+        let edge = b - a;
+        let cross = |u: DVec3, v: DVec3| u.x * v.z - u.z * v.x;
+        let den = cross(ray.direction, edge);
+        if den.abs() < 1e-12 {
+            continue;
+        }
+        let delta = a - ray.origin;
+        let t = cross(delta, edge) / den;
+        let u = cross(delta, ray.direction) / den;
+        let y = ray.origin.y + ray.direction.y * t;
+        if t >= 0. && (0. ..=1.).contains(&u) && (0. ..=height).contains(&y) {
+            accept(t);
+        }
+    }
+    nearest
+}
+
 #[derive(Resource)]
 pub(super) struct DetailImage(pub Handle<Image>);
 #[derive(Component)]
@@ -20,13 +278,23 @@ pub(super) struct DetailCamera;
 pub(super) struct DetailMesh;
 #[derive(Component)]
 pub(super) struct DetailTree {
+    id: EntityId,
     pos: Vec3,
     plant: DetailedPlant,
     base: Vec3,
     height: f32,
     crown: f32,
 }
+#[derive(Component)]
+pub(super) struct DetailPaving(EntityId);
+#[derive(Component)]
+pub(super) struct DetailMarker {
+    id: EntityId,
+    base: Vec3,
+    plant: Option<DetailedPlant>,
+}
 struct BirchAsset {
+    pick: Option<PlantPickBounds>,
     parts: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
     base: Vec3,
     height: f32,
@@ -54,6 +322,10 @@ impl DetailObject {
 pub(super) struct DetailCache {
     objects: Vec<DetailObject>,
     selected: Option<EntityId>,
+    focus_id: Option<EntityId>,
+    focus_epoch: u64,
+    active: bool,
+    anchor: Point2,
     revision: Option<u64>,
     valid: bool,
     focus: Vec3,
@@ -70,10 +342,15 @@ pub(super) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         None,
     ));
     commands.insert_resource(DetailImage(image.clone()));
+    commands.init_resource::<DetailProjection>();
     commands.spawn((
         Name::new("Detail offscreen camera"),
         DetailCamera,
         Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            aspect_ratio: ASPECT,
+            ..default()
+        }),
         Camera {
             is_active: false,
             order: -1,
@@ -135,6 +412,7 @@ fn placeholder_asset(
         ..default()
     });
     BirchAsset {
+        pick: None,
         parts: vec![(mesh, material)],
         base: Vec3::new(0., -0.5, 0.),
         height: 1.,
@@ -171,6 +449,13 @@ fn birch_asset(
         .max(leaf_max.z - leaf_min.z)
         .max(0.01);
     BirchAsset {
+        pick: Some(PlantPickBounds {
+            base: Vec3::new(0., min.y, 0.),
+            height,
+            crown,
+            leaf_min,
+            leaf_max,
+        }),
         parts: parts
             .into_iter()
             .enumerate()
@@ -275,19 +560,35 @@ fn slab(
     )
 }
 fn material_color(key: &str) -> Color {
+    // Illustrative, distinct material-family tints; not certified samples.
     let key = key.to_lowercase();
-    if key.contains("wood") || key.contains("deck") || key.contains("timber") {
-        Color::srgb(0.55, 0.35, 0.19)
-    } else if key.contains("granite") || key.contains("stone") {
-        Color::srgb(0.60, 0.62, 0.63)
+    if key.contains("clay") || key.contains("brick") {
+        Color::srgb(0.66, 0.30, 0.18)
+    } else if key.contains("granite") {
+        Color::srgb(0.44, 0.48, 0.54)
+    } else if key.contains("sandstone") {
+        Color::srgb(0.77, 0.63, 0.44)
+    } else if key.contains("concrete") {
+        Color::srgb(0.62, 0.62, 0.60)
+    } else if key.contains("composite") {
+        Color::srgb(0.39, 0.34, 0.30)
+    } else if key.contains("thermowood") {
+        Color::srgb(0.40, 0.23, 0.12)
+    } else if key.contains("wood") || key.contains("deck") || key.contains("timber") {
+        Color::srgb(0.58, 0.39, 0.23)
     } else if key.contains("sand") || key.contains("bed") {
         Color::srgb(0.72, 0.59, 0.39)
-    } else if key.contains("base") || key.contains("gravel") {
-        Color::srgb(0.40, 0.38, 0.34)
+    } else if key.contains("crushed") || key.contains("gravel") {
+        Color::srgb(0.46, 0.43, 0.40)
+    } else if key.contains("base") || key.contains("drainage") {
+        Color::srgb(0.36, 0.35, 0.32)
+    } else if key.contains("stone") {
+        Color::srgb(0.61, 0.58, 0.55)
     } else {
         Color::srgb(0.55, 0.52, 0.47)
     }
 }
+
 fn tile_texture(images: &mut Assets<Image>, paving: &DetailedPaving) -> Handle<Image> {
     let size = 128usize;
     let running = paving.pattern.to_lowercase().contains("running")
@@ -335,6 +636,7 @@ fn tile_texture(images: &mut Assets<Image>, paving: &DetailedPaving) -> Handle<I
     crate::grove::detail_texture_mips(&mut im);
     images.add(im)
 }
+#[allow(clippy::too_many_arguments)]
 fn spawn_paving(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -343,6 +645,8 @@ fn spawn_paving(
     paving: &DetailedPaving,
     points: &[Point2],
     anchor: Point2,
+    id: EntityId,
+    preview: Vec3,
 ) {
     let layers = paving.layers.iter().rev();
     let mut y = 0.;
@@ -351,6 +655,8 @@ fn spawn_paving(
         if let Some(mesh) = slab(points, anchor, y, top, Vec2::ONE, false) {
             commands.spawn((
                 DetailMesh,
+                DetailPaving(id),
+                Transform::from_translation(preview),
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(materials.add(StandardMaterial {
                     base_color: material_color(&layer.material),
@@ -386,6 +692,8 @@ fn spawn_paving(
         });
         commands.spawn((
             DetailMesh,
+            DetailPaving(id),
+            Transform::from_translation(preview),
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(mat),
             RenderLayers::layer(LAYER),
@@ -442,57 +750,186 @@ fn extents(objects: &[DetailObject], selected: Option<EntityId>, anchor: Point2)
     }
     ((lo + hi) * 0.5, (hi - lo).length().max(3.) * 0.6)
 }
+
+fn preview_delta(state: &State, id: EntityId) -> Vec3 {
+    state
+        .detail_preview_world
+        .filter(|(target, delta)| *target == id && delta.finite())
+        .map(|(_, delta)| Vec3::new(delta.x as f32, 0., -delta.y as f32))
+        .unwrap_or(Vec3::ZERO)
+}
+fn marker_transform(marker: &DetailMarker, state: &State) -> Transform {
+    let mut t = Transform::from_translation(marker.base + preview_delta(state, marker.id));
+    if let Some(p) = &marker.plant {
+        let (_, c) = dimensions(p, state.detail_age);
+        let r = (c * 0.5 + 0.12).max(0.2);
+        t.scale = Vec3::new(r, 1., r);
+    }
+    t
+}
+fn outline_mesh(points: &[Vec3], width: f32) -> Mesh {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::new();
+    for i in 0..points.len() {
+        let a = points[i];
+        let b = points[(i + 1) % points.len()];
+        let side = Vec3::Y.cross(b - a).normalize_or_zero() * width * 0.5;
+        let v = [a - side, b - side, b + side, a + side];
+        let k = positions.len() as u32;
+        positions.extend(v.map(|p| p.to_array()));
+        normals.extend([[0., 1., 0.]; 4]);
+        uvs.extend([[0., 0.], [1., 0.], [1., 1.], [0., 1.]]);
+        indices.extend([k, k + 2, k + 1, k, k + 3, k + 2]);
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices))
+}
+fn spawn_marker(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    object: &DetailObject,
+    anchor: Point2,
+    state: &State,
+) {
+    let (marker, points, width): (_, Vec<Vec3>, _) = match object {
+        DetailObject::Plant(id, p) => {
+            let points = (0..48)
+                .map(|i| {
+                    let a = i as f32 * std::f32::consts::TAU / 48.;
+                    Vec3::new(a.cos(), 0., a.sin())
+                })
+                .collect();
+            (
+                DetailMarker {
+                    id: *id,
+                    base: local(p.position, anchor) + Vec3::Y * 0.04,
+                    plant: Some(p.clone()),
+                },
+                points,
+                0.065,
+            )
+        }
+        DetailObject::Paving(id, p, points) => {
+            let elevation = paving_height(p) as f32 + 0.012;
+            (
+                DetailMarker {
+                    id: *id,
+                    base: Vec3::ZERO,
+                    plant: None,
+                },
+                points
+                    .iter()
+                    .map(|pt| local(*pt, anchor) + Vec3::Y * elevation)
+                    .collect(),
+                0.05,
+            )
+        }
+    };
+    let transform = marker_transform(&marker, state);
+    commands.spawn((
+        Name::new("Detail selection outline"),
+        DetailMesh,
+        marker,
+        Mesh3d(meshes.add(outline_mesh(&points, width))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgb(1., 0.73, 0.16),
+            unlit: true,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        })),
+        transform,
+        RenderLayers::layer(LAYER),
+        bevy::light::NotShadowCaster,
+    ));
+}
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
     mut commands: Commands,
     e: Res<Editor>,
     state: Res<State>,
+    mut projection: ResMut<DetailProjection>,
     mut cache: Local<DetailCache>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut camera: Single<(&mut Camera, &mut Transform), (With<DetailCamera>, Without<DetailMesh>)>,
+    mut camera: Single<
+        (&mut Camera, &mut Transform, &Projection),
+        (With<DetailCamera>, Without<DetailMesh>),
+    >,
     old: Query<Entity, With<DetailMesh>>,
-    mut trees: Query<(&DetailTree, &mut Transform), (With<DetailMesh>, Without<DetailCamera>)>,
+    markers: Query<Entity, With<DetailMarker>>,
+    mut transforms: Query<
+        (
+            Option<&DetailTree>,
+            Option<&DetailPaving>,
+            Option<&DetailMarker>,
+            &mut Transform,
+        ),
+        (With<DetailMesh>, Without<DetailCamera>),
+    >,
 ) {
     let active = e.doc.active == Space::Detail && state.detail_3d;
     if camera.0.is_active != active {
         camera.0.is_active = active;
     }
     if !active {
+        if projection.active {
+            projection.active = false;
+        }
+        cache.active = false;
         return;
     }
+    let entering = !cache.active;
     let selected = state.choice_record(Space::Detail);
     let data_changed =
         !cache.valid || cache.revision != Some(e.doc.model.revision()) || e.is_changed();
     let next = data_changed.then(|| objects(&e));
-    let rebuild = !cache.valid
-        || selected != cache.selected
-        || next.as_ref().is_some_and(|o| *o != cache.objects);
+    let objects_changed = next.as_ref().is_some_and(|o| *o != cache.objects);
+    if let Some(next) = next.filter(|_| objects_changed) {
+        cache.objects = next;
+    }
+    let focus_changed = entering
+        || !cache.valid
+        || cache.focus_id != state.detail_focus
+        || cache.focus_epoch != state.detail_focus_epoch;
+    let rebuild = !cache.valid || focus_changed || objects_changed;
+    let selected_changed = cache.selected != selected;
+    if focus_changed {
+        let anchor = cache
+            .objects
+            .iter()
+            .find(|o| Some(o.id()) == state.detail_focus)
+            .or_else(|| cache.objects.first())
+            .and_then(|o| o.points().first().copied())
+            .unwrap_or(e.doc.model.frame().origin);
+        cache.anchor = anchor;
+        let (focus, radius) = extents(&cache.objects, state.detail_focus, anchor);
+        cache.focus = focus;
+        cache.radius = radius;
+        cache.focus_id = state.detail_focus;
+        cache.focus_epoch = state.detail_focus_epoch;
+    }
+    let anchor = cache.anchor;
     if rebuild {
         for id in &old {
             commands.entity(id).despawn();
         }
-        if let Some(next) = next {
-            cache.objects = next;
-        }
-        cache.selected = selected;
-        let anchor = cache
-            .objects
-            .iter()
-            .find(|o| Some(o.id()) == selected)
-            .or_else(|| cache.objects.first())
-            .and_then(|o| o.points().first().copied())
-            .unwrap_or(e.doc.model.frame().origin);
-        let (focus, radius) = extents(&cache.objects, selected, anchor);
-        cache.focus = focus;
-        cache.radius = radius;
         cache.valid = true;
         if cache.birch.is_none()
             && cache
                 .objects
                 .iter()
-                .any(|o| matches!(o, DetailObject::Plant(_, p) if model_resolved(p)))
+                .any(|o| matches!(o,DetailObject::Plant(_,p) if model_resolved(p)))
         {
             cache.birch = Some(birch_asset(&mut meshes, &mut materials, &mut images));
         }
@@ -500,13 +937,13 @@ pub(super) fn update(
             && cache
                 .objects
                 .iter()
-                .any(|o| matches!(o, DetailObject::Plant(_, p) if !model_resolved(p)))
+                .any(|o| matches!(o,DetailObject::Plant(_,p) if !model_resolved(p)))
         {
             cache.placeholder = Some(placeholder_asset(&mut meshes, &mut materials));
         }
         for object in &cache.objects {
             match object {
-                DetailObject::Plant(_, plant) => {
+                DetailObject::Plant(id, plant) => {
                     let resolved = model_resolved(plant);
                     let asset = if resolved {
                         &cache.birch
@@ -516,13 +953,15 @@ pub(super) fn update(
                     if let Some(birch) = asset {
                         for (mesh, material) in &birch.parts {
                             let tree = DetailTree {
+                                id: *id,
                                 pos: local(plant.position, anchor),
                                 plant: plant.clone(),
                                 base: birch.base,
                                 height: birch.height,
                                 crown: birch.crown,
                             };
-                            let transform = tree_transform(&tree, state.detail_age);
+                            let mut transform = tree_transform(&tree, state.detail_age);
+                            transform.translation += preview_delta(&state, *id);
                             commands.spawn((
                                 Name::new(if resolved {
                                     "Grove birch / specified model"
@@ -539,7 +978,7 @@ pub(super) fn update(
                         }
                     }
                 }
-                DetailObject::Paving(_, paving, points) => spawn_paving(
+                DetailObject::Paving(id, paving, points) => spawn_paving(
                     &mut commands,
                     &mut meshes,
                     &mut images,
@@ -547,12 +986,12 @@ pub(super) fn update(
                     paving,
                     points,
                     anchor,
+                    *id,
+                    preview_delta(&state, *id),
                 ),
             }
         }
-        // Neutral reference ground makes elevations legible; assembly layer
-        // thicknesses are exposed above it. This is a material preview, not terrain.
-        let size = (radius * 8.).clamp(20., 400.);
+        let size = (cache.radius * 8.).clamp(20., 400.);
         commands.spawn((
             DetailMesh,
             Mesh3d(meshes.add(Plane3d::default().mesh().size(size, size))),
@@ -561,16 +1000,42 @@ pub(super) fn update(
                 perceptual_roughness: 0.98,
                 ..default()
             })),
-            Transform::from_xyz(focus.x, -0.012, focus.z),
+            Transform::from_xyz(cache.focus.x, -0.012, cache.focus.z),
             RenderLayers::layer(LAYER),
         ));
-    } else if state.is_changed() {
-        for (tree, mut t) in &mut trees {
-            *t = tree_transform(tree, state.detail_age);
+    } else if selected_changed {
+        for id in &markers {
+            commands.entity(id).despawn();
+        }
+    }
+    if (rebuild || selected_changed)
+        && let Some(object) = cache.objects.iter().find(|o| Some(o.id()) == selected)
+    {
+        spawn_marker(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            object,
+            anchor,
+            &state,
+        );
+    }
+    if !rebuild && state.is_changed() {
+        for (tree, paving, marker, mut t) in &mut transforms {
+            if let Some(tree) = tree {
+                *t = tree_transform(tree, state.detail_age);
+                t.translation += preview_delta(&state, tree.id);
+            } else if let Some(paving) = paving {
+                t.translation = preview_delta(&state, paving.0);
+            } else if let Some(marker) = marker {
+                *t = marker_transform(marker, &state);
+            }
         }
     }
     cache.revision = Some(e.doc.model.revision());
-    if rebuild || state.is_changed() {
+    cache.selected = selected;
+    cache.active = true;
+    if focus_changed || state.is_changed() {
         let yaw = state.detail_orbit.x;
         let pitch = state.detail_orbit.y.clamp(0.08, 1.48);
         let distance = (cache.radius * 2.7 * state.detail_distance.clamp(0.3, 4.)).max(0.6);
@@ -581,6 +1046,18 @@ pub(super) fn update(
         ) * distance;
         *camera.1 =
             Transform::from_translation(cache.focus + offset).looking_at(cache.focus, Vec3::Y);
+    }
+    if let Projection::Perspective(p) = camera.2 {
+        *projection = DetailProjection {
+            active: true,
+            camera: *camera.1,
+            fov: p.fov,
+            aspect: p.aspect_ratio,
+            near: p.near,
+            far: p.far,
+            anchor,
+            birch: cache.birch.as_ref().and_then(|b| b.pick),
+        };
     }
 }
 
@@ -655,6 +1132,7 @@ mod tests {
         assert_eq!(dimensions(&p, 0.5), (7., 3.5));
         assert_eq!(dimensions(&p, 1.), (12., 6.));
         let tree = DetailTree {
+            id: 1,
             pos: Vec3::ZERO,
             plant: p,
             base: Vec3::new(0., -0.2, 0.),
@@ -665,5 +1143,141 @@ mod tests {
         assert!((t.scale.y * 10. - 7.).abs() < 1e-5);
         assert!((t.scale.x * 5. - 3.5).abs() < 1e-5);
         assert!((t.translation.y + t.scale.y * tree.base.y).abs() < 1e-5);
+    }
+    fn snapshot(anchor: Point2) -> DetailProjection {
+        DetailProjection {
+            active: true,
+            camera: Transform::from_xyz(0., 20., 0.).looking_at(Vec3::ZERO, Vec3::NEG_Z),
+            anchor,
+            ..default()
+        }
+    }
+    #[test]
+    fn center_ray_and_inverse_ground_at_projected_crs() {
+        let origin = Point2::new(500_000., 6_000_000.);
+        let projection = snapshot(origin);
+        assert!(
+            projection
+                .ground(Vec2::splat(0.5))
+                .unwrap()
+                .distance(origin)
+                < 1e-5
+        );
+        let p = origin.offset(2.411, -1.827);
+        let uv = projection.project(p, 0.).unwrap();
+        assert!(projection.ground(uv).unwrap().distance(p) < 0.0001);
+        assert!(
+            DetailProjection::default()
+                .ground(Vec2::splat(0.5))
+                .is_none()
+        );
+        let grazing = DetailProjection {
+            camera: Transform::from_xyz(0., 20., 0.),
+            ..projection
+        };
+        assert!(grazing.ground(Vec2::splat(0.5)).is_none());
+    }
+    #[test]
+    fn ray_hits_exact_concave_paving_top_and_side() {
+        let origin = Point2::new(500_000., 6_000_000.);
+        let pts = [(0., 0.), (4., 0.), (4., 2.), (2., 2.), (2., 4.), (0., 4.)]
+            .map(|(x, y)| origin.offset(x, y));
+        let ray = |x, z| DetailRay {
+            origin: DVec3::new(x, 10., z),
+            direction: DVec3::NEG_Y,
+        };
+        assert!((paving_hit(ray(1., -3.), &pts, origin, 0.24).unwrap() - 9.76).abs() < 1e-8);
+        assert!(paving_hit(ray(3., -3.), &pts, origin, 0.24).is_none());
+        let side = DetailRay {
+            origin: DVec3::new(-2., 0.12, -1.),
+            direction: DVec3::X,
+        };
+        assert!((paving_hit(side, &pts, origin, 0.24).unwrap() - 2.).abs() < 1e-8);
+    }
+    #[test]
+    fn pick_prefers_nearest_rendered_record_and_ignores_concept() {
+        use project::{
+            AssemblyLayer, Command, ConceptKind, ConceptSymbol, Crs, PavingDraft, PavingKind,
+            SurfaceDraft,
+        };
+        let origin = Point2::new(500_000., 6_000_000.);
+        let mut project = Project::new(
+            Crs::Local {
+                name: "test".into(),
+            },
+            origin,
+        )
+        .unwrap();
+        let pts = vec![
+            origin.offset(-3., -3.),
+            origin.offset(3., -3.),
+            origin.offset(3., 3.),
+            origin.offset(-3., 3.),
+        ];
+        project
+            .execute(Command::CreateConceptSurface(SurfaceDraft {
+                vertices: pts,
+                label: "Idea".into(),
+                note: None,
+                tint: [120, 120, 120],
+                texture_ref: None,
+            }))
+            .unwrap();
+        let source = project.records().last().unwrap().0;
+        project
+            .execute(Command::CreateDetailedPaving(PavingDraft {
+                source_surface: source,
+                kind: PavingKind::UnitPaving,
+                material: "Stone".into(),
+                format_mm: [200., 100.],
+                pattern: "Running bond".into(),
+                thickness_mm: 60.,
+                layers: vec![AssemblyLayer {
+                    material: "Base".into(),
+                    thickness_mm: 150.,
+                }],
+                specification: "Test".into(),
+            }))
+            .unwrap();
+        let paving = project.records().last().unwrap().0;
+        let concept = project
+            .execute(Command::Append(Artifact::Symbol {
+                symbol: ConceptSymbol {
+                    kind: ConceptKind::Tree,
+                    label: "Tree".into(),
+                    position: origin,
+                    diameter_m: 2.,
+                    note: None,
+                },
+            }))
+            .unwrap()
+            .id;
+        let plant = DetailedPlant {
+            source_concept: concept,
+            position: origin,
+            species: "Unknown tree".into(),
+            cultivar: None,
+            model_key: "unresolved/model".into(),
+            planting_height_m: 2.,
+            planting_crown_m: 1.,
+            mature_height_m: 5.,
+            mature_crown_m: 2.,
+            growth_years: 10,
+            specification: "Test".into(),
+            associated_material: None,
+        };
+        let plant_id = project
+            .execute(Command::Append(Artifact::Plant { plant }))
+            .unwrap()
+            .id;
+        let projection = snapshot(origin);
+        assert_eq!(
+            projection.pick(Vec2::splat(0.5), &project, 0.5),
+            Some(plant_id)
+        );
+        let uv = projection.project(origin.offset(2.5, 2.5), 0.21).unwrap();
+        assert_eq!(projection.pick(uv, &project, 0.5), Some(paving));
+        let uv = projection.project(origin.offset(5., 5.), 0.).unwrap();
+        assert_eq!(projection.pick(uv, &project, 0.5), None);
     }
 }

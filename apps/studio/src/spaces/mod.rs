@@ -1,6 +1,7 @@
 mod concept_pattern;
 mod detail_scene;
 mod document;
+mod paving_edit;
 mod visual;
 mod visual_ui;
 use bevy::{
@@ -189,6 +190,10 @@ fn demo_tick(
             visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
         );
         state.detail_3d = matches!(cap.phase, 3 | 4);
+        if cap.phase == 3 {
+            state.detail_focus = state.choice_record(Space::Detail);
+            state.detail_focus_epoch = state.detail_focus_epoch.wrapping_add(1);
+        }
         state.detail_age = if cap.phase == 3 { 0. } else { 1. };
         editor.status = "Shared project | save/reopen verified".into();
     }

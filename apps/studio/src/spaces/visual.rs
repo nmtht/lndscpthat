@@ -1,6 +1,11 @@
 //! Native graphical workspace interaction. The project is the only persistent model;
 //! view state, selection, drags and drafts never create parallel copies of it.
-use super::{Editor, Space, concept_pattern::Pattern};
+use super::{
+    Editor, Space,
+    concept_pattern::Pattern,
+    detail_scene::DetailProjection,
+    paving_edit::{self, Edit as PavingEdit, Field as PavingField, Page as PavingPage},
+};
 use bevy::{
     input::mouse::MouseScrollUnit,
     prelude::*,
@@ -33,6 +38,7 @@ pub(super) enum TextKind {
     NewNote,
     NewSheet(EntityId),
     Edit(EntityId),
+    PavingNumber(EntityId, PavingField),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -103,6 +109,11 @@ pub(super) struct State {
     pub detail_age: f32,
     pub detail_orbit: Vec2,
     pub detail_distance: f32,
+    pub detail_focus: Option<EntityId>,
+    pub detail_focus_epoch: u64,
+    pub detail_preview_world: Option<(EntityId, Point2)>,
+    pub paving_page: PavingPage,
+    pub paving_layer_start: usize,
 }
 impl Default for State {
     fn default() -> Self {
@@ -126,6 +137,11 @@ impl Default for State {
             detail_age: 1.,
             detail_orbit: Vec2::new(0.65, 0.48),
             detail_distance: 1.,
+            detail_focus: None,
+            detail_focus_epoch: 0,
+            detail_preview_world: None,
+            paving_page: PavingPage::Surface,
+            paving_layer_start: 0,
         }
     }
 }
@@ -158,6 +174,10 @@ pub(super) enum Action {
     SurfacePattern(Pattern),
     DetailView(bool),
     DetailAge(f32),
+    PavingPage(PavingPage),
+    PavingLayerScroll(i32),
+    Paving(PavingEdit),
+    EditPavingNumber(PavingField),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlantField {
@@ -176,6 +196,10 @@ impl State {
         self.views[space as usize]
     }
     fn choose(&mut self, space: Space, s: Option<Selection>) {
+        if space == Space::Detail && self.selections[space as usize] != s {
+            self.paving_layer_start = 0;
+            self.paving_page = PavingPage::Surface;
+        }
         self.selections[space as usize] = s;
     }
     pub fn note(&self, project: &Project) -> Option<EntityId> {
@@ -371,6 +395,11 @@ impl State {
             }
         }
         e.doc.active = space;
+        self.detail_preview_world = None;
+        if space == Space::Detail {
+            self.detail_focus = self.choice_record(space);
+            self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
+        }
         self.tool = Tool::Pick;
         self.drag = None;
         self.wire = None;
@@ -404,13 +433,24 @@ impl State {
                 Some(Artifact::Sheet { title, .. }) => title.clone(),
                 _ => return,
             },
+            TextKind::PavingNumber(id, field) => match e.doc.model.record(id) {
+                Some(Artifact::Paving { paving }) => match field.get(paving) {
+                    Some(n) => format!("{n}"),
+                    None => return,
+                },
+                _ => return,
+            },
         };
         self.editing = Some(TextEdit {
             kind,
             buffer,
-            select_all: false,
+            select_all: matches!(kind, TextKind::PavingNumber(..)),
         });
-        e.status = "Type in the card, then Apply (Enter) | Shift+Enter adds a line".into();
+        e.status = if matches!(kind, TextKind::PavingNumber(..)) {
+            "Enter a size in mm (or cm/m), Enter to apply".into()
+        } else {
+            "Type in the card, then Apply (Enter) | Shift+Enter adds a line".into()
+        };
     }
     fn apply_text(&mut self, e: &mut Editor) -> Result<(), String> {
         let edit = self.editing.clone().ok_or("No open card")?;
@@ -418,9 +458,19 @@ impl State {
         if value.is_empty() {
             return Err("Write something in the card first".into());
         }
+        if let TextKind::PavingNumber(id, field) = edit.kind {
+            self.edit_paving(
+                e,
+                id,
+                PavingEdit::Set(field, paving_edit::parse_mm(&value)?),
+            )?;
+            self.editing = None;
+            return Ok(());
+        }
         let cmd = match edit.kind {
             TextKind::NewNote => Command::Append(Artifact::Note { text: value }),
             TextKind::NewSheet(note) => Command::Append(Artifact::Sheet { note, title: value }),
+            TextKind::PavingNumber(..) => unreachable!("handled above"),
             TextKind::Edit(id) => {
                 let item = match e.doc.model.record(id) {
                     Some(Artifact::Note { .. }) => Artifact::Note { text: value },
@@ -638,6 +688,60 @@ impl State {
         e.status = "Plant specification updated".into();
         Ok(())
     }
+    fn edit_paving(
+        &mut self,
+        e: &mut Editor,
+        id: EntityId,
+        action: PavingEdit,
+    ) -> Result<(), String> {
+        let Some(Artifact::Paving { paving }) = e.doc.model.record(id) else {
+            return Err("Select a developed paving first".into());
+        };
+        let mut next = paving.clone();
+        paving_edit::edit(&mut next, action)?;
+        if &next != paving {
+            self.change(
+                e,
+                Command::ReplaceRecord {
+                    id,
+                    item: Artifact::Paving { paving: next },
+                },
+            )?;
+        }
+        e.status = "Paving specification updated | illustrative assembly".into();
+        Ok(())
+    }
+    pub(super) fn move_detail_world(
+        &mut self,
+        e: &mut Editor,
+        id: EntityId,
+        delta: Point2,
+    ) -> Result<(), String> {
+        if !delta.finite() || delta.x.hypot(delta.y) > 10000. {
+            return Err("Invalid 3D move distance".into());
+        }
+        if delta.x.hypot(delta.y) < 0.001 {
+            return Ok(());
+        }
+        let cmd = match e.doc.model.record(id) {
+            Some(Artifact::Plant { plant }) => {
+                let mut plant = plant.clone();
+                plant.position = plant.position.offset(delta.x, delta.y);
+                Command::ReplaceRecord {
+                    id,
+                    item: Artifact::Plant { plant },
+                }
+            }
+            Some(Artifact::Paving { paving }) => Command::Transform {
+                id: paving.boundary,
+                transform: Similarity2::translation(delta.x, delta.y),
+            },
+            _ => return Err("Only a developed object can be moved in 3D".into()),
+        };
+        self.change(e, cmd)?;
+        e.status = "Moved developed object | source intention retained".into();
+        Ok(())
+    }
     pub fn action(&mut self, e: &mut Editor, a: Action, size: Vec2) {
         if let Err(err) = self.apply(e, a, size) {
             e.status = err;
@@ -645,6 +749,10 @@ impl State {
     }
     fn apply(&mut self, e: &mut Editor, a: Action, size: Vec2) -> Result<(), String> {
         let space = e.doc.active;
+        self.detail_preview_world = None;
+        if self.editing.is_some() && !matches!(a, Action::ApplyText | Action::CancelText) {
+            return Err("Apply or cancel the open field first".into());
+        }
         match a {
             Action::Tab(s) => self.switch(e, s, size),
             Action::Tool(t) => {
@@ -689,6 +797,10 @@ impl State {
                     self.views[s as usize].initialized = false;
                 }
                 self.fit(&e.doc.model, space, size);
+                if space == Space::Detail && self.detail_3d {
+                    self.detail_focus = self.choice_record(space);
+                    self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
+                }
             }
             Action::Undo | Action::Redo => {
                 if self.editing.is_some() {
@@ -714,6 +826,8 @@ impl State {
                 if space == Space::Detail {
                     self.detail_distance = 1.;
                     self.detail_orbit = Vec2::new(0.65, 0.48);
+                    self.detail_focus = self.choice_record(space);
+                    self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
                 }
             }
             Action::Previous => self.cycle(e, false, size),
@@ -770,12 +884,46 @@ impl State {
             Action::DetailView(on) => {
                 self.detail_3d = on;
                 self.drag = None;
+                if on {
+                    self.detail_focus = self.choice_record(space);
+                    self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
+                }
                 e.status = if on {
-                    "3D preview | drag to orbit, wheel to zoom"
+                    "3D | select/drag object, right-drag orbit, wheel zoom"
                 } else {
                     "Plan | select and drag to edit"
                 }
                 .into();
+            }
+            Action::PavingPage(page) => {
+                self.paving_page = page;
+                self.paving_layer_start = 0;
+            }
+            Action::PavingLayerScroll(delta) => {
+                let n = self
+                    .choice_record(Space::Detail)
+                    .and_then(|id| e.doc.model.record(id))
+                    .and_then(|a| match a {
+                        Artifact::Paving { paving } => Some(paving.layers.len()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                self.paving_layer_start = self
+                    .paving_layer_start
+                    .saturating_add_signed(delta as isize)
+                    .min(n.saturating_sub(3));
+            }
+            Action::Paving(action) => {
+                let id = self
+                    .choice_record(Space::Detail)
+                    .ok_or("Select a developed paving")?;
+                self.edit_paving(e, id, action)?;
+            }
+            Action::EditPavingNumber(field) => {
+                let id = self
+                    .choice_record(Space::Detail)
+                    .ok_or("Select a developed paving")?;
+                self.open_editor(e, TextKind::PavingNumber(id, field));
             }
             Action::DetailAge(age) => {
                 self.detail_age = age.clamp(0., 1.);
@@ -1069,7 +1217,7 @@ impl State {
                 return;
             }
             if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter) {
-                if shift && !ctrl {
+                if shift && !ctrl && !matches!(edit.kind, TextKind::PavingNumber(..)) {
                     edit.buffer.push('\n');
                 } else {
                     self.action(e, Action::ApplyText, size);
@@ -1173,12 +1321,45 @@ pub(super) fn note_title(p: &Project, id: EntityId) -> String {
     }
 }
 
+/// Common aspect-fit render rectangle for image display and ray picking.
+pub(super) fn detail_image_rect(size: Vec2) -> Rect {
+    let w = size.x.min((size.y - 65.).max(40.) * 4. / 3.);
+    let h = w * 3. / 4.;
+    let x = (size.x - w) * 0.5;
+    Rect::from_corners(Vec2::new(x, 0.), Vec2::new(x + w, h))
+}
+fn detail_uv(rect: Rect, p: Vec2) -> Option<Vec2> {
+    rect.contains(p).then(|| (p - rect.min) / rect.size())
+}
+#[derive(Clone)]
+struct SceneDrag {
+    projection: DetailProjection,
+    viewport: Rect,
+    id: EntityId,
+    start: Point2,
+    screen: Vec2,
+    revision: u64,
+}
+impl SceneDrag {
+    fn delta(&self, local: Vec2, viewport: Rect, revision: u64) -> Option<Point2> {
+        if viewport != self.viewport
+            || revision != self.revision
+            || local.distance(self.screen) < 3.
+        {
+            return None;
+        }
+        let at = self.projection.ground(detail_uv(viewport, local)?)?;
+        let delta = Point2::new(at.x - self.start.x, at.y - self.start.y);
+        (delta.finite() && delta.x.hypot(delta.y) <= 10000.).then_some(delta)
+    }
+}
 /// Retain the pointer at each event, not the last cursor position of a slow frame.
 #[derive(Default)]
 pub(super) struct PointerState {
     cursor: Option<Vec2>,
     pan: bool,
     canvas_press: bool,
+    scene_drag: Option<SceneDrag>,
     mods: [bool; 6],
 }
 #[allow(clippy::too_many_arguments)]
@@ -1188,6 +1369,7 @@ pub(super) fn input(
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     mut events: MessageReader<WindowEvent>,
     actions: Query<(&Action, &ComputedNode, &UiGlobalTransform)>,
+    projection: Res<DetailProjection>,
     mut pointer: Local<PointerState>,
 ) {
     let Some(w) = window else {
@@ -1196,6 +1378,7 @@ pub(super) fn input(
     };
     let layout = Layout::new(Vec2::new(w.width(), w.height()));
     let size = layout.canvas.size();
+    let viewport = detail_image_rect(size);
     let space = e.doc.active;
     if !state.views[space as usize].initialized {
         state.fit(&e.doc.model, space, size);
@@ -1218,6 +1401,10 @@ pub(super) fn input(
                     continue;
                 }
                 if ev.state.is_pressed() {
+                    if pointer.scene_drag.take().is_some() {
+                        state.detail_preview_world = None;
+                        pointer.canvas_press = false;
+                    }
                     state.key(
                         &mut e,
                         ev.key_code,
@@ -1231,11 +1418,14 @@ pub(super) fn input(
             WindowEvent::CursorMoved(ev) => {
                 let prev = pointer.cursor.replace(ev.position);
                 let local = ev.position - layout.canvas.min;
-                if e.doc.active == Space::Detail
-                    && state.detail_3d
-                    && (pointer.pan || pointer.canvas_press)
-                {
-                    if let Some(prev) = prev {
+                if e.doc.active == Space::Detail && state.detail_3d {
+                    if let Some(drag) = &pointer.scene_drag {
+                        state.detail_preview_world = drag
+                            .delta(local, viewport, e.doc.model.revision())
+                            .map(|d| (drag.id, d));
+                    } else if (pointer.pan || pointer.canvas_press)
+                        && let Some(prev) = prev
+                    {
                         let d = ev.position - prev;
                         state.detail_orbit.x -= d.x * 0.007;
                         state.detail_orbit.y =
@@ -1262,7 +1452,14 @@ pub(super) fn input(
                 };
                 let local = cursor - layout.canvas.min;
                 if matches!(ev.button, MouseButton::Right | MouseButton::Middle) {
-                    pointer.pan = ev.state.is_pressed() && layout.canvas.contains(cursor);
+                    if pointer.scene_drag.is_none() {
+                        pointer.pan = ev.state.is_pressed()
+                            && if e.doc.active == Space::Detail && state.detail_3d {
+                                viewport.contains(local)
+                            } else {
+                                layout.canvas.contains(cursor)
+                            };
+                    }
                     continue;
                 }
                 if ev.button != MouseButton::Left {
@@ -1275,7 +1472,41 @@ pub(super) fn input(
                         .find(|(_, n, t)| n.contains_point(**t, physical))
                     {
                         pointer.canvas_press = false;
+                        pointer.scene_drag = None;
+                        state.detail_preview_world = None;
                         state.action(&mut e, *a, size);
+                        continue;
+                    }
+                    if e.doc.active == Space::Detail && state.detail_3d {
+                        if state.editing.is_some() {
+                            continue;
+                        }
+                        pointer.canvas_press = false;
+                        pointer.scene_drag = None;
+                        state.detail_preview_world = None;
+                        if let Some(uv) = detail_uv(viewport, local) {
+                            pointer.canvas_press = true;
+                            if let Some(id) = projection.pick(uv, &e.doc.model, state.detail_age) {
+                                state.choose(Space::Detail, Some(Selection::Record(id)));
+                                if let Some(start) = projection.ground(uv) {
+                                    pointer.scene_drag = Some(SceneDrag {
+                                        projection: projection.as_ref().clone(),
+                                        viewport,
+                                        id,
+                                        start,
+                                        screen: local,
+                                        revision: e.doc.model.revision(),
+                                    });
+                                } else {
+                                    pointer.canvas_press = false;
+                                }
+                                e.status = "Selected developed object | drag to move".into();
+                            } else {
+                                state.choose(Space::Detail, None);
+                                e.status =
+                                    "Drag empty space to orbit | select an object to edit".into();
+                            }
+                        }
                         continue;
                     }
                     pointer.canvas_press = layout.canvas.contains(cursor);
@@ -1288,6 +1519,13 @@ pub(super) fn input(
                 } else if pointer.canvas_press {
                     if e.doc.active == Space::Detail && state.detail_3d {
                         pointer.canvas_press = false;
+                        state.detail_preview_world = None;
+                        if let Some(drag) = pointer.scene_drag.take()
+                            && let Some(delta) = drag.delta(local, viewport, e.doc.model.revision())
+                            && let Err(err) = state.move_detail_world(&mut e, drag.id, delta)
+                        {
+                            e.status = err;
+                        }
                         continue;
                     }
                     state.motion(&e, local);
@@ -1307,6 +1545,11 @@ pub(super) fn input(
                         ev.y
                     };
                     if e.doc.active == Space::Detail && state.detail_3d {
+                        if pointer.scene_drag.is_some()
+                            || !viewport.contains(cursor - layout.canvas.min)
+                        {
+                            continue;
+                        }
                         state.detail_distance =
                             (state.detail_distance * (-amount * 0.12).exp()).clamp(0.18, 3.0);
                     } else {
@@ -1321,6 +1564,8 @@ pub(super) fn input(
                 pointer.mods = [false; 6];
                 pointer.pan = false;
                 pointer.canvas_press = false;
+                pointer.scene_drag = None;
+                state.detail_preview_world = None;
                 state.drag = None;
                 state.wire = None;
                 state.drawing = false;
@@ -1488,6 +1733,90 @@ mod tests {
         assert_eq!(v.choice_record(Space::Concept), Some(source));
         let json = e.doc.model.to_json().unwrap();
         assert_eq!(Project::from_json(&json).unwrap().to_json().unwrap(), json);
+    }
+    #[test]
+    fn detailed_3d_move_and_paving_edits_are_atomic_and_preserve_sources() {
+        let size = Vec2::new(880., 660.);
+        let (mut e, mut v) = (editor(), State::default());
+        v.action(&mut e, Action::Tab(Space::Concept), size);
+        v.action(&mut e, Action::Tool(Tool::Area), size);
+        for (x, y) in [(0., 0.), (30., 0.), (30., 30.), (0., 30.)] {
+            let p = v.local_position(&e.doc.model, Space::Concept, Point2::new(x, y));
+            v.press(&mut e, p).unwrap();
+        }
+        v.action(&mut e, Action::Finish, size);
+        let source = v.choice_record(Space::Concept).unwrap();
+        let source_boundary = match e.doc.model.record(source).unwrap() {
+            Artifact::Surface { surface } => surface.boundary,
+            _ => panic!(),
+        };
+        let original = e.doc.model.get(source_boundary).unwrap().clone();
+        v.action(&mut e, Action::DetailPaving, size);
+        let id = v.choice_record(Space::Detail).unwrap();
+        let before = e.doc.model.record(id).unwrap().clone();
+        let boundary = match &before {
+            Artifact::Paving { paving } => paving.boundary,
+            _ => panic!(),
+        };
+        assert_ne!(boundary, source_boundary);
+        v.action(
+            &mut e,
+            Action::Paving(PavingEdit::Kind(PavingKind::Slab)),
+            size,
+        );
+        v.action(&mut e, Action::Paving(PavingEdit::PatternNext), size);
+        v.action(&mut e, Action::EditPavingNumber(PavingField::Width), size);
+        v.key(&mut e, KeyCode::Digit6, false, false, Some("62.5 cm"), size);
+        v.key(&mut e, KeyCode::Enter, false, false, None, size);
+        v.action(&mut e, Action::Paving(PavingEdit::LayerAdd), size);
+        v.action(
+            &mut e,
+            Action::Paving(PavingEdit::Step(PavingField::Layer(2), 15.)),
+            size,
+        );
+        let Artifact::Paving { paving } = e.doc.model.record(id).unwrap() else {
+            panic!()
+        };
+        assert_eq!(paving.kind, PavingKind::Slab);
+        assert_eq!(paving.format_mm[0], 625.);
+        assert_eq!(paving.pattern, "Stacked bond");
+        assert_eq!(paving.layers[2].thickness_mm, 115.);
+        let rev = e.doc.model.revision();
+        assert!(
+            v.edit_paving(&mut e, id, PavingEdit::Set(PavingField::Width, -1.))
+                .is_err()
+        );
+        assert_eq!(e.doc.model.revision(), rev);
+        assert_eq!(e.doc.model.get(source_boundary).unwrap(), &original);
+        assert!(
+            v.move_detail_world(&mut e, source, Point2::new(2., 3.))
+                .is_err()
+        );
+        v.move_detail_world(&mut e, id, Point2::new(2., 3.))
+            .unwrap();
+        assert_eq!(e.doc.model.get(source_boundary).unwrap(), &original);
+        assert!((e.doc.model.get(boundary).unwrap().shape.area().unwrap() - 900.).abs() < 1e-4);
+        assert_ne!(e.doc.model.get(boundary).unwrap(), &original);
+        v.action(&mut e, Action::Undo, size);
+        assert_eq!(e.doc.model.get(boundary).unwrap(), &original);
+        v.action(&mut e, Action::Redo, size);
+        assert_ne!(e.doc.model.get(boundary).unwrap(), &original);
+        let json = e.doc.model.to_json().unwrap();
+        assert_eq!(Project::from_json(&json).unwrap().to_json().unwrap(), json);
+        v.action(&mut e, Action::Tab(Space::Concept), size);
+        v.action(&mut e, Action::Tool(Tool::Tree), size);
+        v.press(&mut e, size * 0.5).unwrap();
+        let source = v.choice_record(Space::Concept).unwrap();
+        let orig = e.doc.model.record(source).cloned();
+        v.action(&mut e, Action::DetailBirch, size);
+        let id = v.choice_record(Space::Detail).unwrap();
+        let before = e.doc.model.record(id).cloned();
+        v.move_detail_world(&mut e, id, Point2::new(0.125, -2.5))
+            .unwrap();
+        assert_eq!(orig, e.doc.model.record(source).cloned());
+        assert_ne!(before, e.doc.model.record(id).cloned());
+        v.action(&mut e, Action::Undo, size);
+        assert_eq!(before, e.doc.model.record(id).cloned());
     }
     #[test]
     fn edit_text_select_all_replaces_instead_of_appending() {

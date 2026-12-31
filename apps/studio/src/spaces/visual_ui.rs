@@ -3,6 +3,7 @@ use super::{
     Editor, Space,
     concept_pattern::{self, Pattern},
     detail_scene::DetailImage,
+    paving_edit::{self, Edit as PavingEdit, Field as PavingField, Page as PavingPage},
     visual::{self, Action, Layout, PlantField, Selection, State, TextKind, Tool},
 };
 use bevy::{prelude::*, window::PrimaryWindow};
@@ -749,6 +750,7 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             TextKind::NewNote => "New idea",
             TextKind::NewSheet(_) => "New album sheet",
             TextKind::Edit(_) => "Edit card",
+            TextKind::PavingNumber(..) => "Edit paving dimension",
         };
         label(p, parent, w, 43., title);
         let box_h = (h - 210.).clamp(130., 310.);
@@ -950,6 +952,247 @@ fn adjust_row(
         false,
     );
 }
+/// Numeric stepping is optional; the value itself is editable with mm/cm/m input.
+#[allow(clippy::too_many_arguments)]
+fn paving_number(
+    p: &mut Painter,
+    parent: Entity,
+    w: f32,
+    y: f32,
+    name: &str,
+    field: PavingField,
+    val: f64,
+    step: f64,
+) {
+    p.button(
+        parent,
+        14.,
+        y,
+        w - 116.,
+        30.,
+        &format!("{name}  {val:.1} mm"),
+        Action::EditPavingNumber(field),
+        false,
+    );
+    p.button(
+        parent,
+        w - 98.,
+        y,
+        38.,
+        30.,
+        "-",
+        Action::Paving(PavingEdit::Step(field, -step)),
+        false,
+    );
+    p.button(
+        parent,
+        w - 54.,
+        y,
+        38.,
+        30.,
+        "+",
+        Action::Paving(PavingEdit::Step(field, step)),
+        false,
+    );
+}
+fn paving_inspector(
+    p: &mut Painter,
+    parent: Entity,
+    s: &State,
+    w: f32,
+    paving: &project::DetailedPaving,
+) {
+    p.text(
+        parent,
+        14.,
+        48.,
+        w - 28.,
+        43.,
+        paving.material.clone(),
+        22.,
+        LIGHT,
+    );
+    for (i, (name, page)) in [
+        ("Surface", PavingPage::Surface),
+        ("Assembly", PavingPage::Assembly),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p.button(
+            parent,
+            14. + i as f32 * ((w - 28.) / 2.),
+            92.,
+            (w - 34.) / 2.,
+            30.,
+            name,
+            Action::PavingPage(page),
+            s.paving_page == page,
+        );
+    }
+    match s.paving_page {
+        PavingPage::Surface => {
+            label(p, parent, w, 128., "Surface type preset");
+            for (i, k) in paving_edit::kinds().into_iter().enumerate() {
+                p.button(
+                    parent,
+                    14. + i as f32 * ((w - 28.) / 4.),
+                    148.,
+                    (w - 44.) / 4.,
+                    30.,
+                    paving_edit::kind_label(k),
+                    Action::Paving(PavingEdit::Kind(k)),
+                    paving.kind == k,
+                );
+            }
+            full(
+                p,
+                parent,
+                w,
+                184.,
+                &format!("Material: {}  ›", paving.material),
+                Action::Paving(PavingEdit::MaterialNext),
+            );
+            for (i, f) in paving_edit::formats(paving.kind).into_iter().enumerate() {
+                p.button(
+                    parent,
+                    14. + i as f32 * ((w - 28.) / 3.),
+                    224.,
+                    (w - 40.) / 3.,
+                    30.,
+                    &format!("{}×{}", f[0], f[1]),
+                    Action::Paving(PavingEdit::Format(f)),
+                    paving.format_mm == f,
+                );
+            }
+            paving_number(
+                p,
+                parent,
+                w,
+                260.,
+                "Format X",
+                PavingField::Width,
+                paving.format_mm[0],
+                10.,
+            );
+            paving_number(
+                p,
+                parent,
+                w,
+                294.,
+                "Format Y",
+                PavingField::Length,
+                paving.format_mm[1],
+                10.,
+            );
+            full(
+                p,
+                parent,
+                w,
+                330.,
+                &format!("Pattern: {}  ›", paving.pattern),
+                Action::Paving(PavingEdit::PatternNext),
+            );
+            paving_number(
+                p,
+                parent,
+                w,
+                370.,
+                "Top",
+                PavingField::Thickness,
+                paving.thickness_mm,
+                5.,
+            );
+            label(
+                p,
+                parent,
+                w,
+                406.,
+                "Click a value to enter exact millimetres",
+            );
+            full(p, parent, w, 430., "Open concept outline", Action::GoSource);
+        }
+        PavingPage::Assembly => {
+            let total =
+                paving.thickness_mm + paving.layers.iter().map(|l| l.thickness_mm).sum::<f64>();
+            label(
+                p,
+                parent,
+                w,
+                129.,
+                format!("Total {total:.1} mm | top {:.1} mm", paving.thickness_mm),
+            );
+            let start = s
+                .paving_layer_start
+                .min(paving.layers.len().saturating_sub(3));
+            for (i, l) in paving.layers.iter().enumerate().skip(start).take(3) {
+                let y = 155. + (i - start) as f32 * 68.;
+                p.button(
+                    parent,
+                    14.,
+                    y,
+                    w - 78.,
+                    27.,
+                    &format!("{}. {}  ›", i + 1, l.material),
+                    Action::Paving(PavingEdit::LayerMaterial(i)),
+                    false,
+                );
+                p.button(
+                    parent,
+                    w - 56.,
+                    y,
+                    40.,
+                    27.,
+                    "×",
+                    Action::Paving(PavingEdit::LayerRemove(i)),
+                    false,
+                );
+                paving_number(
+                    p,
+                    parent,
+                    w,
+                    y + 30.,
+                    "Layer",
+                    PavingField::Layer(i),
+                    l.thickness_mm,
+                    10.,
+                );
+            }
+            p.button(
+                parent,
+                14.,
+                368.,
+                50.,
+                30.,
+                "‹",
+                Action::PavingLayerScroll(-3),
+                false,
+            );
+            p.button(
+                parent,
+                68.,
+                368.,
+                w - 136.,
+                30.,
+                "Add layer",
+                Action::Paving(PavingEdit::LayerAdd),
+                false,
+            );
+            p.button(
+                parent,
+                w - 64.,
+                368.,
+                50.,
+                30.,
+                "›",
+                Action::PavingLayerScroll(3),
+                false,
+            );
+            label(p, parent, w, 406., "Illustrative assembly | not engineered");
+            full(p, parent, w, 430., "Open concept outline", Action::GoSource);
+        }
+    }
+}
 fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32, _h: f32) {
     let space = e.doc.active;
     let m = &e.doc.model;
@@ -967,6 +1210,48 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
         20.,
         LIGHT,
     );
+    if let Some(edit) = &s.editing
+        && let TextKind::PavingNumber(_, field) = edit.kind
+    {
+        label(p, parent, w, 52., field.label());
+        let box_ = p.panel(parent, bounds(14., 82., w - 28., 64.), BG, true);
+        p.text(
+            box_,
+            10.,
+            14.,
+            w - 48.,
+            43.,
+            if edit.select_all {
+                format!("[selected] {}", edit.buffer)
+            } else {
+                format!("{}_", edit.buffer)
+            },
+            22.,
+            LIGHT,
+        );
+        p.button(
+            parent,
+            14.,
+            158.,
+            (w - 34.) / 2.,
+            34.,
+            "Apply",
+            Action::ApplyText,
+            true,
+        );
+        p.button(
+            parent,
+            20. + (w - 34.) / 2.,
+            158.,
+            (w - 34.) / 2.,
+            34.,
+            "Cancel",
+            Action::CancelText,
+            false,
+        );
+        label(p, parent, w, 204., "mm, cm or m | Enter to apply");
+        return;
+    }
     let item = s
         .choice_record(space)
         .and_then(|id| m.record(id).map(|a| (id, a)));
@@ -1200,66 +1485,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                 }
                 full(p, parent, w, 340., "Develop paving", Action::DetailPaving);
             }
-            Artifact::Paving { paving } => {
-                p.text(
-                    parent,
-                    14.,
-                    48.,
-                    w - 28.,
-                    43.,
-                    paving.material.clone(),
-                    22.,
-                    LIGHT,
-                );
-                label(
-                    p,
-                    parent,
-                    w,
-                    94.,
-                    format!("{} x {} mm", paving.format_mm[0], paving.format_mm[1]),
-                );
-                label(p, parent, w, 120., format!("Pattern: {}", paving.pattern));
-                label(
-                    p,
-                    parent,
-                    w,
-                    146.,
-                    format!("Paving: {} mm", paving.thickness_mm),
-                );
-                label(p, parent, w, 182., "Assembly layers");
-                let mut y = 210.;
-                for l in &paving.layers {
-                    p.text(
-                        parent,
-                        14.,
-                        y,
-                        w - 28.,
-                        25.,
-                        format!("{}  {} mm", l.material, l.thickness_mm),
-                        15.,
-                        LIGHT,
-                    );
-                    y += 29.;
-                }
-                p.text(
-                    parent,
-                    14.,
-                    y + 8.,
-                    w - 28.,
-                    65.,
-                    paving.specification.clone(),
-                    14.,
-                    MUTE,
-                );
-                full(
-                    p,
-                    parent,
-                    w,
-                    y + 80.,
-                    "Open concept outline",
-                    Action::GoSource,
-                );
-            }
+            Artifact::Paving { paving } => paving_inspector(p, parent, s, w, paving),
             _ => {}
         }
     } else if let Some(Selection::Geometry(id)) = s.selected(space) {
@@ -1328,21 +1554,28 @@ fn draw_detail_preview(
     size: Vec2,
     image: Handle<Image>,
 ) {
-    let width = size.x.min((size.y - 65.).max(40.) * 4. / 3.);
-    let height = width * 3. / 4.;
-    let x = (size.x - width) * 0.5;
+    let viewport = visual::detail_image_rect(size);
+    let width = viewport.width();
+    let height = viewport.height();
+    let x = viewport.min.x;
     p.cmd.spawn((
         ChildOf(parent),
         rect(x, 0., width, height),
         ImageNode::new(image),
     ));
-    p.text(
+    let badge = p.panel(
         parent,
-        16.,
+        bounds(10., 7., (size.x - 20.).min(480.), 30.),
+        Color::srgba(0.055, 0.085, 0.085, 0.90),
+        true,
+    );
+    p.text(
+        badge,
         8.,
-        size.x - 32.,
-        27.,
-        "3D DESIGN PREVIEW  /  drag to orbit  ·  wheel to zoom",
+        6.,
+        (size.x - 36.).min(460.),
+        24.,
+        "3D DETAIL  /  drag objects  ·  right-drag orbit  ·  wheel zoom",
         13.,
         LIGHT,
     );
@@ -1358,9 +1591,49 @@ fn draw_detail_preview(
             plant.species,
             plant.growth_years as f32 * s.detail_age
         ),
-        _ => "Growth preview | illustrative size interpolation".into(),
+        Some(Artifact::Paving { paving }) => {
+            let total =
+                paving.thickness_mm + paving.layers.iter().map(|l| l.thickness_mm).sum::<f64>();
+            let area = e
+                .doc
+                .model
+                .get(paving.boundary)
+                .and_then(|b| b.shape.area())
+                .unwrap_or_default();
+            format!(
+                "{} | {:.2} m² · total assembly {:.1} mm",
+                paving.material, area, total
+            )
+        }
+        _ => "Select a developed tree or surface directly in 3D".into(),
     };
     p.text(parent, 12., y, size.x - 24., 20., heading, 13., MUTE);
+    if matches!(selected, Some(Artifact::Paving { .. })) {
+        p.button(
+            parent,
+            12.,
+            y + 20.,
+            136.,
+            30.,
+            "Surface",
+            Action::PavingPage(PavingPage::Surface),
+            s.paving_page == PavingPage::Surface,
+        );
+        p.button(
+            parent,
+            154.,
+            y + 20.,
+            136.,
+            30.,
+            "Assembly",
+            Action::PavingPage(PavingPage::Assembly),
+            s.paving_page == PavingPage::Assembly,
+        );
+        return;
+    }
+    if !matches!(selected, Some(Artifact::Plant { .. })) {
+        return;
+    }
     let w = ((size.x - 40.) / 5.).min(150.);
     for (i, (name, age)) in [
         ("Planting", 0.),
@@ -1406,6 +1679,8 @@ pub(super) fn draw(
     // Orbit/distance belong to the offscreen camera; keep the UI tree stable during drag.
     render_state.detail_orbit = Vec2::ZERO;
     render_state.detail_distance = 0.;
+    render_state.detail_preview_world = None;
+    render_state.detail_focus_epoch = 0;
     let key = RenderKey {
         state: render_state,
         space: e.doc.active,
