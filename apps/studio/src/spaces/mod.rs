@@ -1,8 +1,9 @@
 mod document;
+mod visual;
+mod visual_ui;
 use bevy::{
     app::ScheduleRunnerPlugin,
     camera::RenderTarget,
-    input::keyboard::KeyboardInput,
     prelude::*,
     render::{
         RenderPlugin,
@@ -22,7 +23,14 @@ struct Editor {
     status: String,
     offset: usize,
 }
-pub fn run(path: PathBuf, demo: bool) -> AppExit {
+#[derive(Resource, Clone, Copy, PartialEq, Eq)]
+pub enum DemoMode {
+    Native,
+    Legacy,
+    Visual,
+}
+pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
+    let demo = mode != DemoMode::Native;
     let doc = match if demo {
         Document::new()
     } else {
@@ -42,7 +50,8 @@ pub fn run(path: PathBuf, demo: bool) -> AppExit {
         offset: 0,
     })
     .insert_resource(ClearColor(Color::srgb(0.038, 0.077, 0.075)))
-    .insert_resource(DemoMode(demo));
+    .insert_resource(mode)
+    .init_resource::<visual::State>();
     if demo {
         app.add_plugins(
             DefaultPlugins
@@ -62,17 +71,21 @@ pub fn run(path: PathBuf, demo: bool) -> AppExit {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "landscapethat  /  Studio".into(),
+                resolution: bevy::window::WindowResolution::new(1440, 900),
+                resize_constraints: bevy::window::WindowResizeConstraints {
+                    min_width: 1024.,
+                    min_height: 640.,
+                    ..default()
+                },
                 ..default()
             }),
             ..default()
         }));
     }
     app.add_systems(Startup, setup)
-        .add_systems(Update, (input, demo_tick, draw).chain())
+        .add_systems(Update, (visual::input, demo_tick, visual_ui::draw).chain())
         .run()
 }
-#[derive(Resource)]
-struct DemoMode(bool);
 #[derive(Resource)]
 struct Capture {
     target: Handle<Image>,
@@ -86,34 +99,44 @@ fn demo_tick(
     mut cmd: Commands,
     mut editor: ResMut<Editor>,
     capture: Option<ResMut<Capture>>,
+    mode: Res<DemoMode>,
+    mut state: ResMut<visual::State>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(mut cap) = capture else {
         return;
     };
     if !cap.seeded {
-        let result = (|| -> Result<(), String> {
-            for (tab, line) in [
-                (KeyCode::F1, "Shade Garden"),
-                (KeyCode::F1, "sheet 1 Site"),
-                (KeyCode::F2, "point 10m;5000mm"),
-                (KeyCode::F2, "1 3"),
-                (KeyCode::F3, "4 granite"),
-                (KeyCode::F3, "move 3 2.5 0"),
-            ] {
-                editor.key(tab, false, None)?;
-                editor.key(KeyCode::KeyA, false, Some(line))?;
-                editor.key(KeyCode::Enter, false, None)?;
-            }
-            let saved = editor.doc.model.to_json().map_err(|e| e.to_string())?;
-            editor.key(KeyCode::KeyS, true, None)?;
-            editor.key(KeyCode::KeyZ, true, None)?;
-            editor.key(KeyCode::KeyO, true, None)?;
-            if editor.doc.model.to_json().map_err(|e| e.to_string())? != saved {
-                return Err("Workspace reload mismatch".into());
-            }
-            Ok(())
-        })();
+        let result = if *mode == DemoMode::Visual {
+            visual::seed(
+                &mut editor,
+                &mut state,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            )
+        } else {
+            (|| -> Result<(), String> {
+                for (tab, line) in [
+                    (KeyCode::F1, "Shade Garden"),
+                    (KeyCode::F1, "sheet 1 Site"),
+                    (KeyCode::F2, "point 10m;5000mm"),
+                    (KeyCode::F2, "1 3"),
+                    (KeyCode::F3, "4 granite"),
+                    (KeyCode::F3, "move 3 2.5 0"),
+                ] {
+                    editor.key(tab, false, None)?;
+                    editor.key(KeyCode::KeyA, false, Some(line))?;
+                    editor.key(KeyCode::Enter, false, None)?;
+                }
+                let saved = editor.doc.model.to_json().map_err(|e| e.to_string())?;
+                editor.key(KeyCode::KeyS, true, None)?;
+                editor.key(KeyCode::KeyZ, true, None)?;
+                editor.key(KeyCode::KeyO, true, None)?;
+                if editor.doc.model.to_json().map_err(|e| e.to_string())? != saved {
+                    return Err("Workspace reload mismatch".into());
+                }
+                Ok(())
+            })()
+        };
         if let Err(e) = result {
             eprintln!("Spaces demo: {e}");
             exit.write(AppExit::error());
@@ -145,6 +168,11 @@ fn demo_tick(
             exit.write(AppExit::error());
             return;
         }
+        state.fit(
+            &editor.doc.model,
+            editor.doc.active,
+            visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+        );
         editor.status = "Shared project | save/reopen verified".into();
     }
     cap.ticks += 1;
@@ -179,17 +207,14 @@ fn demo_tick(
     }
 }
 
-#[derive(Component, Clone, Copy)]
-enum Panel {
-    Header,
-    Body,
-    Footer,
-}
-fn setup(mut commands: Commands, mode: Res<DemoMode>, mut images: ResMut<Assets<Image>>) {
+fn setup(
+    mut commands: Commands,
+    mode: Res<DemoMode>,
+    mut images: ResMut<Assets<Image>>,
+    mut fonts: ResMut<Assets<Font>>,
+) {
     let mut camera = commands.spawn((Camera2d, IsDefaultUiCamera));
-    // Explicit target is required for the image-backed headless UI as well as native windows.
-    let camera_id = camera.id();
-    if mode.0 {
+    if *mode != DemoMode::Native {
         let target = images.add(Image::new_target_texture(
             1280,
             800,
@@ -206,40 +231,7 @@ fn setup(mut commands: Commands, mode: Res<DemoMode>, mut images: ResMut<Assets<
             waiting: false,
         });
     }
-    for (panel, y, size, color) in [
-        (Panel::Header, 22, 22., Color::srgb(0.76, 0.93, 0.57)),
-        (Panel::Body, 135, 17., Color::WHITE),
-        (Panel::Footer, 455, 16., Color::srgb(0.68, 0.87, 0.85)),
-    ] {
-        commands.spawn((
-            panel,
-            UiTargetCamera(camera_id),
-            Text::new(""),
-            TextFont {
-                font_size: FontSize::Px(size),
-                ..default()
-            },
-            TextColor(color),
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(28),
-                top: if matches!(panel, Panel::Footer) {
-                    Val::Auto
-                } else {
-                    px(y)
-                },
-                bottom: if matches!(panel, Panel::Footer) {
-                    px(22)
-                } else {
-                    Val::Auto
-                },
-                width: percent(94),
-                padding: UiRect::all(px(14)),
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.07, 0.14, 0.14)),
-        ));
-    }
+    visual_ui::setup_font(&mut commands, &mut fonts);
 }
 impl Editor {
     fn key(&mut self, key: KeyCode, ctrl: bool, text: Option<&str>) -> Result<String, String> {
@@ -302,65 +294,6 @@ impl Editor {
             }
         }
         Ok(self.status.clone())
-    }
-}
-fn input(
-    mut editor: ResMut<Editor>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut events: MessageReader<KeyboardInput>,
-) {
-    let ctrl = keys.any_pressed([
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-        KeyCode::SuperLeft,
-        KeyCode::SuperRight,
-    ]);
-    for event in events.read().filter(|e| e.state.is_pressed()) {
-        editor.status = editor
-            .key(event.key_code, ctrl, event.text.as_deref())
-            .unwrap_or_else(|e| format!("Error: {e}"));
-    }
-}
-fn draw(editor: Res<Editor>, mut panels: Query<(&Panel, &mut Text)>) {
-    if !editor.is_changed() {
-        return;
-    }
-    let doc = &editor.doc;
-    let help = match doc.active {
-        Space::Vision => "Type a note     /     sheet <note ID> <title>",
-        Space::Concept => "point X;Y (m/mm)   /   <note ID> <shape ID>",
-        Space::Detail => "<concept ID> <material>     /     move <shape ID> <dx> <dy>",
-    };
-    let rows = doc.rows();
-    for (panel, mut text) in &mut panels {
-        *text = Text::new(match panel {
-            Panel::Header => format!(
-                "landscapethat  /  {:?}    |    F1 Vision  F2 Concept  F3 Detail\n{help}",
-                doc.active
-            ),
-            Panel::Body => format!(
-                "PROJECT    /    {} records     |     Page {}\n\n{}",
-                rows.len(),
-                editor.offset / 10 + 1,
-                rows.iter()
-                    .skip(editor.offset)
-                    .take(10)
-                    .map(|s| s.chars().take(85).collect::<String>())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ),
-            Panel::Footer => format!(
-                "> {}_\n\n{}    /    {}    /    revision {}\nEnter apply     Esc clear     PgUp/PgDn browse     Ctrl/Cmd + S save   O reload   Z undo   Y redo",
-                doc.drafts[doc.active as usize],
-                editor.status,
-                editor
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy(),
-                doc.model.revision()
-            ),
-        });
     }
 }
 

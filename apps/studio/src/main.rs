@@ -16,22 +16,22 @@ fn main() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args
         .first()
-        .is_some_and(|arg| matches!(arg.as_str(), "--spaces" | "--spaces-demo"))
+        .is_some_and(|arg| matches!(arg.as_str(), "--spaces" | "--spaces-demo" | "--studio-demo"))
     {
-        let demo = args[0] == "--spaces-demo";
-        return spaces::run(
-            args.get(1).map_or_else(
-                || {
-                    if demo {
-                        "benchmarks/output/spaces-demo.json".into()
-                    } else {
-                        "project.lndscp.json".into()
-                    }
-                },
-                std::path::PathBuf::from,
-            ),
-            demo,
+        let mode = match args[0].as_str() {
+            "--spaces-demo" => spaces::DemoMode::Legacy,
+            "--studio-demo" => spaces::DemoMode::Visual,
+            _ => spaces::DemoMode::Native,
+        };
+        let path = args.get(1).map_or_else(
+            || match mode {
+                spaces::DemoMode::Native => "project.lndscp.json".into(),
+                spaces::DemoMode::Legacy => "benchmarks/output/spaces-demo.json".into(),
+                spaces::DemoMode::Visual => "benchmarks/output/studio-demo.json".into(),
+            },
+            std::path::PathBuf::from,
         );
+        return spaces::run(path, mode);
     }
     if args.is_empty() || matches!(args[0].as_str(), "--birch" | "--grove") {
         return grove::run(None);

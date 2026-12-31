@@ -1,0 +1,1443 @@
+//! Native graphical workspace interaction. The project is the only persistent model;
+//! view state, selection, drags and drafts never create parallel copies of it.
+use super::{Editor, Space};
+use bevy::{
+    input::mouse::MouseScrollUnit,
+    prelude::*,
+    window::{PrimaryWindow, WindowEvent},
+};
+use geometry::{Point2, Shape, Similarity2};
+use project::{
+    Artifact, AssemblyLayer, CanvasPoint, Command, ConceptKind, ConceptSymbol, DetailedPlant,
+    EntityId, PavingDraft, PavingKind, Project, SurfaceDraft, VisionLink,
+};
+
+pub(super) const CARD: Vec2 = Vec2::new(220., 116.);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Selection {
+    Record(EntityId),
+    Geometry(EntityId),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tool {
+    Pick,
+    Connect,
+    Tree,
+    Shrub,
+    Mass,
+    Sketch,
+    Area,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TextKind {
+    NewNote,
+    NewSheet(EntityId),
+    Edit(EntityId),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TextEdit {
+    pub kind: TextKind,
+    pub buffer: String,
+    pub select_all: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct View {
+    pub pan: Vec2,
+    pub zoom: f32,
+    pub initialized: bool,
+}
+impl View {
+    fn initial(space: Space) -> Self {
+        Self {
+            pan: Vec2::ZERO,
+            zoom: if space == Space::Vision { 1. } else { 18. },
+            initialized: false,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Layout {
+    pub canvas: Rect,
+    pub inspector: Rect,
+    pub size: Vec2,
+}
+impl Layout {
+    pub fn new(size: Vec2) -> Self {
+        let right = (size.x * 0.275).clamp(270., 340.);
+        let canvas = Rect::from_corners(
+            Vec2::new(16., 92.),
+            Vec2::new((size.x - right - 26.).max(330.), (size.y - 46.).max(290.)),
+        );
+        let inspector = Rect::from_corners(
+            Vec2::new(canvas.max.x + 12., 92.),
+            Vec2::new(size.x - 16., canvas.max.y),
+        );
+        Self {
+            canvas,
+            inspector,
+            size,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Drag {
+    pub target: Selection,
+    pub start: Vec2,
+    pub delta: Vec2,
+    pub space: Space,
+}
+#[derive(Resource, Clone, Debug, PartialEq)]
+pub(super) struct State {
+    pub selections: [Option<Selection>; 3],
+    pub views: [View; 3],
+    pub tool: Tool,
+    pub editing: Option<TextEdit>,
+    pub drag: Option<Drag>,
+    pub wire: Option<EntityId>,
+    pub draft: Vec<Point2>,
+    pub drawing: bool,
+    pub cursor: Option<Vec2>,
+    pub saved_revision: u64,
+    pub confirm_reload: bool,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            selections: [None; 3],
+            views: [
+                View::initial(Space::Vision),
+                View::initial(Space::Concept),
+                View::initial(Space::Detail),
+            ],
+            tool: Tool::Pick,
+            editing: None,
+            drag: None,
+            wire: None,
+            draft: vec![],
+            drawing: false,
+            cursor: None,
+            saved_revision: 0,
+            confirm_reload: false,
+        }
+    }
+}
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(super) enum Action {
+    Tab(Space),
+    Tool(Tool),
+    Save,
+    Open,
+    Undo,
+    Redo,
+    Fit,
+    Previous,
+    Next,
+    NewNote,
+    NewSheet,
+    EditText,
+    ApplyText,
+    CancelText,
+    GoNote(EntityId),
+    GoRecord(EntityId),
+    LinkRemove(VisionLink),
+    Finish,
+    Resize(f64),
+    DetailBirch,
+    DetailPaving,
+    GoSource,
+    AdjustPlant(PlantField, f64),
+    Tint([u8; 3]),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlantField {
+    PlantingHeight,
+    PlantingCrown,
+    MatureHeight,
+    MatureCrown,
+    Growth,
+}
+
+impl State {
+    pub fn selected(&self, space: Space) -> Option<Selection> {
+        self.selections[space as usize]
+    }
+    pub fn view(&self, space: Space) -> View {
+        self.views[space as usize]
+    }
+    fn choose(&mut self, space: Space, s: Option<Selection>) {
+        self.selections[space as usize] = s;
+    }
+    pub fn note(&self, project: &Project) -> Option<EntityId> {
+        match self.selected(Space::Vision) {
+            Some(Selection::Record(id)) => match project.record(id) {
+                Some(Artifact::Note { .. }) => Some(id),
+                Some(Artifact::Sheet { note, .. }) => Some(*note),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    pub fn choice_record(&self, space: Space) -> Option<EntityId> {
+        match self.selected(space) {
+            Some(Selection::Record(id)) => Some(id),
+            _ => None,
+        }
+    }
+    pub fn prune(&mut self, project: &Project) {
+        for item in &mut self.selections {
+            if item.is_some_and(|s| match s {
+                Selection::Record(id) => project.record(id).is_none(),
+                Selection::Geometry(id) => project.get(id).is_none(),
+            }) {
+                *item = None;
+            }
+        }
+    }
+    pub fn local_position(&self, project: &Project, space: Space, p: Point2) -> Vec2 {
+        let v = self.view(space);
+        let o = project.frame().origin;
+        v.pan + Vec2::new((p.x - o.x) as f32, -(p.y - o.y) as f32) * v.zoom
+    }
+    pub fn world(&self, project: &Project, space: Space, p: Vec2) -> Point2 {
+        let v = self.view(space);
+        let xy = (p - v.pan) / v.zoom;
+        project
+            .frame()
+            .origin
+            .offset(f64::from(xy.x), -f64::from(xy.y))
+    }
+    pub fn card_position(&self, p: &Project, id: EntityId) -> Vec2 {
+        let v = self.view(Space::Vision);
+        let point = vision_position(p, id);
+        let offset = self.preview_delta(Selection::Record(id), Space::Vision);
+        v.pan + Vec2::new(point.x as f32, point.y as f32) * v.zoom + offset
+    }
+    pub fn card_size(&self) -> Vec2 {
+        CARD * self.view(Space::Vision).zoom
+    }
+    pub fn preview_delta(&self, s: Selection, space: Space) -> Vec2 {
+        self.drag
+            .filter(|d| d.target == s && d.space == space)
+            .map_or(Vec2::ZERO, |d| d.delta)
+    }
+    pub fn preview_world(&self, p: Point2, s: Selection, space: Space) -> Point2 {
+        let shift = self.preview_delta(s, space) / self.view(space).zoom;
+        p.offset(f64::from(shift.x), -f64::from(shift.y))
+    }
+    pub fn fit(&mut self, p: &Project, space: Space, size: Vec2) {
+        let (lo, hi) = if space == Space::Vision {
+            let list = vision_ids(p);
+            if list.is_empty() {
+                (Vec2::ZERO, Vec2::new(600., 300.))
+            } else {
+                list.into_iter().fold(
+                    (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
+                    |(lo, hi), id| {
+                        let a = vision_position(p, id);
+                        let a = Vec2::new(a.x as f32, a.y as f32);
+                        (lo.min(a), hi.max(a + CARD))
+                    },
+                )
+            }
+        } else {
+            let o = p.frame().origin;
+            let convert = |q: Point2| Vec2::new((q.x - o.x) as f32, -(q.y - o.y) as f32);
+            let mut list = p
+                .shapes()
+                .flat_map(|(_, s)| s.snap_points())
+                .map(convert)
+                .collect::<Vec<_>>();
+            for (_, a) in p.records() {
+                match a {
+                    Artifact::Symbol { symbol } => {
+                        let q = convert(symbol.position);
+                        let r = Vec2::splat(symbol.diameter_m as f32 / 2.);
+                        list.extend([q - r, q + r]);
+                    }
+                    Artifact::Plant { plant } if space == Space::Detail => {
+                        let q = convert(plant.position);
+                        let r = Vec2::splat(plant.mature_crown_m as f32 / 2.);
+                        list.extend([q - r, q + r]);
+                    }
+                    _ => {}
+                }
+            }
+            if list.is_empty() {
+                (Vec2::new(-15., -15.), Vec2::new(15., 15.))
+            } else {
+                list.into_iter().fold(
+                    (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
+                    |(lo, hi), q| (lo.min(q), hi.max(q)),
+                )
+            }
+        };
+        let minimum = if space == Space::Vision {
+            Vec2::new(280., 160.)
+        } else {
+            Vec2::splat(12.)
+        };
+        let extent = (hi - lo).max(minimum);
+        let margin = if space == Space::Vision { 70. } else { 90. };
+        let zoom = ((size.x - margin).max(100.) / extent.x)
+            .min((size.y - margin).max(100.) / extent.y)
+            .clamp(
+                if space == Space::Vision { 0.25 } else { 0.4 },
+                if space == Space::Vision { 1.25 } else { 60. },
+            );
+        self.views[space as usize] = View {
+            pan: size * 0.5 - (lo + hi) * 0.5 * zoom,
+            zoom,
+            initialized: true,
+        };
+    }
+    fn zoom(&mut self, space: Space, at: Vec2, amount: f32) {
+        let v = &mut self.views[space as usize];
+        let old = v.zoom;
+        let new = (old * (amount * 0.10).exp()).clamp(
+            if space == Space::Vision { 0.25 } else { 0.4 },
+            if space == Space::Vision { 2.0 } else { 100. },
+        );
+        v.pan = at - (at - v.pan) * (new / old);
+        v.zoom = new;
+    }
+    fn jump_note(&mut self, e: &mut Editor, id: EntityId, size: Vec2) {
+        if self.editing.is_some() {
+            e.status = "Apply or cancel the open card first".into();
+            return;
+        }
+        if e.doc.model.record(id).is_none() {
+            return;
+        }
+        self.switch(e, Space::Vision, size);
+        self.choose(Space::Vision, Some(Selection::Record(id)));
+        let p = vision_position(&e.doc.model, id);
+        let v = &mut self.views[0];
+        v.pan = size * 0.5 - (Vec2::new(p.x as f32, p.y as f32) + CARD / 2.) * v.zoom;
+    }
+    fn cycle(&mut self, e: &mut Editor, forward: bool, size: Vec2) {
+        let ids = vision_ids(&e.doc.model);
+        if ids.is_empty() {
+            return;
+        }
+        let i = self
+            .choice_record(Space::Vision)
+            .and_then(|id| ids.iter().position(|x| *x == id))
+            .map_or(0, |i| {
+                if forward {
+                    (i + 1) % ids.len()
+                } else {
+                    (i + ids.len() - 1) % ids.len()
+                }
+            });
+        self.jump_note(e, ids[i], size);
+    }
+    pub fn switch(&mut self, e: &mut Editor, space: Space, size: Vec2) {
+        if self.editing.is_some() {
+            e.status = "Apply or cancel the open card first".into();
+            return;
+        }
+        let old = e.doc.active;
+        if old == space {
+            return;
+        }
+        if old == Space::Concept
+            && space == Space::Detail
+            && let Some(s) = self.selected(Space::Concept)
+        {
+            self.choose(space, Some(s));
+        }
+        if old == Space::Detail
+            && space == Space::Concept
+            && let Some(Selection::Record(id)) = self.selected(old)
+        {
+            let source = match e.doc.model.record(id) {
+                Some(Artifact::Plant { plant }) => Some(plant.source_concept),
+                Some(Artifact::Paving { paving }) => Some(paving.source_surface),
+                _ => None,
+            };
+            if let Some(id) = source {
+                self.choose(space, Some(Selection::Record(id)));
+            }
+        }
+        e.doc.active = space;
+        self.tool = Tool::Pick;
+        self.drag = None;
+        self.wire = None;
+        self.draft.clear();
+        self.drawing = false;
+        self.cursor = None;
+        if !self.views[space as usize].initialized {
+            self.fit(&e.doc.model, space, size);
+        }
+        e.status = match space {
+            Space::Vision => "Make ideas, connect notes, collect sheets".into(),
+            Space::Concept => "Sketch freely and place intentions".into(),
+            Space::Detail => "Develop selected ideas into separate specified objects".into(),
+        };
+    }
+    fn change(&mut self, e: &mut Editor, cmd: Command) -> Result<EntityId, String> {
+        let d = e.doc.model.execute(cmd).map_err(|x| x.to_string())?;
+        self.confirm_reload = false;
+        Ok(d.id)
+    }
+    fn open_editor(&mut self, e: &mut Editor, kind: TextKind) {
+        if self.editing.is_some() {
+            e.status = "Apply or cancel the open card first".into();
+            return;
+        }
+        let buffer = match kind {
+            TextKind::NewNote => String::new(),
+            TextKind::NewSheet(id) => note_title(&e.doc.model, id),
+            TextKind::Edit(id) => match e.doc.model.record(id) {
+                Some(Artifact::Note { text }) => text.clone(),
+                Some(Artifact::Sheet { title, .. }) => title.clone(),
+                _ => return,
+            },
+        };
+        self.editing = Some(TextEdit {
+            kind,
+            buffer,
+            select_all: false,
+        });
+        e.status = "Type in the card, then Apply (Enter) | Shift+Enter adds a line".into();
+    }
+    fn apply_text(&mut self, e: &mut Editor) -> Result<(), String> {
+        let edit = self.editing.clone().ok_or("No open card")?;
+        let value = edit.buffer.trim().to_owned();
+        if value.is_empty() {
+            return Err("Write something in the card first".into());
+        }
+        let cmd = match edit.kind {
+            TextKind::NewNote => Command::Append(Artifact::Note { text: value }),
+            TextKind::NewSheet(note) => Command::Append(Artifact::Sheet { note, title: value }),
+            TextKind::Edit(id) => {
+                let item = match e.doc.model.record(id) {
+                    Some(Artifact::Note { .. }) => Artifact::Note { text: value },
+                    Some(Artifact::Sheet { note, .. }) => Artifact::Sheet {
+                        note: *note,
+                        title: value,
+                    },
+                    _ => return Err("Card no longer exists".into()),
+                };
+                Command::ReplaceRecord { id, item }
+            }
+        };
+        let id = self.change(e, cmd)?;
+        self.editing = None;
+        self.choose(Space::Vision, Some(Selection::Record(id)));
+        e.status = "Card saved in project history".into();
+        Ok(())
+    }
+    fn link(
+        &mut self,
+        e: &mut Editor,
+        from: EntityId,
+        to: EntityId,
+        remove: bool,
+    ) -> Result<(), String> {
+        let link = VisionLink { from, to };
+        let mut layout = e.doc.model.vision().clone();
+        let existing = layout.links.iter().position(|l| *l == link);
+        if from == to {
+            return Err("Connect two different ideas".into());
+        }
+        if let Some(i) = existing {
+            if remove {
+                layout.links.remove(i);
+            } else {
+                return Err("These ideas are already connected".into());
+            }
+        } else if remove {
+            return Err("Link does not exist".into());
+        } else {
+            layout.links.push(link);
+            layout.links.sort_unstable();
+        }
+        self.change(e, Command::SetVision(Box::new(layout)))?;
+        e.status = if remove {
+            "Connection removed".into()
+        } else {
+            "Ideas connected".into()
+        };
+        Ok(())
+    }
+    fn place_symbol(
+        &mut self,
+        e: &mut Editor,
+        kind: ConceptKind,
+        at: Point2,
+    ) -> Result<(), String> {
+        let (label, diameter) = match kind {
+            ConceptKind::Tree => ("Tree", 5.),
+            ConceptKind::Shrub => ("Shrub", 2.),
+            ConceptKind::PlantingMass => ("Planting mass", 8.),
+        };
+        let note = self.note(&e.doc.model);
+        let id = self.change(
+            e,
+            Command::Append(Artifact::Symbol {
+                symbol: ConceptSymbol {
+                    kind,
+                    label: label.into(),
+                    position: at,
+                    diameter_m: diameter,
+                    note,
+                },
+            }),
+        )?;
+        self.choose(Space::Concept, Some(Selection::Record(id)));
+        e.status = "Placed a design intention | drag to move".into();
+        Ok(())
+    }
+    fn finish_draft(&mut self, e: &mut Editor) -> Result<(), String> {
+        let points = self.draft.clone();
+        let id = if self.tool == Tool::Area {
+            let note = self.note(&e.doc.model);
+            self.change(
+                e,
+                Command::CreateConceptSurface(SurfaceDraft {
+                    vertices: points,
+                    label: "Surface sketch".into(),
+                    note,
+                    tint: [165, 150, 115],
+                    texture_ref: None,
+                }),
+            )?;
+            let id = e.doc.model.records().last().ok_or("Missing surface")?.0;
+            self.choose(Space::Concept, Some(Selection::Record(id)));
+            id
+        } else {
+            let id = self.change(e, Command::Add(Shape::Polyline { vertices: points }))?;
+            self.choose(Space::Concept, Some(Selection::Geometry(id)));
+            id
+        };
+        self.draft.clear();
+        self.drawing = false;
+        e.status = format!("Sketch committed as one edit (ref {id})");
+        Ok(())
+    }
+    fn source(&self, e: &Editor) -> Option<EntityId> {
+        let record = self
+            .choice_record(e.doc.active)
+            .or_else(|| self.choice_record(Space::Concept))?;
+        match e.doc.model.record(record) {
+            Some(Artifact::Symbol { .. } | Artifact::Surface { .. }) => Some(record),
+            Some(Artifact::Plant { plant }) => Some(plant.source_concept),
+            Some(Artifact::Paving { paving }) => Some(paving.source_surface),
+            _ => None,
+        }
+    }
+    fn detail_birch(&mut self, e: &mut Editor, size: Vec2) -> Result<(), String> {
+        let source = self.source(e).ok_or("Select a concept tree first")?;
+        let Some(Artifact::Symbol { symbol }) = e.doc.model.record(source) else {
+            return Err("Select a concept tree".into());
+        };
+        if symbol.kind == ConceptKind::Shrub {
+            return Err("This first detail preset is a birch tree, not a shrub".into());
+        }
+        let position = symbol.position;
+        let plant = DetailedPlant {
+            source_concept: source,
+            position,
+            species: "Betula pendula".into(),
+            cultivar: None,
+            model_key: "grove/birch/procedural".into(),
+            planting_height_m: 2.5,
+            planting_crown_m: 1.2,
+            mature_height_m: 12.,
+            mature_crown_m: 5.,
+            growth_years: 15,
+            specification: "Illustrative design sizes; verify nursery stock".into(),
+            associated_material: Some("Mulch".into()),
+        };
+        let id = self.change(e, Command::Append(Artifact::Plant { plant }))?;
+        self.switch(e, Space::Detail, size);
+        self.choose(Space::Detail, Some(Selection::Record(id)));
+        self.choose(Space::Concept, Some(Selection::Record(source)));
+        e.status = "One specified birch added; concept remains unchanged".into();
+        Ok(())
+    }
+    fn detail_paving(&mut self, e: &mut Editor, size: Vec2) -> Result<(), String> {
+        let source = self.source(e).ok_or("Select a concept surface")?;
+        let draft = PavingDraft {
+            source_surface: source,
+            kind: PavingKind::UnitPaving,
+            material: "Stone pavers".into(),
+            format_mm: [200., 100.],
+            pattern: "Running bond".into(),
+            thickness_mm: 60.,
+            layers: vec![
+                AssemblyLayer {
+                    material: "Bedding".into(),
+                    thickness_mm: 30.,
+                },
+                AssemblyLayer {
+                    material: "Base".into(),
+                    thickness_mm: 150.,
+                },
+            ],
+            specification: "Illustrative assembly; not engineered".into(),
+        };
+        self.change(e, Command::CreateDetailedPaving(draft))?;
+        let id = e.doc.model.records().last().ok_or("Missing paving")?.0;
+        self.switch(e, Space::Detail, size);
+        self.choose(Space::Detail, Some(Selection::Record(id)));
+        self.choose(Space::Concept, Some(Selection::Record(source)));
+        e.status = "Paving created with its own copied outline and construction assumptions".into();
+        Ok(())
+    }
+    fn adjust_plant(
+        &mut self,
+        e: &mut Editor,
+        field: PlantField,
+        delta: f64,
+    ) -> Result<(), String> {
+        let id = self.choice_record(Space::Detail).ok_or("Select a plant")?;
+        let Some(Artifact::Plant { plant }) = e.doc.model.record(id) else {
+            return Err("Select a detailed plant".into());
+        };
+        let mut plant = plant.clone();
+        match field {
+            PlantField::PlantingHeight => {
+                plant.planting_height_m =
+                    (plant.planting_height_m + delta).clamp(0.1, plant.mature_height_m)
+            }
+            PlantField::PlantingCrown => {
+                plant.planting_crown_m =
+                    (plant.planting_crown_m + delta).clamp(0.1, plant.mature_crown_m)
+            }
+            PlantField::MatureHeight => {
+                plant.mature_height_m = (plant.mature_height_m + delta).max(plant.planting_height_m)
+            }
+            PlantField::MatureCrown => {
+                plant.mature_crown_m = (plant.mature_crown_m + delta).max(plant.planting_crown_m)
+            }
+            PlantField::Growth => {
+                plant.growth_years =
+                    (i32::from(plant.growth_years) + delta as i32).clamp(1, 500) as u16
+            }
+        };
+        self.change(
+            e,
+            Command::ReplaceRecord {
+                id,
+                item: Artifact::Plant { plant },
+            },
+        )?;
+        e.status = "Plant specification updated".into();
+        Ok(())
+    }
+    pub fn action(&mut self, e: &mut Editor, a: Action, size: Vec2) {
+        if let Err(err) = self.apply(e, a, size) {
+            e.status = err;
+        }
+    }
+    fn apply(&mut self, e: &mut Editor, a: Action, size: Vec2) -> Result<(), String> {
+        let space = e.doc.active;
+        match a {
+            Action::Tab(s) => self.switch(e, s, size),
+            Action::Tool(t) => {
+                self.tool = t;
+                self.drag = None;
+                self.wire = None;
+                self.draft.clear();
+                self.drawing = false;
+                e.status = match t {
+                    Tool::Pick => "Click to select | drag to move",
+                    Tool::Connect => "Click source and target ideas, or drag an output port",
+                    Tool::Tree | Tool::Shrub | Tool::Mass => "Click the site to place an intention",
+                    Tool::Sketch => "Press and draw a line freely",
+                    Tool::Area => "Click polygon corners, then Finish",
+                }
+                .into();
+            }
+            Action::Save => {
+                if self.editing.is_some() {
+                    return Err("Apply or cancel the open card before saving".into());
+                }
+                e.status = e.key(KeyCode::KeyS, true, None)?;
+                self.saved_revision = e.doc.model.revision();
+                self.confirm_reload = false;
+            }
+            Action::Open => {
+                if self.editing.is_some() {
+                    return Err("Apply or cancel the open card before loading".into());
+                }
+                if e.doc.model.revision() != self.saved_revision && !self.confirm_reload {
+                    self.confirm_reload = true;
+                    return Err("Unsaved edits. Press Open again to discard or Save first".into());
+                }
+                e.status = e.key(KeyCode::KeyO, true, None)?;
+                self.saved_revision = e.doc.model.revision();
+                self.confirm_reload = false;
+                self.prune(&e.doc.model);
+                for s in [Space::Vision, Space::Concept, Space::Detail] {
+                    self.views[s as usize].initialized = false;
+                }
+                self.fit(&e.doc.model, space, size);
+            }
+            Action::Undo | Action::Redo => {
+                if self.editing.is_some() {
+                    return Err("Apply or cancel the open card first".into());
+                }
+                e.status = e.key(
+                    if a == Action::Undo {
+                        KeyCode::KeyZ
+                    } else {
+                        KeyCode::KeyY
+                    },
+                    true,
+                    None,
+                )?;
+                self.drag = None;
+                self.wire = None;
+                self.draft.clear();
+                self.prune(&e.doc.model);
+                self.confirm_reload = false;
+            }
+            Action::Fit => self.fit(&e.doc.model, space, size),
+            Action::Previous => self.cycle(e, false, size),
+            Action::Next => self.cycle(e, true, size),
+            Action::NewNote => self.open_editor(e, TextKind::NewNote),
+            Action::NewSheet => {
+                let id = self
+                    .note(&e.doc.model)
+                    .ok_or("Select an idea for the album sheet")?;
+                self.open_editor(e, TextKind::NewSheet(id));
+            }
+            Action::EditText => {
+                let id = self
+                    .choice_record(Space::Vision)
+                    .ok_or("Select a card first")?;
+                self.open_editor(e, TextKind::Edit(id));
+            }
+            Action::ApplyText => self.apply_text(e)?,
+            Action::CancelText => {
+                self.editing = None;
+                e.status = "Card edit canceled".into();
+            }
+            Action::GoNote(id) | Action::GoRecord(id) => self.jump_note(e, id, size),
+            Action::LinkRemove(l) => self.link(e, l.from, l.to, true)?,
+            Action::Finish => self.finish_draft(e)?,
+            Action::Resize(delta) => {
+                let id = self
+                    .choice_record(Space::Concept)
+                    .ok_or("Select a symbol")?;
+                let Some(Artifact::Symbol { symbol }) = e.doc.model.record(id) else {
+                    return Err("Select a planting symbol first".into());
+                };
+                let mut symbol = symbol.clone();
+                symbol.diameter_m = (symbol.diameter_m + delta).max(0.3);
+                self.change(
+                    e,
+                    Command::ReplaceRecord {
+                        id,
+                        item: Artifact::Symbol { symbol },
+                    },
+                )?;
+                e.status = "Intent size changed".into();
+            }
+            Action::DetailBirch => self.detail_birch(e, size)?,
+            Action::DetailPaving => self.detail_paving(e, size)?,
+            Action::GoSource => {
+                let id = self
+                    .source(e)
+                    .ok_or("Select a detailed object with a source")?;
+                self.switch(e, Space::Concept, size);
+                self.choose(Space::Concept, Some(Selection::Record(id)));
+            }
+            Action::AdjustPlant(f, delta) => self.adjust_plant(e, f, delta)?,
+            Action::Tint(tint) => {
+                let id = self
+                    .choice_record(Space::Concept)
+                    .ok_or("Select a freeform surface")?;
+                let Some(Artifact::Surface { surface }) = e.doc.model.record(id) else {
+                    return Err("Select a freeform surface".into());
+                };
+                let mut surface = surface.clone();
+                surface.tint = tint;
+                self.change(
+                    e,
+                    Command::ReplaceRecord {
+                        id,
+                        item: Artifact::Surface { surface },
+                    },
+                )?;
+                e.status = "Visual treatment changed, no construction properties assigned".into();
+            }
+        }
+        Ok(())
+    }
+    fn card_at(&self, p: &Project, at: Vec2) -> Option<EntityId> {
+        let size = self.card_size();
+        vision_ids(p).into_iter().rev().find(|&id| {
+            Rect::from_corners(self.card_position(p, id), self.card_position(p, id) + size)
+                .contains(at)
+        })
+    }
+    fn port_at(&self, p: &Project, at: Vec2) -> Option<EntityId> {
+        let size = self.card_size();
+        vision_ids(p).into_iter().rev().find(|&id| {
+            matches!(p.record(id), Some(Artifact::Note { .. }))
+                && (self.card_position(p, id) + Vec2::new(size.x, size.y * 0.5)).distance(at) < 14.
+        })
+    }
+    fn plan_at(&self, p: &Project, space: Space, at: Vec2) -> Option<Selection> {
+        let world = self.world(p, space, at);
+        let aperture = 10. / f64::from(self.view(space).zoom);
+        if space == Space::Detail {
+            for (id, a) in p.records().iter().rev() {
+                if let Artifact::Plant { plant } = a
+                    && world.distance(plant.position) <= plant.mature_crown_m / 2. + aperture
+                {
+                    return Some(Selection::Record(*id));
+                }
+            }
+        }
+        for (id, a) in p.records().iter().rev() {
+            if let Artifact::Symbol { symbol } = a
+                && world.distance(symbol.position) <= symbol.diameter_m / 2. + aperture
+            {
+                return Some(Selection::Record(*id));
+            }
+        }
+        let geometry = spatial::pick(
+            p.shapes().filter(|(id, _)| {
+                space != Space::Concept
+                    || !p
+                        .records()
+                        .iter()
+                        .any(|(_, a)| matches!(a,Artifact::Paving{paving}if paving.boundary==*id))
+            }),
+            world,
+            aperture,
+        )?;
+        if space == Space::Detail
+            && let Some((id, _)) = p
+                .records()
+                .iter()
+                .rev()
+                .find(|(_, a)| matches!(a,Artifact::Paving{paving}if paving.boundary==geometry))
+        {
+            return Some(Selection::Record(*id));
+        }
+        if let Some((id, _)) = p
+            .records()
+            .iter()
+            .rev()
+            .find(|(_, a)| matches!(a,Artifact::Surface{surface} if surface.boundary==geometry))
+        {
+            return Some(Selection::Record(*id));
+        }
+        Some(Selection::Geometry(geometry))
+    }
+    pub fn press(&mut self, e: &mut Editor, at: Vec2) -> Result<(), String> {
+        if self.editing.is_some() {
+            return Err("Apply or cancel the open card first".into());
+        }
+        let space = e.doc.active;
+        if space == Space::Vision {
+            if let Some(id) = self.port_at(&e.doc.model, at) {
+                self.wire = Some(id);
+                self.cursor = Some(at);
+                e.status = "Drag wire onto another idea".into();
+                return Ok(());
+            }
+            if let Some(id) = self.card_at(&e.doc.model, at) {
+                if self.tool == Tool::Connect {
+                    if let Some(from) = self.wire.take() {
+                        self.link(e, from, id, false)?;
+                    } else if matches!(e.doc.model.record(id), Some(Artifact::Note { .. })) {
+                        self.wire = Some(id);
+                        self.cursor = Some(at);
+                        e.status = "Click another idea to connect".into();
+                    }
+                    return Ok(());
+                }
+                self.choose(space, Some(Selection::Record(id)));
+                self.drag = Some(Drag {
+                    target: Selection::Record(id),
+                    start: at,
+                    delta: Vec2::ZERO,
+                    space,
+                });
+            } else {
+                self.choose(space, None);
+            }
+        } else if space == Space::Concept && self.tool != Tool::Pick {
+            let world = self.world(&e.doc.model, space, at);
+            match self.tool {
+                Tool::Tree => self.place_symbol(e, ConceptKind::Tree, world)?,
+                Tool::Shrub => self.place_symbol(e, ConceptKind::Shrub, world)?,
+                Tool::Mass => self.place_symbol(e, ConceptKind::PlantingMass, world)?,
+                Tool::Sketch => {
+                    self.draft = vec![world];
+                    self.drawing = true;
+                }
+                Tool::Area => {
+                    self.draft.push(world);
+                    self.cursor = Some(at);
+                }
+                _ => {}
+            }
+        } else {
+            let selected = self.plan_at(&e.doc.model, space, at);
+            self.choose(space, selected);
+            if let Some(target) = selected {
+                let ghost = space == Space::Detail
+                    && matches!(target,Selection::Record(id) if matches!(e.doc.model.record(id),Some(Artifact::Symbol{..}|Artifact::Surface{..})));
+                if !ghost {
+                    self.drag = Some(Drag {
+                        target,
+                        start: at,
+                        delta: Vec2::ZERO,
+                        space,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn motion(&mut self, e: &Editor, at: Vec2) {
+        if let Some(d) = &mut self.drag {
+            d.delta = at - d.start;
+        }
+        if self.wire.is_some() || self.tool == Tool::Area {
+            self.cursor = Some(at);
+        }
+        if self.drawing {
+            let world = self.world(&e.doc.model, e.doc.active, at);
+            if self
+                .draft
+                .last()
+                .is_none_or(|p| p.distance(world) > 6. / f64::from(self.view(e.doc.active).zoom))
+            {
+                self.draft.push(world);
+            }
+        }
+    }
+    fn move_target(&mut self, e: &mut Editor, d: Drag) -> Result<(), String> {
+        if d.delta.length() < 3. {
+            return Ok(());
+        }
+        let shift = d.delta / self.view(d.space).zoom;
+        if d.space == Space::Vision {
+            let Selection::Record(id) = d.target else {
+                return Ok(());
+            };
+            let p = vision_position(&e.doc.model, id);
+            let mut layout = e.doc.model.vision().clone();
+            layout.positions.insert(
+                id,
+                CanvasPoint::new(p.x + f64::from(shift.x), p.y + f64::from(shift.y)),
+            );
+            self.change(e, Command::SetVision(Box::new(layout)))?;
+            e.status = "Card position saved".into();
+            return Ok(());
+        }
+        let dx = f64::from(shift.x);
+        let dy = -f64::from(shift.y);
+        let cmd = match d.target {
+            Selection::Geometry(id) => Command::Transform {
+                id,
+                transform: Similarity2::translation(dx, dy),
+            },
+            Selection::Record(id) => match e.doc.model.record(id) {
+                Some(Artifact::Symbol { symbol }) if d.space == Space::Concept => {
+                    let mut symbol = symbol.clone();
+                    symbol.position = symbol.position.offset(dx, dy);
+                    Command::ReplaceRecord {
+                        id,
+                        item: Artifact::Symbol { symbol },
+                    }
+                }
+                Some(Artifact::Plant { plant }) if d.space == Space::Detail => {
+                    let mut plant = plant.clone();
+                    plant.position = plant.position.offset(dx, dy);
+                    Command::ReplaceRecord {
+                        id,
+                        item: Artifact::Plant { plant },
+                    }
+                }
+                Some(Artifact::Surface { surface }) if d.space == Space::Concept => {
+                    Command::Transform {
+                        id: surface.boundary,
+                        transform: Similarity2::translation(dx, dy),
+                    }
+                }
+                Some(Artifact::Paving { paving }) if d.space == Space::Detail => {
+                    Command::Transform {
+                        id: paving.boundary,
+                        transform: Similarity2::translation(dx, dy),
+                    }
+                }
+                _ => return Ok(()),
+            },
+        };
+        self.change(e, cmd)?;
+        e.status = "Object moved in its own workspace".into();
+        Ok(())
+    }
+    pub fn release(&mut self, e: &mut Editor, at: Vec2) -> Result<(), String> {
+        if let Some(from) = self.wire
+            && self.tool != Tool::Connect
+        {
+            self.wire = None;
+            self.cursor = None;
+            if let Some(to) = self.card_at(&e.doc.model, at)
+                && from != to
+            {
+                self.link(e, from, to, false)?;
+            }
+        }
+        if let Some(d) = self.drag.take() {
+            self.move_target(e, d)?;
+        }
+        if self.drawing {
+            self.drawing = false;
+            if self.draft.len() >= 2 {
+                self.finish_draft(e)?;
+            } else {
+                self.draft.clear();
+            }
+        }
+        Ok(())
+    }
+    fn key(
+        &mut self,
+        e: &mut Editor,
+        key: KeyCode,
+        ctrl: bool,
+        shift: bool,
+        text: Option<&str>,
+        size: Vec2,
+    ) {
+        if let Some(edit) = &mut self.editing {
+            if key == KeyCode::Escape {
+                self.action(e, Action::CancelText, size);
+                return;
+            }
+            if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter) {
+                if shift && !ctrl {
+                    edit.buffer.push('\n');
+                } else {
+                    self.action(e, Action::ApplyText, size);
+                }
+                return;
+            }
+            if ctrl && key == KeyCode::KeyA {
+                edit.select_all = true;
+                return;
+            }
+            if key == KeyCode::Backspace {
+                if edit.select_all {
+                    edit.buffer.clear();
+                    edit.select_all = false;
+                } else {
+                    edit.buffer.pop();
+                }
+                return;
+            }
+            if !ctrl && let Some(t) = text {
+                if edit.select_all {
+                    edit.buffer.clear();
+                    edit.select_all = false;
+                }
+                edit.buffer.extend(
+                    t.chars()
+                        .filter(|c| !c.is_control())
+                        .take(8192usize.saturating_sub(edit.buffer.len())),
+                );
+            }
+            return;
+        }
+        let action = if ctrl {
+            match key {
+                KeyCode::KeyS => Some(Action::Save),
+                KeyCode::KeyO => Some(Action::Open),
+                KeyCode::KeyZ => Some(if shift { Action::Redo } else { Action::Undo }),
+                KeyCode::KeyY => Some(Action::Redo),
+                _ => None,
+            }
+        } else {
+            match key {
+                KeyCode::F1 => Some(Action::Tab(Space::Vision)),
+                KeyCode::F2 => Some(Action::Tab(Space::Concept)),
+                KeyCode::F3 => Some(Action::Tab(Space::Detail)),
+                KeyCode::KeyF => Some(Action::Fit),
+                KeyCode::Tab if e.doc.active == Space::Vision => Some(if shift {
+                    Action::Previous
+                } else {
+                    Action::Next
+                }),
+                KeyCode::KeyN if e.doc.active == Space::Vision => Some(Action::NewNote),
+                KeyCode::KeyE if e.doc.active == Space::Vision => Some(Action::EditText),
+                KeyCode::Enter if self.tool == Tool::Area => Some(Action::Finish),
+                KeyCode::Escape => {
+                    self.drag = None;
+                    self.wire = None;
+                    self.draft.clear();
+                    self.drawing = false;
+                    self.tool = Tool::Pick;
+                    None
+                }
+                _ => None,
+            }
+        };
+        if let Some(a) = action {
+            self.action(e, a, size);
+        }
+    }
+}
+
+pub(super) fn vision_ids(p: &Project) -> Vec<EntityId> {
+    p.records()
+        .iter()
+        .filter_map(|(id, r)| {
+            matches!(r, Artifact::Note { .. } | Artifact::Sheet { .. }).then_some(*id)
+        })
+        .collect()
+}
+pub(super) fn vision_position(p: &Project, id: EntityId) -> CanvasPoint {
+    p.vision().positions.get(&id).copied().unwrap_or_else(|| {
+        let i = vision_ids(p)
+            .iter()
+            .position(|x| *x == id)
+            .unwrap_or_default();
+        CanvasPoint::new(35. + (i % 3) as f64 * 275., 35. + (i / 3) as f64 * 160.)
+    })
+}
+pub(super) fn note_title(p: &Project, id: EntityId) -> String {
+    match p.record(id) {
+        Some(Artifact::Note { text }) => text
+            .lines()
+            .next()
+            .unwrap_or("Untitled idea")
+            .trim()
+            .chars()
+            .take(40)
+            .collect(),
+        Some(Artifact::Sheet { title, .. }) => title.clone(),
+        _ => "Idea".into(),
+    }
+}
+
+/// Retain the pointer at each event, not the last cursor position of a slow frame.
+#[derive(Default)]
+pub(super) struct PointerState {
+    cursor: Option<Vec2>,
+    pan: bool,
+    canvas_press: bool,
+    mods: [bool; 6],
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn input(
+    mut e: ResMut<Editor>,
+    mut state: ResMut<State>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    mut events: MessageReader<WindowEvent>,
+    actions: Query<(&Action, &ComputedNode, &UiGlobalTransform)>,
+    mut pointer: Local<PointerState>,
+) {
+    let Some(w) = window else {
+        events.read().for_each(drop);
+        return;
+    };
+    let layout = Layout::new(Vec2::new(w.width(), w.height()));
+    let size = layout.canvas.size();
+    let space = e.doc.active;
+    if !state.views[space as usize].initialized {
+        state.fit(&e.doc.model, space, size);
+    }
+    const MODS: [KeyCode; 6] = [
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+        KeyCode::ShiftLeft,
+        KeyCode::ShiftRight,
+    ];
+    // Bevy forwards the combined WindowEvent stream in OS event order. This matters when
+    // several real mouse/keyboard events arrive during one slow software-rendered frame.
+    for ev in events.read() {
+        match ev {
+            WindowEvent::KeyboardInput(ev) => {
+                if let Some(i) = MODS.iter().position(|k| *k == ev.key_code) {
+                    pointer.mods[i] = ev.state.is_pressed();
+                    continue;
+                }
+                if ev.state.is_pressed() {
+                    state.key(
+                        &mut e,
+                        ev.key_code,
+                        pointer.mods[..4].iter().any(|b| *b),
+                        pointer.mods[4..].iter().any(|b| *b),
+                        ev.text.as_deref(),
+                        size,
+                    );
+                }
+            }
+            WindowEvent::CursorMoved(ev) => {
+                let prev = pointer.cursor.replace(ev.position);
+                let local = ev.position - layout.canvas.min;
+                if pointer.pan
+                    && let Some(prev) = prev
+                {
+                    state.views[e.doc.active as usize].pan += ev.position - prev;
+                }
+                if layout.canvas.contains(ev.position)
+                    || pointer.canvas_press
+                    || state.wire.is_some()
+                {
+                    state.motion(&e, local);
+                }
+            }
+            WindowEvent::MouseButtonInput(ev) => {
+                let cursor = pointer.cursor.or_else(|| w.cursor_position());
+                let Some(cursor) = cursor else {
+                    continue;
+                };
+                let local = cursor - layout.canvas.min;
+                if matches!(ev.button, MouseButton::Right | MouseButton::Middle) {
+                    pointer.pan = ev.state.is_pressed() && layout.canvas.contains(cursor);
+                    continue;
+                }
+                if ev.button != MouseButton::Left {
+                    continue;
+                }
+                if ev.state.is_pressed() {
+                    let physical = cursor * w.scale_factor();
+                    if let Some((a, _, _)) = actions
+                        .iter()
+                        .find(|(_, n, t)| n.contains_point(**t, physical))
+                    {
+                        pointer.canvas_press = false;
+                        state.action(&mut e, *a, size);
+                        continue;
+                    }
+                    pointer.canvas_press = layout.canvas.contains(cursor);
+                    if pointer.canvas_press
+                        && let Err(err) = state.press(&mut e, local)
+                    {
+                        e.status = err;
+                    }
+                } else if pointer.canvas_press {
+                    state.motion(&e, local);
+                    if let Err(err) = state.release(&mut e, local) {
+                        e.status = err;
+                    }
+                    pointer.canvas_press = false;
+                }
+            }
+            WindowEvent::MouseWheel(ev) => {
+                if let Some(cursor) = pointer.cursor.or_else(|| w.cursor_position())
+                    && layout.canvas.contains(cursor)
+                {
+                    let amount = if ev.unit == MouseScrollUnit::Pixel {
+                        ev.y / 48.
+                    } else {
+                        ev.y
+                    };
+                    state.zoom(e.doc.active, cursor - layout.canvas.min, amount);
+                }
+            }
+            WindowEvent::KeyboardFocusLost(_) => {
+                pointer.mods = [false; 6];
+            }
+            WindowEvent::WindowFocused(ev) if !ev.focused => {
+                pointer.mods = [false; 6];
+                pointer.pan = false;
+                pointer.canvas_press = false;
+                state.drag = None;
+                state.wire = None;
+                state.drawing = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Reproducible vertical scenario through the same visual actions and pointer gestures as the window.
+pub(super) fn seed(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
+    s.fit(&e.doc.model, Space::Vision, size);
+    for text in [
+        "Shade garden\nKeep the existing canopy and make a cool place to sit.",
+        "Rain garden\nCollect water in a soft planted edge.",
+        "Quiet terrace\nA warm stone surface with a clear path.",
+    ] {
+        s.apply(e, Action::NewNote, size)?;
+        s.editing.as_mut().unwrap().buffer = text.into();
+        s.apply(e, Action::ApplyText, size)?;
+    }
+    let (a, b, c) = (1, 2, 3);
+    s.fit(&e.doc.model, Space::Vision, size);
+    let port = s.card_position(&e.doc.model, a) + Vec2::new(s.card_size().x, s.card_size().y * 0.5);
+    let target = s.card_position(&e.doc.model, b) + s.card_size() / 2.;
+    s.press(e, port)?;
+    s.motion(e, target);
+    s.release(e, target)?;
+    s.link(e, a, c, false)?;
+    let start = s.card_position(&e.doc.model, b) + s.card_size() / 2.;
+    s.press(e, start)?;
+    let moved = start + Vec2::new(0., 145.);
+    s.motion(e, moved);
+    s.release(e, moved)?;
+    s.choose(Space::Vision, Some(Selection::Record(a)));
+    s.apply(e, Action::EditText, size)?;
+    s.editing.as_mut().unwrap().buffer =
+        "Shade garden\nKeep canopy; create two distinct planting layers.".into();
+    s.apply(e, Action::ApplyText, size)?;
+    s.apply(e, Action::NewSheet, size)?;
+    s.editing.as_mut().unwrap().buffer = "Courtyard concept sheet".into();
+    s.apply(e, Action::ApplyText, size)?;
+    s.choose(Space::Vision, Some(Selection::Record(a)));
+    s.apply(e, Action::Tab(Space::Concept), size)?;
+    s.fit(&e.doc.model, Space::Concept, size);
+    let p = Point2::new(-5., 4.);
+    let q = s.local_position(&e.doc.model, Space::Concept, p);
+    s.apply(e, Action::Tool(Tool::Tree), size)?;
+    s.press(e, q)?;
+    let source = s
+        .choice_record(Space::Concept)
+        .ok_or("Could not place tree concept")?;
+    let q = s.local_position(&e.doc.model, Space::Concept, Point2::new(7., 4.));
+    s.apply(e, Action::Tool(Tool::Shrub), size)?;
+    s.press(e, q)?;
+    s.apply(e, Action::Tool(Tool::Area), size)?;
+    for (x, y) in [(-11., -8.), (11., -8.), (11., -1.), (-11., -1.)] {
+        let p = s.local_position(&e.doc.model, Space::Concept, Point2::new(x, y));
+        s.press(e, p)?;
+    }
+    s.apply(e, Action::Finish, size)?;
+    let surface = s
+        .choice_record(Space::Concept)
+        .ok_or("Missing concept surface")?;
+    s.choose(Space::Concept, Some(Selection::Record(source)));
+    s.apply(e, Action::DetailBirch, size)?;
+    let first = s
+        .choice_record(Space::Detail)
+        .ok_or("Missing first detail")?;
+    s.apply(e, Action::DetailBirch, size)?;
+    let second = s
+        .choice_record(Space::Detail)
+        .ok_or("Missing second detail")?;
+    if first == second {
+        return Err("Detail IDs reused".into());
+    }
+    let at = s.local_position(&e.doc.model, Space::Detail, p);
+    s.press(e, at)?;
+    let offset = Vec2::new(
+        s.view(Space::Detail).zoom * 4.,
+        -s.view(Space::Detail).zoom * 2.,
+    );
+    s.motion(e, at + offset);
+    s.release(e, at + offset)?;
+    s.apply(e, Action::AdjustPlant(PlantField::MatureHeight, 1.), size)?;
+    s.choose(Space::Detail, Some(Selection::Record(surface)));
+    s.apply(e, Action::DetailPaving, size)?;
+    s.choose(Space::Detail, Some(Selection::Record(second)));
+    s.choose(Space::Concept, Some(Selection::Record(source)));
+    s.apply(e, Action::Save, size)?;
+    let saved = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    e.key(KeyCode::KeyO, true, None)?;
+    if e.doc.model.to_json().map_err(|x| x.to_string())? != saved {
+        return Err("Visual studio save/reopen mismatch".into());
+    }
+    s.saved_revision = e.doc.model.revision();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spaces::document::Document;
+    fn editor() -> Editor {
+        Editor {
+            doc: Document::new().unwrap(),
+            path: "unused.json".into(),
+            status: String::new(),
+            offset: 0,
+        }
+    }
+    #[test]
+    fn direct_graph_and_semantic_detail_workflow() {
+        let size = Vec2::new(880., 660.);
+        let (mut e, mut v) = (editor(), State::default());
+        v.fit(&e.doc.model, Space::Vision, size);
+        for text in ["Shade\nProtect existing canopy", "Rain garden"] {
+            v.action(&mut e, Action::NewNote, size);
+            v.editing.as_mut().unwrap().buffer = text.into();
+            v.action(&mut e, Action::ApplyText, size);
+        }
+        let a = 1;
+        let b = 2;
+        v.link(&mut e, a, b, false).unwrap();
+        v.choose(Space::Vision, Some(Selection::Record(a)));
+        v.move_target(
+            &mut e,
+            Drag {
+                target: Selection::Record(a),
+                start: Vec2::ZERO,
+                delta: Vec2::new(40., 20.),
+                space: Space::Vision,
+            },
+        )
+        .unwrap();
+        assert!(e.doc.model.vision().positions.contains_key(&a));
+        v.action(&mut e, Action::EditText, size);
+        v.editing.as_mut().unwrap().buffer = "Shade\nKeep canopy".into();
+        v.action(&mut e, Action::ApplyText, size);
+        assert_eq!(e.doc.model.vision().links.len(), 1);
+        v.action(&mut e, Action::Tab(Space::Concept), size);
+        v.action(&mut e, Action::Tool(Tool::Tree), size);
+        v.press(&mut e, size * 0.5).unwrap();
+        let source = v.choice_record(Space::Concept).unwrap();
+        let original = e.doc.model.record(source).cloned();
+        v.action(&mut e, Action::DetailBirch, size);
+        let first = v.choice_record(Space::Detail).unwrap();
+        v.action(&mut e, Action::DetailBirch, size);
+        let second = v.choice_record(Space::Detail).unwrap();
+        assert_ne!(first, second);
+        v.move_target(
+            &mut e,
+            Drag {
+                target: Selection::Record(second),
+                start: Vec2::ZERO,
+                delta: Vec2::new(60., 0.),
+                space: Space::Detail,
+            },
+        )
+        .unwrap();
+        assert_eq!(e.doc.model.record(source).cloned(), original);
+        v.action(&mut e, Action::GoSource, size);
+        assert_eq!(e.doc.active, Space::Concept);
+        assert_eq!(v.choice_record(Space::Concept), Some(source));
+        let json = e.doc.model.to_json().unwrap();
+        assert_eq!(Project::from_json(&json).unwrap().to_json().unwrap(), json);
+    }
+    #[test]
+    fn edit_text_select_all_replaces_instead_of_appending() {
+        let size = Vec2::new(880., 660.);
+        let (mut e, mut v) = (editor(), State::default());
+        v.action(&mut e, Action::NewNote, size);
+        v.editing.as_mut().unwrap().buffer = "Water".into();
+        v.action(&mut e, Action::ApplyText, size);
+        v.action(&mut e, Action::EditText, size);
+        v.key(&mut e, KeyCode::KeyA, true, false, None, size);
+        v.key(
+            &mut e,
+            KeyCode::KeyW,
+            false,
+            false,
+            Some("Water meadow"),
+            size,
+        );
+        v.key(&mut e, KeyCode::Enter, false, false, None, size);
+        assert_eq!(
+            e.doc.model.record(1),
+            Some(&Artifact::Note {
+                text: "Water meadow".into()
+            })
+        );
+    }
+}

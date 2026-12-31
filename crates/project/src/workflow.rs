@@ -7,40 +7,103 @@ pub enum Artifact {
     Sheet { note: EntityId, title: String },
     Concept { note: EntityId, geometry: EntityId },
     Detail { concept: EntityId, material: String },
+    Symbol { symbol: ConceptSymbol },
+    Plant { plant: DetailedPlant },
+    Surface { surface: ConceptSurface },
+    Paving { paving: DetailedPaving },
 }
 
 impl Artifact {
     fn valid(&self, file: &ProjectFile) -> bool {
-        let find = |id: &EntityId| {
-            file.records
-                .binary_search_by_key(id, |r| r.0)
-                .ok()
-                .map(|idx| &file.records[idx].1)
-        };
-        let note_exists = |id| matches!(find(id), Some(Self::Note { .. }));
+        let note_exists = |id| matches!(file.record(id), Some(Self::Note { .. }));
         match self {
             Self::Note { text } => !text.trim().is_empty(),
-            Self::Sheet { note, title } => note_exists(note) && !title.trim().is_empty(),
+            Self::Sheet { note, title } => note_exists(*note) && !title.trim().is_empty(),
             Self::Concept { note, geometry } => {
-                note_exists(note) && file.entities.contains_key(geometry)
+                note_exists(*note) && file.entities.contains_key(geometry)
             }
             Self::Detail { concept, material } => {
-                matches!(find(concept), Some(Self::Concept { .. })) && !material.trim().is_empty()
+                matches!(file.record(*concept), Some(Self::Concept { .. }))
+                    && !material.trim().is_empty()
             }
+            Self::Symbol { symbol } => symbol.valid(file),
+            Self::Plant { plant } => plant.valid(file),
+            Self::Surface { surface } => surface.valid(file),
+            Self::Paving { paving } => paving.valid(file),
+        }
+    }
+    pub(super) fn requires_v6(&self) -> bool {
+        matches!(
+            self,
+            Self::Symbol { .. } | Self::Plant { .. } | Self::Surface { .. } | Self::Paving { .. }
+        )
+    }
+    /// A geometry edit may not invalidate the kind of boundary referenced by a semantic surface.
+    pub(super) fn accepts_geometry(&self, id: EntityId, shape: Option<&Shape>) -> bool {
+        match self {
+            Self::Concept { geometry, .. } if *geometry == id => shape.is_some(),
+            Self::Surface { surface } if surface.boundary == id => {
+                matches!(shape, Some(Shape::Polygon { .. }))
+            }
+            Self::Paving { paving } if paving.boundary == id => {
+                matches!(shape, Some(Shape::Polygon { .. }))
+            }
+            _ => true,
+        }
+    }
+    fn same_identity(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Plant { plant: a }, Self::Plant { plant: b }) => {
+                a.source_concept == b.source_concept
+            }
+            (Self::Paving { paving: a }, Self::Paving { paving: b }) => {
+                a.source_surface == b.source_surface && a.boundary == b.boundary
+            }
+            (Self::Surface { surface: a }, Self::Surface { surface: b }) => {
+                a.boundary == b.boundary
+            }
+            (
+                Self::Concept {
+                    note: a,
+                    geometry: ga,
+                },
+                Self::Concept {
+                    note: b,
+                    geometry: gb,
+                },
+            ) => a == b && ga == gb,
+            (Self::Detail { concept: a, .. }, Self::Detail { concept: b, .. }) => a == b,
+            (Self::Sheet { note: a, .. }, Self::Sheet { note: b, .. }) => a == b,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
 }
-
 impl ProjectFile {
-    // Preserve the v4 wire format for CAD and integrated projects without artifacts.
+    pub(super) fn record(&self, id: EntityId) -> Option<&Artifact> {
+        self.records
+            .binary_search_by_key(&id, |r| r.0)
+            .ok()
+            .map(|i| &self.records[i].1)
+    }
+    pub(super) fn polygon(&self, id: EntityId) -> bool {
+        matches!(
+            self.entities.get(&id).map(|e| &e.shape),
+            Some(Shape::Polygon { .. })
+        )
+    }
+    pub(super) fn needs_v6(&self) -> bool {
+        !self.vision.is_empty() || self.records.iter().any(|(_, a)| a.requires_v6())
+    }
+    // Preserve the v4 and v5 wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.records.is_empty() {
+        self.schema_version = if self.needs_v6() {
+            SCHEMA_VERSION
+        } else if self.records.is_empty() {
             4
         } else {
-            SCHEMA_VERSION
+            5
         };
     }
-
     pub(super) fn validate_records(&self) -> Result<(), ProjectError> {
         let mut last = 0;
         for (id, item) in &self.records {
@@ -53,12 +116,83 @@ impl ProjectFile {
             }
             last = *id;
         }
+        if !self.vision.valid(self) {
+            return Err(ProjectError::InvalidMetadata);
+        }
         Ok(())
     }
 }
 impl Project {
     pub fn records(&self) -> &[(EntityId, Artifact)] {
         &self.file.records
+    }
+    pub fn record(&self, id: EntityId) -> Option<&Artifact> {
+        self.file.record(id)
+    }
+    pub fn vision(&self) -> &VisionLayout {
+        &self.file.vision
+    }
+    fn pair_ids(&self) -> Result<(EntityId, EntityId, EntityId), ProjectError> {
+        let boundary = self.file.next_id;
+        let record = boundary.checked_add(1).ok_or(ProjectError::IdExhausted)?;
+        let next = record.checked_add(1).ok_or(ProjectError::IdExhausted)?;
+        Ok((boundary, record, next))
+    }
+    pub(super) fn create_surface(&mut self, draft: SurfaceDraft) -> Result<Edit, ProjectError> {
+        let shape = Shape::Polygon {
+            vertices: draft.vertices,
+        };
+        shape.validate()?;
+        let (boundary, record_id, next) = self.pair_ids()?;
+        let surface = ConceptSurface {
+            boundary,
+            label: draft.label,
+            note: draft.note,
+            tint: draft.tint,
+            texture_ref: draft.texture_ref,
+        };
+        if !surface.valid_fields(&self.file) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        self.file.next_id = next;
+        Ok(Edit::EntityRecord {
+            geometry_id: boundary,
+            geometry: Entity { shape },
+            record_id,
+            item: Box::new(Artifact::Surface { surface }),
+        })
+    }
+    pub(super) fn detail_surface(&mut self, draft: PavingDraft) -> Result<Edit, ProjectError> {
+        let Some(Artifact::Surface { surface }) = self.record(draft.source_surface) else {
+            return Err(ProjectError::InvalidMetadata);
+        };
+        let shape = self
+            .get(surface.boundary)
+            .ok_or(ProjectError::Missing(surface.boundary))?
+            .shape
+            .clone();
+        let (boundary, record_id, next) = self.pair_ids()?;
+        let paving = DetailedPaving {
+            source_surface: draft.source_surface,
+            boundary,
+            kind: draft.kind,
+            material: draft.material,
+            format_mm: draft.format_mm,
+            pattern: draft.pattern,
+            thickness_mm: draft.thickness_mm,
+            layers: draft.layers,
+            specification: draft.specification,
+        };
+        if !paving.valid_fields(&self.file) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        self.file.next_id = next;
+        Ok(Edit::EntityRecord {
+            geometry_id: boundary,
+            geometry: Entity { shape },
+            record_id,
+            item: Box::new(Artifact::Paving { paving }),
+        })
     }
     pub(super) fn append_record(&mut self, item: Artifact) -> Result<Edit, ProjectError> {
         if !item.valid(&self.file) {
@@ -67,6 +201,30 @@ impl Project {
         let id = self.file.next_id;
         self.file.next_id = id.checked_add(1).ok_or(ProjectError::IdExhausted)?;
         Ok(Edit::Record(id, item))
+    }
+    pub(super) fn replace_record(
+        &self,
+        id: EntityId,
+        item: Artifact,
+    ) -> Result<Edit, ProjectError> {
+        let before = self.record(id).ok_or(ProjectError::Missing(id))?;
+        if !before.same_identity(&item) || !item.valid(&self.file) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        Ok(Edit::RecordReplace {
+            id,
+            before: Box::new(before.clone()),
+            after: Box::new(item),
+        })
+    }
+    pub(super) fn set_vision(&self, layout: VisionLayout) -> Result<Edit, ProjectError> {
+        if !layout.valid(&self.file) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        Ok(Edit::Vision {
+            before: Box::new(self.file.vision.clone()),
+            after: Box::new(layout),
+        })
     }
 }
 

@@ -43,9 +43,9 @@ Rust, native desktop, local-first. Основная геометрия CPU/f64, 
 ## Development
 [Integrated prototype / Sprint 5](docs/SPRINT_05.md): `cargo run --locked -p studio -- --integrated`.
 
-[CAD Lab / Sprint 2](docs/SPRINT_02.md): `cargo run --locked -p studio -- --cad project.lndscp.json`.
+[Три визуальных рабочих пространства](docs/SPRINT_02.md): `cargo run --locked -p studio -- --spaces project.lndscp.json`. Vision — доска идей, Concept — рисовать и размещать намерения, Detail — самостоятельные детализированные объекты. [UX и типы объектов](docs/adr/003-casual-workspaces.md). Точный CAD — дополнительный режим того же проекта; переходить после сохранения/закрытия текущего режима.
 
-[Три рабочих пространства](docs/SPRINT_02.md): `cargo run --locked -p studio -- --spaces project.lndscp.json`. Оба режима сохраняют единый формат проекта; для перехода закройте текущий режим после сохранения.
+[CAD Lab / Sprint 2](docs/SPRINT_02.md): `cargo run --locked -p studio -- --cad project.lndscp.json`.
 
 Прежний [Render Lab](benchmarks/README.md) доступен через параметры бенчмарка.
 
