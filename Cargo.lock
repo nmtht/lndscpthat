@@ -4523,6 +4523,7 @@ dependencies = [
  "bevy",
  "documentation",
  "geometry",
+ "half",
  "procedural",
  "project",
  "render-3d",

@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 bevy.workspace = true
+half = "2.7"
 render-3d = { path = "../../crates/render-3d" }
 geometry = { path = "../../crates/geometry" }
 spatial = { path = "../../crates/spatial" }

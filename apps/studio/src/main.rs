@@ -1,5 +1,6 @@
 mod cad;
 mod exchange_cli;
+mod grove;
 mod landscape;
 use bevy::{
     app::ScheduleRunnerPlugin,
@@ -12,6 +13,9 @@ use render_3d::{LabConfig, RenderLabPlugin};
 use std::time::Duration;
 fn main() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || matches!(args[0].as_str(), "--birch" | "--birch-shot") {
+        return grove::run(args.first().is_some_and(|s| s == "--birch-shot"));
+    }
     if matches!(
         args.first().map(String::as_str),
         Some("--import-site" | "--export-site")
