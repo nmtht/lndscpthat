@@ -206,6 +206,147 @@ pub(super) fn birch(mut seed: u32, detail: usize) -> (Mesh, [Mesh; LEAF_GROUPS],
     (wood.bark_mesh(), leaves.map(Batch::mesh), snow)
 }
 
+fn scoped_random(seed: u32, keys: &[usize]) -> impl FnMut() -> f32 + use<> {
+    let mut state = keys.iter().fold(seed, |h, k| {
+        h.wrapping_add(*k as u32)
+            .wrapping_mul(0x9e3779b9)
+            .rotate_left(13)
+            ^ 0x85ebca6b
+    });
+    move || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        (state >> 8) as f32 / 16777216.
+    }
+}
+pub(super) fn project_birch(seed: u32, detail: usize) -> (Mesh, [Mesh; LEAF_GROUPS], Mesh) {
+    let mut wood = Batch::default();
+    let mut leaves: [Batch; LEAF_GROUPS] = std::array::from_fn(|_| Batch::default());
+    let trunk: Vec<_> = (0..=60)
+        .map(|i| {
+            let h = i as f32 * 0.2;
+            Vec3::new(
+                h * 0.034 + (h * 1.6).sin() * 0.039,
+                h,
+                (h * 0.8).sin() * 0.135,
+            )
+        })
+        .collect();
+    wood.limb(&trunk, 0.176, [12, 9, 6][detail], 1.);
+    for (i, &base) in trunk
+        .iter()
+        .enumerate()
+        .take(58)
+        .skip(15)
+        .step_by([1, 2, 4][detail])
+    {
+        let mut rnd = scoped_random(seed, &[i, 0]);
+        let t = (i - 15) as f32 / 45.;
+        let a = i as f32 * 2.4 + rnd() * 0.56;
+        let length = (0.45 + 2.94 * (1. - t.powf(1.8))) * (0.65 + 0.45 * rnd());
+        let lift = length * (0.46 + rnd() * 0.48 + t * 0.65);
+        let branch: Vec<_> = (0..=10)
+            .map(|j| {
+                let f = j as f32 * 0.1;
+                base + radial(a) * length * f
+                    + Vec3::Y * (lift * f * (1.55 - 0.7 * f))
+                    + radial(a + 1.57) * f * (rnd() - 0.5) * 0.22
+            })
+            .collect();
+        wood.limb(&branch, 0.018 + length * 0.012, [7, 5, 4][detail], 0.72);
+        for (j, &origin) in branch.iter().enumerate().skip(2).step_by([2, 2, 4][detail]) {
+            let mut rnd = scoped_random(seed, &[i, j, 1]);
+            let angle = a + if j % 2 == 0 { 1. } else { -1. } * (0.45 + rnd());
+            let reach = (0.32 + rnd() * 0.94) * length.min(1.);
+            let shoot: Vec<_> = (0..=6)
+                .map(|s| {
+                    let f = s as f32 / 6.;
+                    origin
+                        + radial(angle) * reach * f
+                        + Vec3::Y * (reach * f * (1.2 - f) + rnd() * 0.08 * f)
+                })
+                .collect();
+            wood.limb(&shoot, 0.012, [5, 4, 3][detail], 0.12);
+            for (k, start) in shoot.iter().enumerate().skip(2).step_by([1, 2, 2][detail]) {
+                let mut rnd = scoped_random(seed, &[i, j, k, 2]);
+                let span = 0.34 + rnd() * 0.92;
+                let out = radial(angle + rnd() * 2. - 1.) * (0.23 + rnd() * 0.46);
+                let twig: Vec<_> = (0..=10)
+                    .map(|s| {
+                        let f = s as f32 / 10.;
+                        *start
+                            + out * f
+                            + Vec3::Y * (0.24 * f - span * f * f)
+                            + radial(rnd() * TAU) * f * 0.046
+                    })
+                    .collect();
+                if detail < 2 {
+                    wood.limb(&twig, 0.004, 3, 0.);
+                }
+                let tint =
+                    Vec3::new(0.38, 0.50, 0.30).lerp(Vec3::new(0.99, 0.91, 0.60), rnd() * 0.80);
+                for (leaf_index, p) in twig.iter().enumerate().skip(1).step_by([1, 1, 2][detail]) {
+                    for leaf_variant in 0..3 {
+                        let mut rnd = scoped_random(seed, &[i, j, k, leaf_index, leaf_variant, 3]);
+                        let b = rnd() * TAU;
+                        let d = (radial(b) - Vec3::Y * (rnd() * 1.7 - 0.38)).normalize()
+                            * (0.055 + 0.040 * rnd());
+                        let scale = [1.0, 1.57, 2.4][detail];
+                        let w = (radial(b + 1.571) + Vec3::Y * (rnd() - 0.5)) * 0.034 * scale;
+                        let group = (i + leaf_index + leaf_variant) % LEAF_GROUPS;
+                        leaves[group].leaf(*p, d * scale, w, tint * (0.61 + rnd() * 0.39));
+                    }
+                }
+            }
+        }
+    }
+    let snow = wood.snow_caps();
+    (wood.bark_mesh(), leaves.map(Batch::mesh), snow)
+}
+
+/// Generic woody deciduous shrub visual typology, not a botanical cultivar.
+/// Same structural stems across LOD, seasonal leaves and branch snow.
+pub(super) fn shrub(seed: u32, detail: usize) -> (Mesh, [Mesh; LEAF_GROUPS], Mesh) {
+    let mut wood = Batch::default();
+    let mut leaves: [Batch; LEAF_GROUPS] = std::array::from_fn(|_| Batch::default());
+    for i in 0..18 {
+        let mut rnd = scoped_random(seed, &[i, 7]);
+        let a = i as f32 * 2.399 + 0.33 * rnd();
+        let length = 0.65 + 0.42 * rnd();
+        let height = 0.40 + 0.67 * rnd();
+        let stem = (0..=6)
+            .map(|j| {
+                let f = j as f32 / 6.;
+                radial(a) * length * f * f + Vec3::Y * height * f
+            })
+            .collect::<Vec<_>>();
+        wood.limb(&stem, 0.017, [6, 5, 4][detail], 0.5);
+        for (j, p) in stem.iter().enumerate().skip(2).step_by([1, 2, 2][detail]) {
+            for side in 0..2 {
+                let mut rnd = scoped_random(seed, &[i, j, side, 8]);
+                let branch_angle = a + (if side == 0 { -1. } else { 1. }) * (0.6 + rnd() * 0.8);
+                let d =
+                    radial(branch_angle) * (0.12 + 0.24 * rnd()) + Vec3::Y * (0.10 + 0.24 * rnd());
+                let twig = [*p, *p + d * 0.52, *p + d];
+                wood.limb(&twig, 0.005, [4, 3, 3][detail], 0.3);
+                for k in (0..12).step_by([1, 2, 3][detail]) {
+                    let mut rnd = scoped_random(seed, &[i, j, side, k, 9]);
+                    let b = rnd() * TAU;
+                    let p = *p + d * (k as f32 / 12.) + radial(b) * (0.03 + rnd() * 0.07);
+                    let size = [1., 1.35, 1.8][detail];
+                    leaves[(i + j + side + k) % LEAF_GROUPS].leaf(
+                        p,
+                        (radial(b) + Vec3::Y * (0.3 + rnd() * 0.4)) * 0.09 * size,
+                        radial(b + 1.57) * 0.035 * size,
+                        Vec3::splat(0.65 + 0.35 * rnd()),
+                    );
+                }
+            }
+        }
+    }
+    let snow = wood.snow_caps();
+    (wood.bark_mesh(), leaves.map(Batch::mesh), snow)
+}
+
 // Lightweight evergreen silhouette for context outside the measured plot.
 pub(super) fn spruce(mut seed: u32) -> [Mesh; 2] {
     let mut random = || {

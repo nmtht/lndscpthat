@@ -125,6 +125,11 @@ pub(super) struct SourceState {
     pub zoom: f32,
     pub origin: Point2,
     pub data_ready: bool,
+    pub setup_open: bool,
+    pub native_page: usize,
+    pub request: Option<Request>,
+    pub job_active: bool,
+    pub job_epoch: u64,
 }
 impl Default for SourceState {
     fn default() -> Self {
@@ -138,6 +143,11 @@ impl Default for SourceState {
             zoom: 1.,
             origin: Point2::default(),
             data_ready: false,
+            setup_open: false,
+            native_page: 0,
+            request: None,
+            job_active: false,
+            job_epoch: 0,
         }
     }
 }
@@ -194,6 +204,8 @@ impl SourceState {
                 _ => true,
             });
             self.selected = Some(id);
+            self.native_page = 0;
+            self.setup_open = false;
             if changed || !self.data_ready {
                 self.fit(p, size);
             }
@@ -221,7 +233,7 @@ pub(super) fn import_path(
     s: &str,
     kind: SourceKind,
     coords: CoordinatesChoice,
-    p: &Project,
+    p: &Crs,
 ) -> Result<SourceLayer, String> {
     let path = path(s)?;
     let ext = path
@@ -272,11 +284,11 @@ pub(super) fn import_path(
                 );
             }
         };
-        SourceLayer::from_dwg(name, kind, p.crs().clone(), &bytes, override_units)
+        SourceLayer::from_dwg(name, kind, p.clone(), &bytes, override_units)
     } else {
         let text =
             String::from_utf8(bytes).map_err(|_| "Не удалось прочитать GeoJSON как UTF-8")?;
-        SourceLayer::from_geojson(name, kind, coords.declared(p.crs())?, text)
+        SourceLayer::from_geojson(name, kind, coords.declared(p)?, text)
     }
 }
 pub(super) fn export_path(s: &str, l: &SourceLayer) -> Result<(), String> {
@@ -317,6 +329,108 @@ pub(super) fn export_path(s: &str, l: &SourceLayer) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Request {
+    Browse,
+    Import {
+        path: String,
+        kind: SourceKind,
+        coordinates: CoordinatesChoice,
+    },
+}
+enum JobResult {
+    Browse(Option<PathBuf>),
+    Import(Box<Result<SourceLayer, String>>),
+}
+#[derive(Default)]
+pub(super) struct Worker {
+    pending: Option<(u64, u64, std::sync::mpsc::Receiver<JobResult>)>,
+}
+impl Worker {
+    pub fn poll(&mut self, editor: &mut super::Editor, state: &mut super::visual::State) {
+        use super::visual::TextKind;
+        use std::sync::mpsc::TryRecvError;
+        if let Some((epoch, load, receiver)) = &self.pending {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    let active = state.source.job_active
+                        && *epoch == state.source.job_epoch
+                        && *load == editor.load_epoch;
+                    self.pending = None;
+                    if active {
+                        state.source.job_active = false;
+                        match result {
+                            JobResult::Browse(Some(path)) => {
+                                if let Some(edit) = state
+                                    .editing
+                                    .as_mut()
+                                    .filter(|e| e.kind == TextKind::SourceImport)
+                                {
+                                    if let Some(path) = path.to_str() {
+                                        edit.buffer = path.into();
+                                        editor.status =
+                                            "Проверьте единицы, затем нажмите «Готово»".into();
+                                    } else {
+                                        editor.status = "Имя файла не представимо в UTF-8".into();
+                                    }
+                                }
+                            }
+                            JobResult::Browse(None) => {
+                                editor.status =
+                                    "Файл не выбран. Можно вставить путь вручную.".into()
+                            }
+                            JobResult::Import(result) => match *result {
+                                Ok(layer) => match state.install_source(editor, layer) {
+                                    Ok(()) => (),
+                                    Err(e) => editor.status = e,
+                                },
+                                Err(e) => editor.status = e,
+                            },
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    let active = state.source.job_active
+                        && *epoch == state.source.job_epoch
+                        && *load == editor.load_epoch;
+                    self.pending = None;
+                    if active {
+                        state.source.job_active = false;
+                        editor.status = "Операция с файлом завершилась ошибкой".into();
+                    }
+                }
+                Err(TryRecvError::Empty) => (),
+            }
+        }
+        if self.pending.is_none()
+            && let Some(request) = state.source.request.take()
+        {
+            let crs = editor.doc.model.crs().clone();
+            let (send, recv) = std::sync::mpsc::channel();
+            let epoch = state.source.job_epoch;
+            let load = editor.load_epoch;
+            std::thread::spawn(move || {
+                let result = match request {
+                    Request::Browse => JobResult::Browse(
+                        rfd::FileDialog::new()
+                            .set_title("Выберите исходный DWG")
+                            .add_filter("DWG", &["dwg"])
+                            .add_filter("GeoJSON", &["geojson", "json"])
+                            .pick_file(),
+                    ),
+                    Request::Import {
+                        path,
+                        kind,
+                        coordinates,
+                    } => JobResult::Import(Box::new(import_path(&path, kind, coordinates, &crs))),
+                };
+                let _ = send.send(result);
+            });
+            self.pending = Some((epoch, load, recv));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,7 +460,7 @@ mod tests {
             orig.to_str().unwrap(),
             SourceKind::Utilities,
             CoordinatesChoice::Millimetres,
-            &p,
+            p.crs(),
         )
         .unwrap();
         assert_eq!(

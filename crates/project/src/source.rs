@@ -38,6 +38,8 @@ pub struct SourceLayer {
     pub original_geojson: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_dwg: Option<Box<DwgSource>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dwg_setup: Option<crate::survey::DwgSetup>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +52,7 @@ pub struct ReferencePreview {
     pub paths: Vec<ReferencePath>,
     pub features: usize,
     pub coordinates: usize,
+    pub roles: Vec<Option<crate::survey::LayerRole>>,
 }
 impl SourceLayer {
     pub fn from_geojson(
@@ -65,6 +68,7 @@ impl SourceLayer {
             visible: true,
             original_geojson: text,
             native_dwg: None,
+            dwg_setup: None,
         };
         layer.preview()?;
         Ok(layer)
@@ -84,6 +88,7 @@ impl SourceLayer {
             visible: true,
             original_geojson: String::new(),
             native_dwg: Some(Box::new(native_dwg)),
+            dwg_setup: None,
         };
         layer.preview()?;
         Ok(layer)
@@ -123,19 +128,46 @@ impl SourceLayer {
                 return Err("Неверный тип исходных данных DWG".into());
             }
             dwg.validate()?;
-            let paths = dwg
+            if let Some(setup) = &self.dwg_setup {
+                setup.validate(dwg)?;
+            }
+            let paths_and_roles = dwg
                 .paths
                 .iter()
-                .filter(|p| !p.hidden)
-                .map(|p| p.geometry.clone())
+                .filter(|p| {
+                    !p.hidden
+                        && self
+                            .dwg_setup
+                            .as_ref()
+                            .is_none_or(|s| s.visible(&p.effective_layer))
+                })
+                .map(|p| {
+                    let mut path = p.geometry.clone();
+                    if let Some(setup) = &self.dwg_setup {
+                        for point in &mut path.points {
+                            *point = setup.align_xy(*point);
+                        }
+                    }
+                    (
+                        path,
+                        self.dwg_setup
+                            .as_ref()
+                            .map(|s| s.rule(&p.effective_layer).role),
+                    )
+                })
                 .collect::<Vec<_>>();
+            let (paths, roles): (Vec<_>, Vec<_>) = paths_and_roles.into_iter().unzip();
+            if paths.iter().flat_map(|p| &p.points).any(|p| !p.finite()) {
+                return Err("Совмещение даёт недопустимые координаты".into());
+            }
             return Ok(ReferencePreview {
                 coordinates: paths.iter().map(|p| p.points.len()).sum(),
                 features: dwg.report.model_entities,
                 paths,
+                roles,
             });
         }
-        if matches!(self.coordinates, SourceCoordinates::Cad { .. }) {
+        if self.dwg_setup.is_some() || matches!(self.coordinates, SourceCoordinates::Cad { .. }) {
             return Err("Не сохранён исходный DWG".into());
         }
         if self.original_geojson.len() > MAX_BYTES {
@@ -175,6 +207,7 @@ impl SourceLayer {
             return Err("Исходный слой не содержит геометрии для просмотра".into());
         }
         Ok(ReferencePreview {
+            roles: vec![None; builder.paths.len()],
             paths: builder.paths,
             features: builder.features,
             coordinates: builder.total,

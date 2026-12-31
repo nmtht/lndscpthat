@@ -85,6 +85,14 @@ pub struct DwgPath {
     pub block_chain: Vec<String>,
     pub hidden: bool,
     pub geometry: ReferencePath,
+    /// Original DWG entity handle and enclosing INSERT instances, absent in schema 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub insert_handles: Vec<u64>,
+    /// Actual survey Z in metres for POINT and 3D POLYLINE only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survey_z: Option<Vec<f64>>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -176,7 +184,7 @@ impl DwgSource {
         let mut model_entities = 0;
         for item in doc.model_space_entities() {
             model_entities += 1;
-            builder.entity(item, Affine::identity(), &[], None, false)?;
+            builder.entity(item, Affine::identity(), &[], &[], None, false)?;
         }
         if builder.paths.is_empty() {
             return Err(
@@ -275,6 +283,13 @@ impl DwgSource {
             if path.geometry.points.is_empty()
                 || path.geometry.points.iter().any(|p| !p.finite())
                 || path.block_chain.len() > MAX_DEPTH
+                || path.handle == Some(0)
+                || (!path.insert_handles.is_empty()
+                    && path.insert_handles.len() != path.block_chain.len())
+                || path.insert_handles.contains(&0)
+                || path.survey_z.as_ref().is_some_and(|z| {
+                    z.len() != path.geometry.points.len() || z.iter().any(|v| !v.is_finite())
+                })
             {
                 return Err("Неверная геометрия просмотра DWG".into());
             }
@@ -302,6 +317,8 @@ struct Affine {
     d: f64,
     tx: f64,
     ty: f64,
+    sz: f64,
+    tz: f64,
 }
 impl Affine {
     fn identity() -> Self {
@@ -312,6 +329,8 @@ impl Affine {
             d: 1.,
             tx: 0.,
             ty: 0.,
+            sz: 1.,
+            tz: 0.,
         }
     }
     fn apply(self, p: Point2) -> Point2 {
@@ -329,6 +348,8 @@ impl Affine {
             d: self.c * r.b + self.d * r.d,
             tx: t.x,
             ty: t.y,
+            sz: self.sz * r.sz,
+            tz: self.sz * r.tz + self.tz,
         }
     }
 }
@@ -416,6 +437,7 @@ impl Builder<'_> {
         e: &EntityType,
         t: Affine,
         chain: &[String],
+        handles: &[u64],
         inherited: Option<&str>,
         parent_hidden: bool,
     ) -> Result<(), String> {
@@ -503,20 +525,32 @@ impl Builder<'_> {
                     d,
                     tx: ins.insert_point.x - a * block.base_point.x - b * block.base_point.y,
                     ty: ins.insert_point.y - c * block.base_point.x - d * block.base_point.y,
+                    sz: ins.z_scale(),
+                    tz: ins.insert_point.z - ins.z_scale() * block.base_point.z,
                 };
-                if [a, b, c, d, local.tx, local.ty]
+                if [a, b, c, d, local.tx, local.ty, local.sz, local.tz]
                     .iter()
                     .any(|n| !n.is_finite())
                     || sx.abs() < 1e-12
                     || sy.abs() < 1e-12
+                    || local.sz.abs() < 1e-12
                 {
                     self.skip("INSERT: неверная трансформация");
                     return Ok(());
                 }
                 let mut next = chain.to_vec();
                 next.push(ins.block_name.clone());
+                let mut next_handles = handles.to_vec();
+                next_handles.push(e.common().handle.value());
                 for part in self.doc.entities_in_block(&ins.block_name) {
-                    self.entity(part, t.compose(local), &next, Some(effective), hidden)?;
+                    self.entity(
+                        part,
+                        t.compose(local),
+                        &next,
+                        &next_handles,
+                        Some(effective),
+                        hidden,
+                    )?;
                 }
                 return Ok(());
             }
@@ -541,12 +575,25 @@ impl Builder<'_> {
         if self.points > MAX_POINTS || self.paths.len() >= MAX_STROKES {
             return Err("Слишком много геометрии для просмотра DWG; разбейте чертёж".into());
         }
+        let survey_z = match e {
+            EntityType::Point(v) => Some(vec![v.location.z]),
+            EntityType::Polyline3D(v) => Some(v.vertices.iter().map(|q| q.position.z).collect()),
+            _ => None,
+        }
+        .map(|z| {
+            z.into_iter()
+                .map(|raw| (raw * t.sz + t.tz) * self.scale)
+                .collect()
+        });
         self.paths.push(DwgPath {
             source_layer: original.to_owned(),
             effective_layer: effective.to_owned(),
             block_chain: chain.to_vec(),
             hidden,
             geometry: ReferencePath { points, closed },
+            handle: Some(e.common().handle.value()),
+            insert_handles: handles.to_vec(),
+            survey_z,
         });
         Ok(())
     }
@@ -629,6 +676,79 @@ fn demo_dwg_with_units(unit_code: i16) -> Result<Vec<u8>, String> {
     text.insertion_point = Vector3::new(7000., 3000., 0.);
     text.common.layer = "Здания".into();
     doc.add_entity(EntityType::Text(text))
+        .map_err(|e| e.to_string())?;
+    DwgWriter::write_to_vec(&doc).map_err(|e| e.to_string())
+}
+
+/// Controlled surveyed 30×30 m site with global coordinates, real XYZ and a breakline.
+pub fn surveyed_dwg() -> Result<Vec<u8>, String> {
+    use acadrust::{
+        DwgWriter,
+        entities::{Insert, LwPolyline, Point, Polyline3D},
+        tables::{BlockRecord, Layer, TableEntry},
+        types::{DxfVersion, Vector2},
+    };
+    let mut doc = CadDocument::with_version(DxfVersion::AC1032);
+    doc.header.insertion_units = 6;
+    for name in ["Граница", "Отметки", "Бровка", "Скрытый"] {
+        let mut layer = Layer::new(name);
+        layer.flags.off = name == "Скрытый";
+        doc.layers.add(layer).map_err(|e| e.to_string())?;
+    }
+    let xyz =
+        |x: f64, y: f64| Vector3::new(500_000. + x, 6_000_000. + y, 100. + 0.02 * x + 0.01 * y);
+    let mut outline = LwPolyline::from_points(
+        [(0., 0.), (30., 0.), (30., 30.), (0., 30.)]
+            .into_iter()
+            .map(|(x, y)| {
+                let p = xyz(x, y);
+                Vector2::new(p.x, p.y)
+            })
+            .collect(),
+    );
+    outline.is_closed = true;
+    outline.common.layer = "Граница".into();
+    doc.add_entity(EntityType::LwPolyline(outline))
+        .map_err(|e| e.to_string())?;
+    for (x, y) in [(0., 0.), (30., 0.), (30., 30.), (0., 30.), (15., 15.)] {
+        let mut point = Point::at(xyz(x, y));
+        point.common.layer = "Отметки".into();
+        doc.add_entity(EntityType::Point(point))
+            .map_err(|e| e.to_string())?;
+    }
+    let mut line = Polyline3D::from_points(vec![xyz(0., 15.), xyz(15., 15.), xyz(30., 15.)]);
+    line.common.layer = "Бровка".into();
+    doc.add_entity(EntityType::Polyline3D(line))
+        .map_err(|e| e.to_string())?;
+    // Two actual INSERT instances preserve source handle and both instance IDs.
+    let mut inner = BlockRecord::new("SurveyInner");
+    let inner_handle = doc.allocate_handle();
+    inner.set_handle(inner_handle);
+    inner.block_entity_handle = doc.allocate_handle();
+    inner.block_end_handle = doc.allocate_handle();
+    doc.block_records.add(inner).map_err(|e| e.to_string())?;
+    let mut inner_point = Point::at(Vector3::new(0., 0., 10.));
+    inner_point.common.owner_handle = inner_handle;
+    doc.add_entity(EntityType::Point(inner_point))
+        .map_err(|e| e.to_string())?;
+    let mut outer = BlockRecord::new("SurveyOuter");
+    let outer_handle = doc.allocate_handle();
+    outer.set_handle(outer_handle);
+    outer.block_entity_handle = doc.allocate_handle();
+    outer.block_end_handle = doc.allocate_handle();
+    outer.base_point = Vector3::new(1., 2., 3.);
+    doc.block_records.add(outer).map_err(|e| e.to_string())?;
+    let mut nested = Insert::new("SurveyInner", Vector3::new(1., 2., 3.)).with_scale(1., 1., 2.);
+    nested.common.owner_handle = outer_handle;
+    doc.add_entity(EntityType::Insert(nested))
+        .map_err(|e| e.to_string())?;
+    let mut placed = Insert::new("SurveyOuter", Vector3::new(500015., 6000015., 80.45));
+    placed.common.layer = "Отметки".into();
+    doc.add_entity(EntityType::Insert(placed))
+        .map_err(|e| e.to_string())?;
+    let mut hidden = Point::at(Vector3::new(500000., 6000000., 900.));
+    hidden.common.layer = "Скрытый".into();
+    doc.add_entity(EntityType::Point(hidden))
         .map_err(|e| e.to_string())?;
     DwgWriter::write_to_vec(&doc).map_err(|e| e.to_string())
 }
@@ -732,10 +852,26 @@ mod tests {
             .id;
         assert_eq!(project.entities().count(), 0);
         let json = project.to_json().unwrap();
-        assert!(json.contains("\"schema_version\": 8"));
+        assert!(json.contains("\"schema_version\": 9"));
         assert_eq!(Project::from_json(&json).unwrap().to_json().unwrap(), json);
+        let mut old: serde_json::Value = serde_json::from_str(&json).unwrap();
+        old["schema_version"] = 8.into();
+        let paths = old["records"][0][1]["layer"]["native_dwg"]["paths"]
+            .as_array_mut()
+            .unwrap();
+        for path in paths {
+            let obj = path.as_object_mut().unwrap();
+            obj.remove("handle");
+            obj.remove("insert_handles");
+            obj.remove("survey_z");
+        }
+        let restored = Project::from_json(&old.to_string()).unwrap();
+        let restored_json: serde_json::Value =
+            serde_json::from_str(&restored.to_json().unwrap()).unwrap();
+        assert_eq!(restored_json, old);
+
         assert!(
-            Project::from_json(&json.replace("\"schema_version\": 8", "\"schema_version\": 7"))
+            Project::from_json(&json.replace("\"schema_version\": 9", "\"schema_version\": 7"))
                 .is_err()
         );
         let mut hidden = layer.clone();

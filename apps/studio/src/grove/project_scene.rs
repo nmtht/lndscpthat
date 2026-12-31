@@ -58,6 +58,7 @@ pub(crate) fn install(app: &mut App, layer: usize, headless: bool) {
     app.init_resource::<Environment>()
         .init_resource::<Weather>()
         .insert_resource(EnvironmentLayer(layer))
+        .insert_resource(ProjectLodPolicy(graphics.detail))
         .insert_resource(graphics)
         .insert_resource(DirectionalLightShadowMap { size: 2048 })
         .insert_resource(GlobalAmbientLight::NONE)
@@ -96,6 +97,7 @@ fn sync(
     environment: Res<Environment>,
     mut weather: ResMut<Weather>,
     mut graphics: ResMut<graphics::GraphicsSettings>,
+    mut lod: ResMut<ProjectLodPolicy>,
 ) {
     let next = environment.weather();
     if *weather != next {
@@ -107,19 +109,189 @@ fn sync(
             *graphics = next;
         }
     }
+    if lod.0 != graphics.detail {
+        lod.0 = graphics.detail;
+    }
+}
+
+/// Native project model keys, intentionally restricted to known visual assets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum ProjectPlantModel {
+    Birch,
+    Spruce,
+    Shrub,
+    Fern,
+}
+impl ProjectPlantModel {
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "grove/birch/procedural" => Some(Self::Birch),
+            "grove/spruce/procedural" => Some(Self::Spruce),
+            "grove/shrub/procedural" => Some(Self::Shrub),
+            "grove/fern/scanned" => Some(Self::Fern),
+            _ => None,
+        }
+    }
+    pub fn effective_lod(self, lod: u8) -> u8 {
+        match self {
+            Self::Birch | Self::Shrub => lod.min(2),
+            Self::Spruce | Self::Fern => 0,
+        }
+    }
+    pub fn foliage_visible(self, season: i32) -> bool {
+        let p = planting::phenology(season, 0);
+        match self {
+            Self::Spruce => true,
+            Self::Fern => p.snow < 0.57,
+            Self::Birch | Self::Shrub => p.leaf_fraction > 0.35 / tree::LEAF_GROUPS as f32,
+        }
+    }
+}
+/// Project viewport's actual renderer settings determine LOD. Existing demo
+/// graphics configuration is unchanged; session presets never alter records.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub(crate) struct ProjectLodPolicy(pub u8);
+impl ProjectLodPolicy {
+    pub fn choose(self, distance: f32, size: f32, previous: Option<u8>) -> u8 {
+        let scale = (size / 10.).clamp(0.45, 2.);
+        let near = [0., 8., 14.][self.0.min(2) as usize] * scale;
+        let mid = [12., 22., 35.][self.0.min(2) as usize] * scale;
+        // A 15% deadband avoids flickering when an orbit crosses a threshold.
+        let wanted = if near > 0. && distance < near {
+            0
+        } else if distance < mid {
+            1
+        } else {
+            2
+        };
+        match previous {
+            Some(0) if near > 0. && distance < near * 1.15 => 0,
+            Some(1) if (near == 0. || distance > near * 0.85) && distance < mid * 1.15 => 1,
+            Some(2) if distance > mid * 0.85 => 2,
+            _ => wanted,
+        }
+    }
+}
+/// All parts use a shared material slot and stable structural role across LOD.
+pub(crate) fn project_plant_meshes(
+    model: ProjectPlantModel,
+    lod: u8,
+) -> Vec<(Mesh, usize, PlantPart)> {
+    match model {
+        ProjectPlantModel::Birch | ProjectPlantModel::Shrub => {
+            let (wood, leaves, snow) = if model == ProjectPlantModel::Birch {
+                tree::project_birch(7721, model.effective_lod(lod) as usize)
+            } else {
+                tree::shrub(3807, model.effective_lod(lod) as usize)
+            };
+            let mut parts = vec![(
+                wood,
+                0,
+                if model == ProjectPlantModel::Birch {
+                    PlantPart::Bark
+                } else {
+                    PlantPart::Wood
+                },
+            )];
+            parts.extend(leaves.into_iter().enumerate().map(|(i, m)| {
+                (
+                    m,
+                    1,
+                    if model == ProjectPlantModel::Birch {
+                        PlantPart::Leaf(i)
+                    } else {
+                        PlantPart::ShrubLeaf(i)
+                    },
+                )
+            }));
+            parts.push((snow, 2, PlantPart::Snow));
+            parts
+        }
+        ProjectPlantModel::Spruce => {
+            let [wood, needles] = tree::spruce(9031);
+            vec![(wood, 0, PlantPart::Wood), (needles, 1, PlantPart::Needles)]
+        }
+        ProjectPlantModel::Fern => {
+            let mesh = fern::meshes()
+                .into_iter()
+                .next()
+                .expect("embedded CC0 fern");
+            vec![(mesh, 0, PlantPart::Fern)]
+        }
+    }
+}
+pub(crate) fn project_plant_materials(
+    model: ProjectPlantModel,
+    images: &mut Assets<Image>,
+) -> Vec<StandardMaterial> {
+    let wood = StandardMaterial {
+        base_color: Color::linear_rgb(0.18, 0.12, 0.08),
+        perceptual_roughness: 0.98,
+        ..default()
+    };
+    let snow = StandardMaterial {
+        base_color: Color::linear_rgb(0.93, 0.96, 1.),
+        cull_mode: None,
+        double_sided: true,
+        perceptual_roughness: 0.94,
+        reflectance: 0.20,
+        ..default()
+    };
+    match model {
+        ProjectPlantModel::Birch | ProjectPlantModel::Shrub => {
+            let bark = if model == ProjectPlantModel::Birch {
+                maps::surface(images, true)
+            } else {
+                wood
+            };
+            let foliage = StandardMaterial {
+                base_color: Color::linear_rgb(0.18, 0.36, 0.055),
+                base_color_texture: Some(maps::leaf_texture(images)),
+                alpha_mode: AlphaMode::Mask(0.43),
+                double_sided: true,
+                cull_mode: None,
+                diffuse_transmission: 0.35,
+                perceptual_roughness: 0.78,
+                reflectance: 0.24,
+                ..default()
+            };
+            vec![bark, foliage, snow]
+        }
+        ProjectPlantModel::Spruce => vec![
+            wood,
+            StandardMaterial {
+                base_color_texture: Some(maps::fir_twig(images)),
+                alpha_mode: AlphaMode::Mask(0.45),
+                double_sided: true,
+                cull_mode: None,
+                diffuse_transmission: 0.14,
+                perceptual_roughness: 0.93,
+                reflectance: 0.15,
+                ..default()
+            },
+        ],
+        ProjectPlantModel::Fern => vec![maps::fern(images)],
+    }
 }
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlantPart {
     Bark,
+    Wood,
     Leaf(usize),
+    ShrubLeaf(usize),
+    Needles,
+    Fern,
     Snow,
 }
 impl PlantPart {
     fn visible(self, phenology: planting::Phenology) -> bool {
         match self {
-            Self::Bark => true,
-            Self::Leaf(i) => phenology.leaf_fraction > (i as f32 + 0.35) / tree::LEAF_GROUPS as f32,
+            Self::Bark | Self::Wood | Self::Needles => true,
+            Self::Leaf(i) | Self::ShrubLeaf(i) => {
+                phenology.leaf_fraction > (i as f32 + 0.35) / tree::LEAF_GROUPS as f32
+            }
+            Self::Fern => phenology.snow < 0.57,
             Self::Snow => phenology.snow > 0.43,
         }
     }
@@ -130,8 +302,8 @@ pub(crate) struct ProjectGround {
     dry: StandardMaterial,
     snow: StandardMaterial,
 }
-/// Modelled project elevations are not implemented yet. Use a horizontal
-/// datum with physically scaled scanned materials, not invented demo hills.
+/// Shared scanned ground/snow materials for the actual TIN or an explicit
+/// flat reference datum when no survey exists.
 pub(crate) fn ground_assets(images: &mut Assets<Image>) -> (StandardMaterial, ProjectGround) {
     let dry = maps::ground(images);
     let snow = maps::snow_floor(images);
@@ -209,7 +381,7 @@ fn season_assets(
                     mat.base_color =
                         Color::linear_rgb(1. - wet * 0.25, 1. - wet * 0.25, 1. - wet * 0.24);
                 }
-                PlantPart::Leaf(_) => {
+                PlantPart::Leaf(_) | PlantPart::ShrubLeaf(_) => {
                     let summer = Vec3::new(0.19, 0.35, 0.046)
                         .lerp(Vec3::new(0.31, 0.43, 0.075), phenology.spring);
                     let c = summer.lerp(Vec3::new(0.80, 0.46, 0.045), phenology.autumn)
@@ -217,6 +389,26 @@ fn season_assets(
                     mat.base_color = Color::linear_rgb(c.x, c.y, c.z);
                     mat.perceptual_roughness = 0.78 - wet * 0.34;
                     mat.reflectance = 0.24 + wet * 0.12;
+                }
+                PlantPart::Wood => {
+                    mat.base_color = Color::linear_rgb(
+                        0.18 * (1. - wet * 0.25),
+                        0.12 * (1. - wet * 0.25),
+                        0.08 * (1. - wet * 0.25),
+                    );
+                    mat.perceptual_roughness = 0.98 - wet * 0.35;
+                }
+                PlantPart::Needles | PlantPart::Fern => {
+                    // Preserve the actual scanned foliage texture; evergreen
+                    // needles remain green, fern appearance is illustrative.
+                    let tint = if *part == PlantPart::Fern {
+                        Vec3::ONE.lerp(Vec3::new(0.8, 0.67, 0.40), phenology.autumn * 0.65)
+                    } else {
+                        Vec3::ONE
+                    };
+                    let c = tint * (1. - wet * 0.22);
+                    mat.base_color = Color::linear_rgb(c.x, c.y, c.z);
+                    mat.perceptual_roughness = 0.91 - wet * 0.3;
                 }
                 PlantPart::Snow => {}
             }
@@ -235,15 +427,15 @@ fn season_assets(
             let c = if phenology.snow > 0.56 {
                 Vec3::ONE
             } else {
-                Vec3::new(0.29, 0.34, 0.22).lerp(Vec3::new(0.42, 0.32, 0.20), phenology.autumn)
+                Vec3::new(0.115, 0.155, 0.064).lerp(Vec3::new(0.18, 0.126, 0.065), phenology.autumn)
             } * (1. - 0.25 * wet);
             m.base_color = Color::linear_rgb(c.x, c.y, c.z);
             m.base_color_texture = source.base_color_texture.clone();
             m.normal_map_texture = source.normal_map_texture.clone();
             m.occlusion_texture = source.occlusion_texture.clone();
             m.metallic_roughness_texture = source.metallic_roughness_texture.clone();
-            m.perceptual_roughness = 0.97 - wet * 0.71;
-            m.reflectance = 0.30 + wet * 0.24;
+            m.perceptual_roughness = 0.97 - wet * 0.45;
+            m.reflectance = 0.30 + wet * 0.12;
         }
     }
     for (p, handle) in &paving {
@@ -279,6 +471,24 @@ mod tests {
         e.weather = 4;
         assert_eq!(e.weather().precipitation, 2);
         assert!(solar(w.minutes, w.season).y < 0.);
+    }
+    #[test]
+    fn known_models_and_lod_deadband() {
+        assert_eq!(
+            ProjectPlantModel::from_key("grove/fern/scanned"),
+            Some(ProjectPlantModel::Fern)
+        );
+        assert_eq!(ProjectPlantModel::from_key("bad/model"), None);
+        assert!(ProjectPlantModel::Spruce.foliage_visible(18));
+        assert!(!ProjectPlantModel::Fern.foliage_visible(18));
+        let policy = ProjectLodPolicy(1);
+        assert_eq!(policy.choose(5., 10., None), 0);
+        assert_eq!(policy.choose(8.5, 10., Some(0)), 0);
+        assert_eq!(policy.choose(12., 10., Some(0)), 1);
+        assert_eq!(policy.choose(30., 10., Some(1)), 2);
+        assert_ne!(ProjectLodPolicy(0).choose(1., 10., None), 0);
+        let f = project_plant_meshes(ProjectPlantModel::Fern, 0);
+        assert_eq!(f.len(), 1);
     }
     #[test]
     fn plant_parts_have_seasonal_visibility_without_identity_change() {

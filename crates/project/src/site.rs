@@ -16,7 +16,10 @@ pub struct PathRef {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SiteSettings {
+    /// Current design surface; original topographic survey remains immutable separately.
     pub terrain: TerrainSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survey: Option<crate::survey::Survey>,
     pub boundary: EntityId,
     pub paths: Vec<PathRef>,
     pub trees: ScatterSettings,
@@ -238,6 +241,7 @@ pub fn reference_project() -> Result<crate::Project, crate::ProjectError> {
     };
     p.execute(Command::SetSite(Some(Box::new(SiteSettings {
         terrain,
+        survey: None,
         boundary,
         paths: vec![PathRef {
             entity: path,

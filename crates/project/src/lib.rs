@@ -3,8 +3,10 @@ mod domain;
 pub mod dwg;
 pub mod dxf;
 pub mod exchange;
+pub mod planting;
 pub mod site;
 pub mod source;
+pub mod survey;
 pub use source::{ReferencePath, ReferencePreview, SourceCoordinates, SourceKind, SourceLayer};
 mod workflow;
 pub use domain::{
@@ -18,7 +20,7 @@ use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 pub use workflow::Artifact;
 
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -116,6 +118,9 @@ impl From<serde_json::Error> for ProjectError {
 }
 #[derive(Clone, Debug)]
 pub enum Command {
+    /// Apply a group as one history revision. All operations succeed or none are installed.
+    Batch(Vec<Command>),
+    Reframe(Point2),
     Append(Artifact),
     ReplaceRecord {
         id: EntityId,
@@ -138,6 +143,11 @@ pub enum Command {
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Edit {
+    Batch(Vec<Edit>),
+    Frame {
+        before: LocalFrame,
+        after: LocalFrame,
+    },
     Record(EntityId, Artifact),
     EntityRecord {
         geometry_id: EntityId,
@@ -221,12 +231,18 @@ impl Project {
             )
             .map_err(ProjectError::InvalidSite)?;
         }
-        Ok(Self {
+        let project = Self {
             file,
             revision: 0,
             undo: vec![],
             redo: vec![],
-        })
+        };
+        if let Some(survey) = project.site().and_then(|s| s.survey.as_ref()) {
+            survey
+                .validate(&project)
+                .map_err(ProjectError::InvalidSite)?;
+        }
+        Ok(project)
     }
     pub fn entities(&self) -> impl Iterator<Item = (EntityId, &Entity)> {
         self.file.entities.iter().map(|(&id, e)| (id, e))
@@ -266,7 +282,7 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=8) {
+        if !matches!(version, 1..=9) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
@@ -293,6 +309,9 @@ impl Project {
         if file.schema_version < 8 && file.needs_v8() {
             return Err(ProjectError::InvalidMetadata);
         }
+        if file.schema_version < 9 && file.needs_v9() {
+            return Err(ProjectError::InvalidMetadata);
+        }
         file.schema_version = SCHEMA_VERSION;
         Self::from_file(file)
     }
@@ -304,6 +323,38 @@ impl Project {
     fn apply_edit(&mut self, edit: &Edit, forward: bool, rev: u64) -> Delta {
         self.revision = rev;
         match edit {
+            Edit::Batch(edits) => {
+                let mut last = Delta {
+                    revision: rev,
+                    id: 0,
+                    entity: None,
+                    site_changed: false,
+                };
+                let order: Box<dyn Iterator<Item = &Edit>> = if forward {
+                    Box::new(edits.iter())
+                } else {
+                    Box::new(edits.iter().rev())
+                };
+                for item in order {
+                    let delta = self.apply_edit(item, forward, rev);
+                    last.site_changed |= delta.site_changed;
+                    if delta.id != 0 {
+                        last.id = delta.id;
+                        last.entity = delta.entity;
+                    }
+                }
+                self.file.sync_schema();
+                last
+            }
+            Edit::Frame { before, after } => {
+                self.file.frame = if forward { *after } else { *before };
+                Delta {
+                    revision: rev,
+                    id: 0,
+                    entity: None,
+                    site_changed: true,
+                }
+            }
             Edit::EntityRecord {
                 geometry_id,
                 geometry,
@@ -410,6 +461,34 @@ impl Project {
     pub fn execute(&mut self, cmd: Command) -> Result<Delta, ProjectError> {
         let rev = self.next_revision()?;
         let edit = match cmd {
+            Command::Batch(commands) => {
+                if commands.is_empty()
+                    || commands.len() > 20_000
+                    || commands.iter().any(|c| matches!(c, Command::Batch(_)))
+                {
+                    return Err(ProjectError::InvalidMetadata);
+                }
+                let mut staged = Self {
+                    file: self.file.clone(),
+                    revision: self.revision,
+                    undo: vec![],
+                    redo: vec![],
+                };
+                for command in commands {
+                    staged.execute(command)?;
+                }
+                self.file.next_id = staged.file.next_id;
+                Edit::Batch(staged.undo)
+            }
+            Command::Reframe(origin) => {
+                if !origin.finite() || self.site().is_some() {
+                    return Err(ProjectError::InvalidMetadata);
+                }
+                Edit::Frame {
+                    before: self.file.frame,
+                    after: LocalFrame { origin },
+                }
+            }
             Command::Append(item) => self.append_record(item)?,
             Command::ReplaceRecord { id, item } => self.replace_record(id, item)?,
             Command::SetVision(layout) => self.set_vision(*layout)?,
@@ -453,6 +532,17 @@ impl Project {
             }
             Command::SetSite(site) => {
                 if let Some(s) = &site {
+                    if self
+                        .site()
+                        .and_then(|s| s.survey.as_ref())
+                        .is_some_and(|old| s.survey.as_ref() != Some(old))
+                    {
+                        return Err(ProjectError::InvalidMetadata);
+                    }
+                    if let Some(survey) = &s.survey {
+                        survey.validate(self).map_err(ProjectError::InvalidSite)?;
+                    }
+
                     s.validate(|id| self.get(id).map(|e| &e.shape), self.frame().origin)
                         .map_err(ProjectError::InvalidSite)?;
                 }

@@ -169,6 +169,7 @@ pub fn import_site(dxf_text: &str, csv: &str, spec: ImportSpec) -> Result<Projec
     let graph = Some(Graph::for_paths(paths.iter().map(|p| p.entity)));
     model
         .execute(Command::SetSite(Some(Box::new(SiteSettings {
+            survey: None,
             terrain,
             boundary: boundary_id.ok_or("boundary missing")?,
             paths,

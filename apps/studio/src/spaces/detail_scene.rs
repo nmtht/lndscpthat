@@ -1,6 +1,9 @@
 //! Document-owned 3D Detail viewport, using the same environmental renderer as Grove.
 use super::{Editor, Space, visual::State};
-use crate::grove::{Environment, PlantPart, ProjectGround, ProjectWetSurface};
+use crate::grove::{
+    Environment, PlantPart, ProjectGround, ProjectLodPolicy, ProjectPlantModel, ProjectWetSurface,
+};
+mod terrain_adapter;
 use bevy::{
     asset::RenderAssetUsages,
     camera::{Exposure, Hdr, RenderTarget, visibility::RenderLayers},
@@ -11,8 +14,13 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat},
 };
-use geometry::{Point2, Shape, polygon_area, triangulate};
+use geometry::{Point2, Shape};
+#[cfg(test)]
+use geometry::{polygon_area, triangulate};
 use project::{Artifact, DetailedPaving, DetailedPlant, EntityId, Project};
+use std::{collections::BTreeMap, sync::Arc};
+use terrain::{PathDesign, TerrainSource};
+use terrain_adapter::{DrapedFootprint, TerrainFrame};
 
 pub(super) const LAYER: usize = 23;
 
@@ -34,8 +42,11 @@ pub(super) struct DetailProjection {
     near: f32,
     far: f32,
     anchor: Point2,
-    birch: Option<PlantPickBounds>,
-    foliage_visible: bool,
+    terrain: TerrainFrame,
+    plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
+    paving_bounds: Arc<BTreeMap<EntityId, DrapedFootprint>>,
+    season: i32,
+    omitted: usize,
 }
 impl Default for DetailProjection {
     fn default() -> Self {
@@ -48,8 +59,11 @@ impl Default for DetailProjection {
             near: p.near,
             far: p.far,
             anchor: Point2::default(),
-            birch: None,
-            foliage_visible: true,
+            terrain: default(),
+            plant_bounds: default(),
+            paving_bounds: default(),
+            season: 175,
+            omitted: 0,
         }
     }
 }
@@ -83,10 +97,7 @@ impl DetailProjection {
     /// uv is normalized to the aspect-fitted image: x right, y down.
     pub(super) fn ground(&self, uv: Vec2) -> Option<Point2> {
         let ray = self.ray(uv)?;
-        if ray.direction.y.abs() < 1e-8 {
-            return None;
-        }
-        let t = -ray.origin.y / ray.direction.y;
+        let t = self.terrain.ground_hit(ray, self.anchor)?;
         if !self.visible_t(ray, t) {
             return None;
         }
@@ -95,11 +106,19 @@ impl DetailProjection {
         world.finite().then_some(world)
     }
     #[allow(dead_code)]
+    pub(super) fn omitted_count(&self) -> usize {
+        self.omitted
+    }
+    #[allow(dead_code)]
+    pub(super) fn has_terrain(&self) -> bool {
+        self.terrain.tin.is_some()
+    }
+    #[allow(dead_code)]
     pub(super) fn project(&self, point: Point2, elevation: f32) -> Option<Vec2> {
         if !self.active || !point.finite() || !elevation.is_finite() {
             return None;
         }
-        let p = local(point, self.anchor) + Vec3::Y * elevation;
+        let p = self.terrain.position(point, self.anchor)?.as_vec3() + Vec3::Y * elevation;
         let v = self.camera.rotation.inverse() * (p - self.camera.translation);
         let depth = -v.z;
         if depth < self.near || depth > self.far {
@@ -117,6 +136,7 @@ impl DetailProjection {
             return None;
         }
         let ray = self.ray(uv)?;
+        let ground_t = self.terrain.ground_hit(ray, self.anchor);
         project
             .records()
             .iter()
@@ -126,19 +146,28 @@ impl DetailProjection {
                         ray,
                         plant,
                         age,
-                        self.anchor,
-                        self.birch,
-                        self.foliage_visible,
+                        self.terrain.position(plant.position, self.anchor)?,
+                        self.plant_bounds.get(id).copied(),
+                        self.season,
                     ),
-                    Artifact::Paving { paving } => match &project.get(paving.boundary)?.shape {
-                        Shape::Polygon { vertices } => {
-                            paving_hit(ray, vertices, self.anchor, paving_height(paving))
+                    Artifact::Paving { paving } => {
+                        if let Some(bounds) = self.paving_bounds.get(id) {
+                            bounds.hit(ray, paving_height(paving))
+                        } else if self.terrain.tin.is_none() {
+                            match &project.get(paving.boundary)?.shape {
+                                Shape::Polygon { vertices } => {
+                                    paving_hit(ray, vertices, self.anchor, paving_height(paving))
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
                         }
-                        _ => None,
-                    },
+                    }
                     _ => None,
                 }?;
-                self.visible_t(ray, t).then_some((t, *id))
+                (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
+                    .then_some((t, *id))
             })
             .min_by(|(a, ida), (b, idb)| a.total_cmp(b).then_with(|| ida.cmp(idb)))
             .map(|(_, id)| id)
@@ -197,12 +226,11 @@ fn plant_hit(
     ray: DetailRay,
     p: &DetailedPlant,
     age: f32,
-    anchor: Point2,
-    birch: Option<PlantPickBounds>,
-    foliage_visible: bool,
+    at: DVec3,
+    bounds: Option<PlantPickBounds>,
+    season: i32,
 ) -> Option<f64> {
     let (h, c) = dimensions(p, age);
-    let at = local64(p.position, anchor);
     if !model_resolved(p) {
         return ellipse_hit(
             ray,
@@ -210,7 +238,11 @@ fn plant_hit(
             DVec3::new(f64::from(c) * 0.5, f64::from(h) * 0.5, f64::from(c) * 0.5),
         );
     }
-    let b = birch?;
+    let model = ProjectPlantModel::from_key(&p.model_key)?;
+    let b = bounds?;
+    if model == ProjectPlantModel::Fern && !model.foliage_visible(season) {
+        return None;
+    }
     let scale = DVec3::new(
         f64::from(c / b.crown),
         f64::from(h / b.height),
@@ -220,10 +252,13 @@ fn plant_hit(
     let radii = ((b.leaf_max - b.leaf_min) * 0.5).as_dvec3() * scale;
     // Canopy ellipsoid approximates actual leaf bounds; trunk is finite.
     [
-        foliage_visible
+        model
+            .foliage_visible(season)
             .then(|| ellipse_hit(ray, center, radii * 1.08))
             .flatten(),
-        trunk_hit(ray, at, (0.28 * scale.x).max(0.045), f64::from(h)),
+        (model != ProjectPlantModel::Fern)
+            .then(|| trunk_hit(ray, at, (0.28 * scale.x).max(0.045), f64::from(h)))
+            .flatten(),
     ]
     .into_iter()
     .flatten()
@@ -296,21 +331,54 @@ pub(super) struct DetailTree {
     base: Vec3,
     height: f32,
     crown: f32,
+    model: Option<ProjectPlantModel>,
+    lod: u8,
+    slot: usize,
 }
 #[derive(Component)]
-pub(super) struct DetailPaving(EntityId);
+pub(super) struct DetailPaving(EntityId, f64, f64, Vec2, bool);
 #[derive(Component)]
-pub(super) struct DetailMarker {
-    id: EntityId,
-    base: Vec3,
-    plant: Option<DetailedPlant>,
-}
-struct BirchAsset {
+pub(super) struct DetailMarker;
+struct PlantAsset {
     pick: Option<PlantPickBounds>,
     parts: Vec<(Handle<Mesh>, Handle<StandardMaterial>, Option<PlantPart>)>,
     base: Vec3,
     height: f32,
     crown: f32,
+}
+#[derive(Default)]
+struct PlantLibrary {
+    materials: BTreeMap<ProjectPlantModel, Vec<Handle<StandardMaterial>>>,
+    meshes: BTreeMap<(Option<ProjectPlantModel>, u8), Arc<PlantAsset>>,
+}
+impl PlantLibrary {
+    fn asset(
+        &mut self,
+        model: Option<ProjectPlantModel>,
+        lod: u8,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Arc<PlantAsset> {
+        let lod = model.map_or(0, |m| m.effective_lod(lod));
+        if let Some(a) = self.meshes.get(&(model, lod)) {
+            return a.clone();
+        }
+        let next = if let Some(model) = model {
+            let mats = self.materials.entry(model).or_insert_with(|| {
+                crate::grove::project_plant_materials(model, images)
+                    .into_iter()
+                    .map(|m| materials.add(m))
+                    .collect()
+            });
+            model_asset(model, lod, mats, meshes)
+        } else {
+            placeholder_asset(meshes, materials)
+        };
+        let next = Arc::new(next);
+        self.meshes.insert((model, lod), next.clone());
+        next
+    }
 }
 #[derive(Clone, PartialEq)]
 enum DetailObject {
@@ -342,9 +410,17 @@ pub(super) struct DetailCache {
     valid: bool,
     focus: Vec3,
     radius: f32,
-    birch: Option<BirchAsset>,
-    placeholder: Option<BirchAsset>,
+    library: PlantLibrary,
+    terrain_source: Option<TerrainSource>,
+    terrain: TerrainFrame,
+    paths: Vec<(EntityId, PathDesign)>,
+    plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
+    paving_bounds: Arc<BTreeMap<EntityId, DrapedFootprint>>,
+    preview: Option<(EntityId, Point2)>,
+    age: f32,
+    omitted: usize,
     ground: Option<(Handle<StandardMaterial>, ProjectGround)>,
+    terrain_mesh: Option<(Point2, Handle<Mesh>)>,
 }
 
 pub(super) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
@@ -384,6 +460,7 @@ pub(super) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         RenderLayers::layer(LAYER),
     ));
 }
+#[cfg(test)]
 fn local(p: Point2, anchor: Point2) -> Vec3 {
     Vec3::new((p.x - anchor.x) as f32, 0., -(p.y - anchor.y) as f32)
 }
@@ -400,19 +477,19 @@ fn tree_transform(tree: &DetailTree, age: f32) -> Transform {
     Transform::from_translation(tree.pos - tree.base * scale).with_scale(scale)
 }
 pub(super) fn model_resolved(plant: &DetailedPlant) -> bool {
-    plant.model_key == "grove/birch/procedural"
+    ProjectPlantModel::from_key(&plant.model_key).is_some()
 }
 fn placeholder_asset(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
-) -> BirchAsset {
+) -> PlantAsset {
     let mesh = meshes.add(Sphere::new(0.5).mesh().uv(16, 12));
     let material = materials.add(StandardMaterial {
         base_color: Color::srgb(0.63, 0.63, 0.63),
         perceptual_roughness: 0.9,
         ..default()
     });
-    BirchAsset {
+    PlantAsset {
         pick: None,
         parts: vec![(mesh, material, None)],
         base: Vec3::new(0., -0.5, 0.),
@@ -420,39 +497,52 @@ fn placeholder_asset(
         crown: 1.,
     }
 }
-fn birch_asset(
+fn model_asset(
+    model: ProjectPlantModel,
+    lod: u8,
+    mats: &[Handle<StandardMaterial>],
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    images: &mut Assets<Image>,
-) -> BirchAsset {
-    let (parts, mats) = crate::grove::detail_birch_assets(images);
-    let [wood, foliage, snow] = mats.map(|m| materials.add(m));
-    let last = parts.len() - 1;
+) -> PlantAsset {
+    let parts = crate::grove::project_plant_meshes(model, lod);
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut leaf_min = min;
     let mut leaf_max = max;
-    for (i, mesh) in parts.iter().enumerate() {
+    for (mesh, _, role) in &parts {
+        if *role == PlantPart::Snow {
+            continue;
+        }
         if let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         {
             for v in p {
-                let p = Vec3::from_array(*v);
-                min = min.min(p);
-                max = max.max(p);
-                if i > 0 && i < last {
-                    leaf_min = leaf_min.min(p);
-                    leaf_max = leaf_max.max(p);
+                let v = Vec3::from_array(*v);
+                min = min.min(v);
+                max = max.max(v);
+                if matches!(
+                    role,
+                    PlantPart::Leaf(_)
+                        | PlantPart::ShrubLeaf(_)
+                        | PlantPart::Needles
+                        | PlantPart::Fern
+                ) {
+                    leaf_min = leaf_min.min(v);
+                    leaf_max = leaf_max.max(v);
                 }
             }
         }
     }
+    let base = if model == ProjectPlantModel::Fern {
+        Vec3::new((min.x + max.x) * 0.5, min.y, (min.z + max.z) * 0.5)
+    } else {
+        Vec3::new(0., min.y, 0.)
+    };
     let height = (max.y - min.y).max(0.01);
     let crown = (leaf_max.x - leaf_min.x)
         .max(leaf_max.z - leaf_min.z)
         .max(0.01);
-    BirchAsset {
+    PlantAsset {
         pick: Some(PlantPickBounds {
-            base: Vec3::new(0., min.y, 0.),
+            base,
             height,
             crown,
             leaf_min,
@@ -460,28 +550,9 @@ fn birch_asset(
         }),
         parts: parts
             .into_iter()
-            .enumerate()
-            .map(|(i, m)| {
-                (
-                    meshes.add(m),
-                    if i == 0 {
-                        wood.clone()
-                    } else if i == last {
-                        snow.clone()
-                    } else {
-                        foliage.clone()
-                    },
-                    Some(if i == 0 {
-                        PlantPart::Bark
-                    } else if i == last {
-                        PlantPart::Snow
-                    } else {
-                        PlantPart::Leaf(i - 1)
-                    }),
-                )
-            })
+            .map(|(mesh, slot, role)| (meshes.add(mesh), mats[slot].clone(), Some(role)))
             .collect(),
-        base: Vec3::new(0., min.y, 0.),
+        base,
         height,
         crown,
     }
@@ -490,6 +561,7 @@ fn birch_asset(
 /// Exact footprint, triangulated in original f64 world coordinates. UVs are
 /// in physical tile units, independent of polygon/camera scale; sides follow
 /// all boundary edges, including concave segments.
+#[cfg(test)]
 fn slab(
     vertices: &[Point2],
     anchor: Point2,
@@ -654,20 +726,18 @@ fn spawn_paving(
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
     paving: &DetailedPaving,
-    points: &[Point2],
-    anchor: Point2,
+    footprint: &DrapedFootprint,
     id: EntityId,
-    preview: Vec3,
 ) {
     let layers = paving.layers.iter().rev();
-    let mut y = 0.;
+    let mut y = 0.0_f64;
     for layer in layers {
-        let top = y + (layer.thickness_mm / 1000.) as f32;
-        if let Some(mesh) = slab(points, anchor, y, top, Vec2::ONE, false) {
+        let top = y + layer.thickness_mm / 1000.;
+        if let Some(mesh) = footprint.mesh(y, top, Vec2::ONE, false) {
             commands.spawn((
                 DetailMesh,
-                DetailPaving(id),
-                Transform::from_translation(preview),
+                DetailPaving(id, y, top, Vec2::ONE, false),
+                Transform::IDENTITY,
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(materials.add(StandardMaterial {
                     base_color: material_color(&layer.material),
@@ -685,14 +755,8 @@ fn spawn_paving(
         (paving.format_mm[0] / 1000.) as f32,
         (paving.format_mm[1] / 1000.) as f32 * 2.,
     );
-    if let Some(mesh) = slab(
-        points,
-        anchor,
-        y,
-        y + (paving.thickness_mm / 1000.) as f32,
-        format,
-        true,
-    ) {
+    let top = y + paving.thickness_mm / 1000.;
+    if let Some(mesh) = footprint.mesh(y, top, format, true) {
         let dry_color = material_color(&paving.material);
         let mat = materials.add(StandardMaterial {
             base_color: dry_color,
@@ -704,8 +768,8 @@ fn spawn_paving(
         });
         commands.spawn((
             DetailMesh,
-            DetailPaving(id),
-            Transform::from_translation(preview),
+            DetailPaving(id, y, top, format, true),
+            Transform::IDENTITY,
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(mat),
             ProjectWetSurface {
@@ -733,7 +797,12 @@ fn objects(project: &Project) -> Vec<DetailObject> {
         })
         .collect()
 }
-fn extents(objects: &[DetailObject], selected: Option<EntityId>, anchor: Point2) -> (Vec3, f32) {
+fn extents(
+    objects: &[DetailObject],
+    selected: Option<EntityId>,
+    anchor: Point2,
+    terrain: &TerrainFrame,
+) -> (Vec3, f32) {
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
     let selected_exists = objects.iter().any(|o| Some(o.id()) == selected);
@@ -743,7 +812,9 @@ fn extents(objects: &[DetailObject], selected: Option<EntityId>, anchor: Point2)
     {
         match o {
             DetailObject::Plant(_, p) => {
-                let a = local(p.position, anchor);
+                let Some(a) = terrain.position(p.position, anchor).map(|p| p.as_vec3()) else {
+                    continue;
+                };
                 let r = (p.mature_crown_m as f32) * 0.5;
                 lo = lo.min(a - Vec3::new(r, 0., r));
                 hi = hi.max(a + Vec3::new(r, p.mature_height_m as f32, r));
@@ -753,10 +824,23 @@ fn extents(objects: &[DetailObject], selected: Option<EntityId>, anchor: Point2)
                     + p.layers.iter().map(|l| l.thickness_mm).sum::<f64>())
                     / 1000.) as f32;
                 for pt in points {
-                    let a = local(*pt, anchor);
+                    let Some(a) = terrain.position(*pt, anchor).map(|p| p.as_vec3()) else {
+                        continue;
+                    };
                     lo = lo.min(a);
                     hi = hi.max(a + Vec3::Y * height);
                 }
+            }
+        }
+    }
+    if (!selected_exists || !lo.is_finite() || !hi.is_finite())
+        && let Some(tin) = &terrain.tin
+    {
+        for v in &tin.samples {
+            if let Some(a) = terrain.position(v.at, anchor) {
+                let a = a.as_vec3();
+                lo = lo.min(a);
+                hi = hi.max(a);
             }
         }
     }
@@ -766,21 +850,53 @@ fn extents(objects: &[DetailObject], selected: Option<EntityId>, anchor: Point2)
     ((lo + hi) * 0.5, (hi - lo).length().max(3.) * 0.6)
 }
 
-fn preview_delta(state: &State, id: EntityId) -> Vec3 {
+fn preview_point(state: &State, id: EntityId, p: Point2) -> Point2 {
     state
         .detail_preview_world
         .filter(|(target, delta)| *target == id && delta.finite())
-        .map(|(_, delta)| Vec3::new(delta.x as f32, 0., -delta.y as f32))
-        .unwrap_or(Vec3::ZERO)
+        .map_or(p, |(_, delta)| p.offset(delta.x, delta.y))
 }
-fn marker_transform(marker: &DetailMarker, state: &State) -> Transform {
-    let mut t = Transform::from_translation(marker.base + preview_delta(state, marker.id));
-    if let Some(p) = &marker.plant {
-        let (_, c) = dimensions(p, state.detail_age);
-        let r = (c * 0.5 + 0.12).max(0.2);
-        t.scale = Vec3::new(r, 1., r);
+fn preview_footprint(
+    state: &State,
+    id: EntityId,
+    points: &[Point2],
+    anchor: Point2,
+    terrain: &TerrainFrame,
+) -> Option<DrapedFootprint> {
+    let points = points
+        .iter()
+        .map(|p| preview_point(state, id, *p))
+        .collect::<Vec<_>>();
+    DrapedFootprint::from_polygon(&points, anchor, terrain)
+}
+fn plant_lod(
+    policy: ProjectLodPolicy,
+    model: Option<ProjectPlantModel>,
+    plant: &DetailedPlant,
+    age: f32,
+    pos: Vec3,
+    eye: Vec3,
+    prior: Option<u8>,
+) -> u8 {
+    let (h, c) = dimensions(plant, age);
+    model.map_or(0, |m| {
+        m.effective_lod(policy.choose(pos.distance(eye), h.max(c), prior))
+    })
+}
+fn rendered_transform(
+    tree: &DetailTree,
+    state: &State,
+    terrain: &TerrainFrame,
+    anchor: Point2,
+) -> Transform {
+    let mut transform = tree_transform(tree, state.detail_age);
+    let point = preview_point(state, tree.id, tree.plant.position);
+    if let Some(at) = terrain.position(point, anchor) {
+        transform.translation += at.as_vec3() - tree.pos;
+    } else {
+        transform.scale = Vec3::ZERO;
     }
-    t
+    transform
 }
 fn outline_mesh(points: &[Vec3], width: f32) -> Mesh {
     let mut positions = Vec::new();
@@ -814,46 +930,46 @@ fn spawn_marker(
     object: &DetailObject,
     anchor: Point2,
     state: &State,
+    terrain: &TerrainFrame,
 ) {
-    let (marker, points, width): (_, Vec<Vec3>, _) = match object {
+    let (points, width): (Vec<Vec3>, f32) = match object {
         DetailObject::Plant(id, p) => {
+            let at = preview_point(state, *id, p.position);
+            let (_, c) = dimensions(p, state.detail_age);
+            let r = (f64::from(c) * 0.5 + 0.12).max(0.2);
             let points = (0..48)
                 .map(|i| {
-                    let a = i as f32 * std::f32::consts::TAU / 48.;
-                    Vec3::new(a.cos(), 0., a.sin())
+                    let a = i as f64 * std::f64::consts::TAU / 48.;
+                    terrain
+                        .position(at.offset(a.cos() * r, a.sin() * r), anchor)
+                        .map(|p| p.as_vec3() + Vec3::Y * 0.04)
                 })
-                .collect();
-            (
-                DetailMarker {
-                    id: *id,
-                    base: local(p.position, anchor) + Vec3::Y * 0.04,
-                    plant: Some(p.clone()),
-                },
-                points,
-                0.065,
-            )
+                .collect::<Option<Vec<_>>>();
+            let Some(points) = points else {
+                return;
+            };
+            (points, 0.065)
         }
         DetailObject::Paving(id, p, points) => {
-            let elevation = paving_height(p) as f32 + 0.012;
+            let Some(foot) = preview_footprint(state, *id, points, anchor, terrain) else {
+                return;
+            };
             (
-                DetailMarker {
-                    id: *id,
-                    base: Vec3::ZERO,
-                    plant: None,
-                },
-                points
+                foot.sides
                     .iter()
-                    .map(|pt| local(*pt, anchor) + Vec3::Y * elevation)
+                    .map(|s| s[0].as_vec3() + Vec3::Y * (paving_height(p) as f32 + 0.012))
                     .collect(),
                 0.05,
             )
         }
     };
-    let transform = marker_transform(&marker, state);
+    if points.len() < 3 {
+        return;
+    }
     commands.spawn((
         Name::new("Detail selection outline"),
         DetailMesh,
-        marker,
+        DetailMarker,
         Mesh3d(meshes.add(outline_mesh(&points, width))),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(1., 0.73, 0.16),
@@ -862,7 +978,7 @@ fn spawn_marker(
             cull_mode: None,
             ..default()
         })),
-        transform,
+        Transform::IDENTITY,
         RenderLayers::layer(LAYER),
         bevy::light::NotShadowCaster,
     ));
@@ -874,6 +990,7 @@ pub(super) fn update(
     state: Res<State>,
     mut projection: ResMut<DetailProjection>,
     mut environment: ResMut<Environment>,
+    lod_policy: Res<ProjectLodPolicy>,
     mut cache: Local<DetailCache>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -886,10 +1003,11 @@ pub(super) fn update(
     markers: Query<Entity, With<DetailMarker>>,
     mut transforms: Query<
         (
-            Option<&DetailTree>,
+            Option<&mut DetailTree>,
             Option<&DetailPaving>,
-            Option<&DetailMarker>,
             &mut Transform,
+            &mut Mesh3d,
+            &mut Visibility,
         ),
         (With<DetailMesh>, Without<DetailCamera>),
     >,
@@ -902,9 +1020,7 @@ pub(super) fn update(
         camera.0.is_active = active;
     }
     if !active {
-        if projection.active {
-            projection.active = false;
-        }
+        projection.active = false;
         cache.active = false;
         return;
     }
@@ -912,17 +1028,70 @@ pub(super) fn update(
     let selected = state.choice_record(Space::Detail);
     let data_changed =
         !cache.valid || cache.revision != Some(e.doc.model.revision()) || e.is_changed();
-    let next = data_changed.then(|| objects(&e.doc.model));
-    let objects_changed = next.as_ref().is_some_and(|o| *o != cache.objects);
-    if let Some(next) = next.filter(|_| objects_changed) {
-        cache.objects = next;
+    let mut terrain_changed = false;
+    let mut paths_changed = false;
+    let mut objects_changed = false;
+    if data_changed {
+        let next = objects(&e.doc.model);
+        objects_changed = next != cache.objects;
+        if objects_changed {
+            cache.objects = next;
+        }
+        let terrain_source = e.doc.model.site().map(|site| &site.terrain);
+        if cache.terrain_source.as_ref() != terrain_source {
+            let frame = match terrain_source {
+                Some(source) => match source.build() {
+                    Ok(tin) => TerrainFrame::from_tin(Arc::new(tin)),
+                    Err(err) => {
+                        // A validated project normally cannot reach this path.
+                        // Refuse the 3D view rather than replacing failed survey
+                        // heights with an invented flat surface.
+                        warn!("Project terrain invalid: {err}; 3D view disabled");
+                        camera.0.is_active = false;
+                        projection.active = false;
+                        cache.valid = false;
+                        return;
+                    }
+                },
+                None => TerrainFrame::default(),
+            };
+            cache.terrain = frame;
+            cache.terrain_mesh = None;
+            cache.terrain_source = terrain_source.cloned();
+            terrain_changed = true;
+        }
+        let paths = e
+            .doc
+            .model
+            .site()
+            .into_iter()
+            .flat_map(|site| site.paths.iter())
+            .filter_map(|path| match &e.doc.model.get(path.entity)?.shape {
+                Shape::Polyline { vertices } => Some((
+                    path.entity,
+                    PathDesign {
+                        axis: vertices.clone(),
+                        width: path.width,
+                    },
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        paths_changed = paths != cache.paths;
+        if paths_changed {
+            cache.paths = paths;
+        }
     }
     let focus_changed = entering
         || !cache.valid
+        || terrain_changed
         || cache.focus_id != state.detail_focus
         || cache.focus_epoch != state.detail_focus_epoch;
-    let rebuild = !cache.valid || focus_changed || objects_changed;
+    let rebuild =
+        !cache.valid || focus_changed || objects_changed || terrain_changed || paths_changed;
     let selected_changed = cache.selected != selected;
+    let preview_changed = cache.preview != state.detail_preview_world;
+    let age_changed = (cache.age - state.detail_age).abs() > 1e-6;
     if focus_changed {
         let anchor = cache
             .objects
@@ -930,107 +1099,178 @@ pub(super) fn update(
             .find(|o| Some(o.id()) == state.detail_focus)
             .or_else(|| cache.objects.first())
             .and_then(|o| o.points().first().copied())
+            .or_else(|| {
+                cache
+                    .terrain
+                    .tin
+                    .as_ref()
+                    .and_then(|t| t.samples.first().map(|s| s.at))
+            })
             .unwrap_or(e.doc.model.frame().origin);
+        let (focus, radius) = extents(&cache.objects, state.detail_focus, anchor, &cache.terrain);
         cache.anchor = anchor;
-        let (focus, radius) = extents(&cache.objects, state.detail_focus, anchor);
         cache.focus = focus;
         cache.radius = radius;
         cache.focus_id = state.detail_focus;
         cache.focus_epoch = state.detail_focus_epoch;
     }
+    if focus_changed || state.is_changed() {
+        let yaw = state.detail_orbit.x;
+        let pitch = state.detail_orbit.y.clamp(0.08, 1.48);
+        let distance = (cache.radius * 2.7 * state.detail_distance.clamp(0.3, 4.)).max(0.6);
+        let offset = Vec3::new(
+            yaw.cos() * pitch.cos(),
+            pitch.sin(),
+            yaw.sin() * pitch.cos(),
+        ) * distance;
+        *camera.1 =
+            Transform::from_translation(cache.focus + offset).looking_at(cache.focus, Vec3::Y);
+    }
     let anchor = cache.anchor;
+    let eye = camera.1.translation;
+    let terrain = cache.terrain.clone();
     if rebuild {
-        for id in &old {
-            commands.entity(id).despawn();
+        for entity in &old {
+            commands.entity(entity).despawn();
         }
         cache.valid = true;
-        if cache.birch.is_none()
-            && cache
-                .objects
-                .iter()
-                .any(|o| matches!(o,DetailObject::Plant(_,p) if model_resolved(p)))
-        {
-            cache.birch = Some(birch_asset(&mut meshes, &mut materials, &mut images));
-        }
-        if cache.placeholder.is_none()
-            && cache
-                .objects
-                .iter()
-                .any(|o| matches!(o,DetailObject::Plant(_,p) if !model_resolved(p)))
-        {
-            cache.placeholder = Some(placeholder_asset(&mut meshes, &mut materials));
-        }
-        for object in &cache.objects {
+        cache.omitted = 0;
+        Arc::make_mut(&mut cache.plant_bounds).clear();
+        Arc::make_mut(&mut cache.paving_bounds).clear();
+        // Clone authored descriptors once per document edit; no procedural
+        // SiteSnapshot evaluation or unmanaged scatter in the project renderer.
+        for object in cache.objects.clone() {
             match object {
                 DetailObject::Plant(id, plant) => {
-                    let resolved = model_resolved(plant);
-                    let asset = if resolved {
-                        &cache.birch
-                    } else {
-                        &cache.placeholder
+                    let Some(pos) = terrain
+                        .position(plant.position, anchor)
+                        .map(|p| p.as_vec3())
+                    else {
+                        cache.omitted += 1;
+                        continue;
                     };
-                    if let Some(birch) = asset {
-                        for (mesh, material, part) in &birch.parts {
-                            let tree = DetailTree {
-                                id: *id,
-                                pos: local(plant.position, anchor),
-                                plant: plant.clone(),
-                                base: birch.base,
-                                height: birch.height,
-                                crown: birch.crown,
-                            };
-                            let mut transform = tree_transform(&tree, state.detail_age);
-                            transform.translation += preview_delta(&state, *id);
-                            let mut entity = commands.spawn((
-                                Name::new(if resolved {
-                                    "Grove birch / specified model"
-                                } else {
-                                    "Unresolved model / schematic dimensions"
-                                }),
-                                DetailMesh,
-                                tree,
-                                Mesh3d(mesh.clone()),
-                                MeshMaterial3d(material.clone()),
-                                transform,
-                                RenderLayers::layer(LAYER),
-                            ));
-                            if let Some(part) = part {
-                                entity.insert((*part, Visibility::Hidden));
-                            }
+                    let model = ProjectPlantModel::from_key(&plant.model_key);
+                    let lod =
+                        plant_lod(*lod_policy, model, &plant, state.detail_age, pos, eye, None);
+                    let asset =
+                        cache
+                            .library
+                            .asset(model, lod, &mut meshes, &mut materials, &mut images);
+                    if let Some(bounds) = asset.pick {
+                        Arc::make_mut(&mut cache.plant_bounds).insert(id, bounds);
+                    }
+                    for (slot, (mesh, material, part)) in asset.parts.iter().enumerate() {
+                        let tree = DetailTree {
+                            id,
+                            pos,
+                            plant: plant.clone(),
+                            base: asset.base,
+                            height: asset.height,
+                            crown: asset.crown,
+                            model,
+                            lod,
+                            slot,
+                        };
+                        let transform = rendered_transform(&tree, &state, &terrain, anchor);
+                        let mut entity = commands.spawn((
+                            Name::new(if model.is_some() {
+                                format!("Project plant {} / {}", id, plant.model_key)
+                            } else {
+                                format!("Unresolved project plant {id}")
+                            }),
+                            DetailMesh,
+                            tree,
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(material.clone()),
+                            transform,
+                            RenderLayers::layer(LAYER),
+                        ));
+                        if let Some(part) = part {
+                            entity.insert((*part, Visibility::Hidden));
                         }
                     }
                 }
-                DetailObject::Paving(id, paving, points) => spawn_paving(
-                    &mut commands,
-                    &mut meshes,
-                    &mut images,
-                    &mut materials,
-                    paving,
-                    points,
-                    anchor,
-                    *id,
-                    preview_delta(&state, *id),
-                ),
+                DetailObject::Paving(id, paving, points) => {
+                    let Some(footprint) = DrapedFootprint::from_polygon(&points, anchor, &terrain)
+                    else {
+                        cache.omitted += 1;
+                        continue;
+                    };
+                    let preview = preview_footprint(&state, id, &points, anchor, &terrain);
+                    Arc::make_mut(&mut cache.paving_bounds).insert(id, footprint);
+                    if let Some(footprint) = preview {
+                        spawn_paving(
+                            &mut commands,
+                            &mut meshes,
+                            &mut images,
+                            &mut materials,
+                            &paving,
+                            &footprint,
+                            id,
+                        );
+                    }
+                }
             }
         }
-        // The project owns all real plants. The environment is an unmodelled
-        // horizontal reference datum, using Grove's scanned PBR materials.
         if cache.ground.is_none() {
             let (material, ground) = crate::grove::ground_assets(&mut images);
             cache.ground = Some((materials.add(material), ground));
         }
-        let ground = cache.ground.as_ref().expect("project ground");
-        let (center, project_radius) = extents(&cache.objects, None, anchor);
-        let size = (project_radius * 8.).clamp(130., 2000.);
-        commands.spawn((
-            Name::new("Project datum / Grove scanned ground"),
-            DetailMesh,
-            ground.1.clone(),
-            Mesh3d(meshes.add(ProjectGround::mesh(size))),
-            MeshMaterial3d(ground.0.clone()),
-            Transform::from_xyz(center.x, -0.012, center.z),
-            RenderLayers::layer(LAYER),
-        ));
+        let (ground_material, ground_season) =
+            cache.ground.as_ref().expect("project ground").clone();
+        if terrain.tin.is_some() {
+            if cache
+                .terrain_mesh
+                .as_ref()
+                .is_none_or(|(a, _)| *a != anchor)
+            {
+                cache.terrain_mesh = terrain.mesh(anchor).map(|mesh| (anchor, meshes.add(mesh)));
+            }
+            if let Some((_, mesh)) = &cache.terrain_mesh {
+                commands.spawn((
+                    Name::new("Project authoritative terrain TIN"),
+                    DetailMesh,
+                    ground_season.clone(),
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(ground_material.clone()),
+                    Transform::IDENTITY,
+                    RenderLayers::layer(LAYER),
+                ));
+            } else {
+                warn!("Unable to render authoritative terrain mesh; no flat replacement");
+            }
+        } else {
+            let (center, radius) = extents(&cache.objects, None, anchor, &terrain);
+            let size = (radius * 8.).clamp(130., 2000.);
+            commands.spawn((
+                Name::new("No survey / horizontal reference datum"),
+                DetailMesh,
+                ground_season,
+                Mesh3d(meshes.add(ProjectGround::mesh(size))),
+                MeshMaterial3d(ground_material),
+                Transform::from_xyz(center.x, -0.012, center.z),
+                RenderLayers::layer(LAYER),
+            ));
+        }
+        if !cache.paths.is_empty() {
+            let path_material = materials.add(StandardMaterial {
+                base_color: Color::srgb(0.38, 0.34, 0.27),
+                perceptual_roughness: 0.91,
+                ..default()
+            });
+            for (id, path) in &cache.paths {
+                if let Some(mesh) = terrain.path_mesh(path, anchor) {
+                    commands.spawn((
+                        Name::new(format!("Project draped path {id}")),
+                        DetailMesh,
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(path_material.clone()),
+                        Transform::IDENTITY,
+                        RenderLayers::layer(LAYER),
+                    ));
+                }
+            }
+        }
         let counts =
             cache
                 .objects
@@ -1044,18 +1284,85 @@ pub(super) fn update(
                     DetailObject::Paving(..) => (plants, resolved, paving + 1),
                 });
         info!(
-            "Project 3D: {} detailed plant records ({} modelled, {} unresolved), {} paving records; no demo plants",
+            "Project 3D: {} detailed plant records ({} modelled, {} unresolved), {} paving records; {} outside terrain/omitted, actual TIN={}, {} draped paths; no demo plants",
             counts.0,
             counts.1,
             counts.0 - counts.1,
-            counts.2
+            counts.2,
+            cache.omitted,
+            terrain.tin.is_some(),
+            cache.paths.len()
         );
-    } else if selected_changed {
-        for id in &markers {
-            commands.entity(id).despawn();
+        if cache.omitted > 0 {
+            warn!(
+                "Project 3D omitted {} objects outside surveyed terrain extent; document is unchanged",
+                cache.omitted
+            );
+        }
+    } else if state.is_changed() || lod_policy.is_changed() {
+        for (tree, paving, mut transform, mut mesh, mut visibility) in &mut transforms {
+            if let Some(mut tree) = tree {
+                let target = plant_lod(
+                    *lod_policy,
+                    tree.model,
+                    &tree.plant,
+                    state.detail_age,
+                    tree.pos,
+                    eye,
+                    Some(tree.lod),
+                );
+                if target != tree.lod {
+                    let asset = cache.library.asset(
+                        tree.model,
+                        target,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    );
+                    if let Some(part) = asset.parts.get(tree.slot) {
+                        *mesh = Mesh3d(part.0.clone());
+                        tree.base = asset.base;
+                        tree.height = asset.height;
+                        tree.crown = asset.crown;
+                        tree.lod = target;
+                        if let Some(bounds) = asset.pick {
+                            Arc::make_mut(&mut cache.plant_bounds).insert(tree.id, bounds);
+                        }
+                    }
+                }
+                *transform = rendered_transform(&tree, &state, &terrain, anchor);
+            } else if let Some(paving) = paving
+                && preview_changed
+                && (cache.preview.is_some_and(|(id, _)| id == paving.0)
+                    || state
+                        .detail_preview_world
+                        .is_some_and(|(id, _)| id == paving.0))
+            {
+                // Re-tessellate the translated preview, not just translate a
+                // stale slab over a new slope. No document mutation on drag.
+                let Some(DetailObject::Paving(_, _, points)) =
+                    cache.objects.iter().find(|o| o.id() == paving.0)
+                else {
+                    continue;
+                };
+                if let Some(footprint) =
+                    preview_footprint(&state, paving.0, points, anchor, &terrain)
+                    && let Some(next) = footprint.mesh(paving.1, paving.2, paving.3, paving.4)
+                {
+                    *mesh = Mesh3d(meshes.add(next));
+                    *visibility = Visibility::Inherited;
+                } else {
+                    *visibility = Visibility::Hidden;
+                }
+            }
         }
     }
-    if (rebuild || selected_changed)
+    if !rebuild && (selected_changed || preview_changed || age_changed) {
+        for entity in &markers {
+            commands.entity(entity).despawn();
+        }
+    }
+    if (rebuild || selected_changed || preview_changed || age_changed)
         && let Some(object) = cache.objects.iter().find(|o| Some(o.id()) == selected)
     {
         spawn_marker(
@@ -1065,35 +1372,14 @@ pub(super) fn update(
             object,
             anchor,
             &state,
+            &terrain,
         );
-    }
-    if !rebuild && state.is_changed() {
-        for (tree, paving, marker, mut t) in &mut transforms {
-            if let Some(tree) = tree {
-                *t = tree_transform(tree, state.detail_age);
-                t.translation += preview_delta(&state, tree.id);
-            } else if let Some(paving) = paving {
-                t.translation = preview_delta(&state, paving.0);
-            } else if let Some(marker) = marker {
-                *t = marker_transform(marker, &state);
-            }
-        }
     }
     cache.revision = Some(e.doc.model.revision());
     cache.selected = selected;
     cache.active = true;
-    if focus_changed || state.is_changed() {
-        let yaw = state.detail_orbit.x;
-        let pitch = state.detail_orbit.y.clamp(0.08, 1.48);
-        let distance = (cache.radius * 2.7 * state.detail_distance.clamp(0.3, 4.)).max(0.6);
-        let offset = Vec3::new(
-            yaw.cos() * pitch.cos(),
-            pitch.sin(),
-            yaw.sin() * pitch.cos(),
-        ) * distance;
-        *camera.1 =
-            Transform::from_translation(cache.focus + offset).looking_at(cache.focus, Vec3::Y);
-    }
+    cache.preview = state.detail_preview_world;
+    cache.age = state.detail_age;
     if let Projection::Perspective(p) = camera.2 {
         *projection = DetailProjection {
             active: true,
@@ -1103,8 +1389,11 @@ pub(super) fn update(
             near: p.near,
             far: p.far,
             anchor,
-            birch: cache.birch.as_ref().and_then(|b| b.pick),
-            foliage_visible: crate::grove::project_foliage_visible(state.detail_environment.season),
+            terrain,
+            plant_bounds: cache.plant_bounds.clone(),
+            paving_bounds: cache.paving_bounds.clone(),
+            season: state.detail_environment.season,
+            omitted: cache.omitted,
         };
     }
 }
@@ -1112,12 +1401,21 @@ pub(super) fn update(
 /// Only enabled by the explicit PROJECT_WEATHER_QA Studio demo path. Verify
 /// actual mesh entities against the live authoritative document, not a count
 /// copied from records. Multiple mesh parts intentionally share one instance ID.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn verify_project_render(
     e: Res<Editor>,
     state: Res<State>,
     projection: Res<DetailProjection>,
-    trees: Query<(&DetailTree, &Transform, &Visibility, Option<&PlantPart>)>,
-    paving: Query<&DetailPaving>,
+    trees: Query<(
+        &DetailTree,
+        &Transform,
+        &Visibility,
+        Option<&PlantPart>,
+        &Mesh3d,
+    )>,
+    paving: Query<(&DetailPaving, &Transform, &Mesh3d)>,
+    ground: Query<(&Transform, &Mesh3d), With<ProjectGround>>,
+    meshes: Res<Assets<Mesh>>,
     mut previous: Local<Option<(u64, u32, i32, u8)>>,
     mut verified: Local<bool>,
 ) {
@@ -1144,7 +1442,17 @@ pub(super) fn verify_project_render(
     let mut ids = std::collections::BTreeMap::<EntityId, Vec<Option<PlantPart>>>::new();
     let mut visible_leaves = 0;
     let mut visible_snow = 0;
-    for (tree, transform, visibility, part) in &trees {
+    let mut shared = BTreeMap::new();
+    let mut lod_counts = [0usize; 3];
+    for (tree, transform, visibility, part, mesh) in &trees {
+        let key = (tree.model, tree.lod, tree.slot);
+        if let Some(previous) = shared.insert(key, mesh.0.id()) {
+            assert_eq!(previous, mesh.0.id(), "mesh not shared");
+        }
+        if tree.slot == 0 {
+            lod_counts[usize::from(tree.lod.min(2))] += 1;
+        }
+
         let Some(Artifact::Plant { plant }) = e.doc.model.record(tree.id) else {
             panic!("Unmanaged project tree {}", tree.id)
         };
@@ -1153,7 +1461,11 @@ pub(super) fn verify_project_render(
             e.doc.model.record(plant.source_concept),
             Some(Artifact::Symbol { .. })
         ));
-        let anchor = local(plant.position, projection.anchor);
+        let anchor = projection
+            .terrain
+            .position(plant.position, projection.anchor)
+            .expect("rendered plant outside terrain")
+            .as_vec3();
         let placement = transform.translation + tree.base * transform.scale;
         assert!(placement.distance(anchor) < 1e-4);
         let (height, crown) = dimensions(plant, state.detail_age);
@@ -1161,75 +1473,146 @@ pub(super) fn verify_project_render(
         assert!((transform.scale.x * tree.crown - crown).abs() < 1e-4);
         ids.entry(tree.id).or_default().push(part.copied());
         if *visibility != Visibility::Hidden {
-            visible_leaves += usize::from(matches!(part, Some(PlantPart::Leaf(_))));
+            visible_leaves += usize::from(matches!(
+                part,
+                Some(PlantPart::Leaf(_) | PlantPart::ShrubLeaf(_))
+            ));
             visible_snow += usize::from(matches!(part, Some(PlantPart::Snow)));
         }
     }
     let expected = objects(&e.doc.model);
-    let plants = expected
-        .iter()
-        .filter(|o| matches!(o, DetailObject::Plant(..)))
-        .count();
+    let plants=expected.iter().filter(|o|matches!(o,DetailObject::Plant(_,p) if projection.terrain.elevation(p.position).is_some())).count();
     assert_eq!(ids.len(), plants);
     for o in &expected {
         if let DetailObject::Plant(id, p) = o {
+            if projection.terrain.elevation(p.position).is_none() {
+                assert!(!ids.contains_key(id));
+                continue;
+            }
             let parts = ids.get(id).expect("missing actual plant mesh");
-            if model_resolved(p) {
-                assert_eq!(
-                    parts
+            match ProjectPlantModel::from_key(&p.model_key) {
+                Some(ProjectPlantModel::Birch) | Some(ProjectPlantModel::Shrub) => {
+                    assert_eq!(
+                        parts
+                            .iter()
+                            .filter(|p| matches!(p, Some(PlantPart::Bark | PlantPart::Wood)))
+                            .count(),
+                        1
+                    );
+                    assert_eq!(
+                        parts
+                            .iter()
+                            .filter(|p| **p == Some(PlantPart::Snow))
+                            .count(),
+                        1
+                    );
+                    let leaves = parts
                         .iter()
-                        .filter(|p| **p == Some(PlantPart::Bark))
-                        .count(),
-                    1
-                );
-                assert_eq!(
-                    parts
-                        .iter()
-                        .filter(|p| **p == Some(PlantPart::Snow))
-                        .count(),
-                    1
-                );
-                let leaves = parts
-                    .iter()
-                    .filter_map(|p| match p {
-                        Some(PlantPart::Leaf(i)) => Some(*i),
-                        _ => None,
-                    })
-                    .collect::<std::collections::BTreeSet<_>>();
-                assert_eq!(
-                    leaves.len() + 2,
-                    parts.len(),
-                    "duplicate plant geometry parts"
-                );
-                assert!(!leaves.is_empty());
-            } else {
-                assert_eq!(parts, &[None]);
+                        .filter_map(|p| match p {
+                            Some(PlantPart::Leaf(i) | PlantPart::ShrubLeaf(i)) => Some(*i),
+                            _ => None,
+                        })
+                        .collect::<std::collections::BTreeSet<_>>();
+                    assert_eq!(
+                        leaves.len() + 2,
+                        parts.len(),
+                        "duplicate plant geometry parts"
+                    );
+                    assert!(!leaves.is_empty());
+                }
+                Some(ProjectPlantModel::Spruce) => {
+                    assert_eq!(parts.len(), 2);
+                    assert!(parts.contains(&Some(PlantPart::Wood)));
+                    assert!(parts.contains(&Some(PlantPart::Needles)));
+                }
+                Some(ProjectPlantModel::Fern) => assert_eq!(parts, &[Some(PlantPart::Fern)]),
+                None => assert_eq!(parts, &[None]),
             }
         }
         if let DetailObject::Paving(id, p, _) = o {
-            assert_eq!(
-                paving.iter().filter(|part| part.0 == *id).count(),
+            let count = if projection.paving_bounds.contains_key(id) {
                 p.layers.len() + 1
+            } else {
+                0
+            };
+            assert_eq!(
+                paving.iter().filter(|(part, _, _)| part.0 == *id).count(),
+                count
             );
         }
     }
+    let mut terrain_triangles = 0usize;
+    if projection.terrain.tin.is_some() {
+        let (transform, mesh) = ground
+            .single()
+            .expect("one actual authoritative terrain renderer");
+        assert_eq!(*transform, Transform::IDENTITY);
+        let Some(VertexAttributeValues::Float32x3(positions)) = meshes
+            .get(&mesh.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+        else {
+            panic!("terrain mesh positions absent")
+        };
+        let faces = projection
+            .terrain
+            .faces(projection.anchor)
+            .collect::<Vec<_>>();
+        assert_eq!(positions.len(), faces.len() * 3);
+        terrain_triangles = faces.len();
+        for (verts, expected) in positions.as_chunks::<3>().0.iter().zip(faces) {
+            for point in verts {
+                assert!(
+                    expected
+                        .iter()
+                        .any(|e| e.distance(DVec3::from_array(point.map(f64::from))) < 0.001),
+                    "terrain vertex differs from exact f64 TIN"
+                );
+            }
+        }
+        for (part, transform, mesh) in &paving {
+            assert_eq!(*transform, Transform::IDENTITY);
+            let Some(VertexAttributeValues::Float32x3(positions)) = meshes
+                .get(&mesh.0)
+                .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            else {
+                panic!("paving mesh positions absent")
+            };
+            for point in positions {
+                let p = Vec3::from_array(*point);
+                let world = projection.anchor.offset(f64::from(p.x), -f64::from(p.z));
+                // Clip intersections on the boundary can be a float epsilon
+                // outside; exact f64 footprint coverage is separately tested.
+                if let Some(base) = projection.terrain.elevation(world) {
+                    let offset = f64::from(p.y) - base;
+                    assert!(
+                        (offset - part.1).abs() < 0.002 || (offset - part.2).abs() < 0.002,
+                        "paving not draped on authoritative terrain"
+                    );
+                }
+            }
+        }
+    }
+    // Deciduous leaf groups are the seasonal parts: evergreen needles are
+    // independently visible and never confused with winter leaf loss.
     if state.detail_environment.season == 18 {
         assert_eq!(visible_leaves, 0);
-        assert!(visible_snow > 0);
     }
     if state.detail_environment.season == 175 {
-        assert!(visible_leaves > 0);
         assert_eq!(visible_snow, 0);
     }
     println!(
-        "Actual project mesh QA: {} plant IDs {:?}; {} visible foliage groups; {} visible snow groups; exact source/model/position/height/crown; age {:.2}; season {}; weather {}",
+        "Actual project mesh QA: {} plant IDs {:?}; {} visible foliage groups; {} visible snow groups; exact source/model/position/height/crown; age {:.2}; season {}; weather {}; TIN triangles {}; shared active model-part assets {}; LOD counts {:?}; outside/omitted {}",
         ids.len(),
         ids.keys().collect::<Vec<_>>(),
         visible_leaves,
         visible_snow,
         state.detail_age,
         state.detail_environment.season,
-        state.detail_environment.weather
+        state.detail_environment.weather,
+        terrain_triangles,
+        shared.len(),
+        lod_counts,
+        projection.omitted_count(),
     );
 }
 
@@ -1310,6 +1693,9 @@ mod tests {
             base: Vec3::new(0., -0.2, 0.),
             height: 10.,
             crown: 5.,
+            model: None,
+            lod: 0,
+            slot: 0,
         };
         let t = tree_transform(&tree, 0.5);
         assert!((t.scale.y * 10. - 7.).abs() < 1e-5);
@@ -1415,6 +1801,7 @@ mod tests {
         let concept = project
             .execute(Command::Append(Artifact::Symbol {
                 symbol: ConceptSymbol {
+                    generation: None,
                     kind: ConceptKind::Tree,
                     label: "Tree".into(),
                     position: origin,

@@ -20,10 +20,37 @@ fn main() -> AppExit {
     if args.is_empty() {
         return spaces::run("project.lndscp.json".into(), spaces::DemoMode::Native);
     }
+    if args.first().is_some_and(|a| a == "--survey-fixture") {
+        use std::io::Write;
+        let result = (|| -> Result<(), String> {
+            let path = args
+                .get(1)
+                .ok_or("Укажите новый путь для контрольного DWG")?;
+            let bytes = project::dwg::surveyed_dwg()?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .and_then(|mut f| f.write_all(&bytes))
+                .map_err(|e| e.to_string())
+        })();
+        return match result {
+            Ok(()) => AppExit::Success,
+            Err(e) => {
+                eprintln!("{e}");
+                AppExit::error()
+            }
+        };
+    }
     if args.first().is_some_and(|arg| {
         matches!(
             arg.as_str(),
-            "--spaces" | "--spaces-demo" | "--studio-demo" | "--sources-demo" | "--dwg-demo"
+            "--spaces"
+                | "--spaces-demo"
+                | "--studio-demo"
+                | "--sources-demo"
+                | "--dwg-demo"
+                | "--site-demo"
         )
     }) {
         let mode = match args[0].as_str() {
@@ -31,6 +58,7 @@ fn main() -> AppExit {
             "--studio-demo" => spaces::DemoMode::Visual,
             "--sources-demo" => spaces::DemoMode::Sources,
             "--dwg-demo" => spaces::DemoMode::Dwg,
+            "--site-demo" => spaces::DemoMode::Site,
             _ => spaces::DemoMode::Native,
         };
         let path = args.get(1).map_or_else(
@@ -40,6 +68,7 @@ fn main() -> AppExit {
                 spaces::DemoMode::Visual => "benchmarks/output/studio-demo.json".into(),
                 spaces::DemoMode::Sources => "benchmarks/output/sources-demo.json".into(),
                 spaces::DemoMode::Dwg => "benchmarks/output/dwg-demo.json".into(),
+                spaces::DemoMode::Site => "benchmarks/output/site-demo.json".into(),
             },
             std::path::PathBuf::from,
         );

@@ -15,3 +15,9 @@ terrain = { path = "../../crates/terrain" }
 vegetation = { path = "../../crates/vegetation" }
 procedural = { path = "../../crates/procedural" }
 documentation = { path = "../../crates/documentation" }
+rfd = "=0.15.4"
+
+# RFD/XDG portal loads the installed Wayland client at runtime; no link-time
+# SDK requirement for X11 users or headless Linux CI.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-backend = { version = "=0.3.17", features = ["dlopen"] }

@@ -27,6 +27,7 @@ struct Editor {
     status: String,
     offset: usize,
     load_epoch: u64,
+    native: bool,
 }
 #[derive(Resource, Clone, Copy, PartialEq, Eq)]
 pub enum DemoMode {
@@ -35,6 +36,7 @@ pub enum DemoMode {
     Visual,
     Sources,
     Dwg,
+    Site,
 }
 pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     let demo = mode != DemoMode::Native;
@@ -56,6 +58,7 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
         status: "Готово".into(),
         offset: 0,
         load_epoch: 0,
+        native: !demo,
     })
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(mode)
@@ -91,7 +94,9 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
         }));
     }
     crate::grove::install_project_environment(&mut app, detail_scene::LAYER, demo);
-    if mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1") {
+    if mode == DemoMode::Site
+        || (mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1"))
+    {
         app.add_systems(
             Update,
             detail_scene::verify_project_render.after(crate::grove::EnvironmentStage),
@@ -131,7 +136,13 @@ fn demo_tick(
         return;
     };
     if !cap.seeded {
-        let result = if *mode == DemoMode::Dwg {
+        let result = if *mode == DemoMode::Site {
+            visual::seed_site(
+                &mut editor,
+                &mut state,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            )
+        } else if *mode == DemoMode::Dwg {
             visual::seed_dwg(
                 &mut editor,
                 &mut state,
@@ -184,6 +195,8 @@ fn demo_tick(
         *mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1");
     let phases = if qa_weather {
         8
+    } else if *mode == DemoMode::Site {
+        5
     } else if *mode == DemoMode::Visual {
         6
     } else {
@@ -202,7 +215,15 @@ fn demo_tick(
         }
         return;
     }
-    let (tab, label) = if *mode == DemoMode::Dwg {
+    let (tab, label) = if *mode == DemoMode::Site {
+        [
+            (KeyCode::F1, "source"),
+            (KeyCode::F2, "concept"),
+            (KeyCode::F3, "detail"),
+            (KeyCode::F3, "detail3d"),
+            (KeyCode::F3, "detail-return"),
+        ][cap.phase]
+    } else if *mode == DemoMode::Dwg {
         [
             (KeyCode::F1, "source"),
             (KeyCode::F2, "concept"),
@@ -237,7 +258,22 @@ fn demo_tick(
             editor.doc.active,
             visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
         );
-        if *mode == DemoMode::Dwg {
+        if *mode == DemoMode::Site {
+            let size = visual::Layout::new(Vec2::new(1280., 800.)).canvas.size();
+            state.source.open = cap.phase == 0;
+            state.source.setup_open = cap.phase == 0;
+            state.source.native_page = 0;
+            if cap.phase == 0 {
+                state.source.selected = Some(1);
+                state.source.fit(&editor.doc.model, size);
+            }
+            if cap.phase == 3 {
+                state.detail_focus = None;
+                state.detail_focus_epoch = state.detail_focus_epoch.wrapping_add(1);
+                state.detail_distance = 1.;
+                state.detail_age = 1.;
+            }
+        } else if *mode == DemoMode::Dwg {
             let size = visual::Layout::new(Vec2::new(1280., 800.)).canvas.size();
             state.source.open = cap.phase == 0;
             if cap.phase == 0 {
@@ -254,8 +290,9 @@ fn demo_tick(
             }
             editor.status = "Исходные данные · экспорт без изменений проверен".into();
         }
-        state.detail_3d = *mode == DemoMode::Visual && matches!(cap.phase, 3 | 4 | 6 | 7);
-        if matches!(cap.phase, 3 | 6 | 7) {
+        state.detail_3d = (*mode == DemoMode::Visual && matches!(cap.phase, 3 | 4 | 6 | 7))
+            || (*mode == DemoMode::Site && cap.phase == 3);
+        if *mode == DemoMode::Visual && matches!(cap.phase, 3 | 6 | 7) {
             state.detail_focus = if cap.phase == 3 {
                 state.choice_record(Space::Detail)
             } else {
@@ -263,7 +300,11 @@ fn demo_tick(
             };
             state.detail_focus_epoch = state.detail_focus_epoch.wrapping_add(1);
         }
-        state.detail_age = if cap.phase == 3 { 0. } else { 1. };
+        state.detail_age = if *mode == DemoMode::Visual && cap.phase == 3 {
+            0.
+        } else {
+            1.
+        };
         state.detail_environment = match cap.phase {
             6 => crate::grove::Environment {
                 season: 18,
@@ -279,7 +320,9 @@ fn demo_tick(
             },
             _ => default(),
         };
-        if !matches!(*mode, DemoMode::Sources | DemoMode::Dwg) {
+        if *mode == DemoMode::Site {
+            editor.status = "DWG → рельеф → дорожка и реальные растения · единый проект".into();
+        } else if !matches!(*mode, DemoMode::Sources | DemoMode::Dwg) {
             editor.status = "Общий проект · сохранение и чтение проверены".into();
         }
     }
@@ -439,6 +482,7 @@ mod tests {
             status: String::new(),
             offset: 0,
             load_epoch: 0,
+            native: false,
         };
         for (tab, line) in [
             (KeyCode::F1, "Garden"),

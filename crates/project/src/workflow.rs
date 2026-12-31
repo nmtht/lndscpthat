@@ -56,6 +56,9 @@ impl Artifact {
     fn same_identity(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::SourceLayer { layer: a }, Self::SourceLayer { layer: b }) => a.same_source(b),
+            (Self::Symbol { symbol: a }, Self::Symbol { symbol: b }) => {
+                a.generation == b.generation
+            }
             (Self::Plant { plant: a }, Self::Plant { plant: b }) => {
                 a.source_concept == b.source_concept
             }
@@ -107,10 +110,16 @@ impl ProjectFile {
             .iter()
             .any(|(_, a)| matches!(a,Artifact::SourceLayer{layer} if layer.native_dwg.is_some()))
     }
-    // Preserve the v4-v7 wire formats for projects not using the new semantic/layout data.
+    pub(super) fn needs_v9(&self) -> bool {
+        !self.vision.source_notes.is_empty() || self.site.as_ref().is_some_and(|s| s.survey.is_some()) || self.records.iter().any(|(_,a)|matches!(a,Artifact::Symbol{symbol} if symbol.generation.is_some()))
+            || self.records.iter().any(|(_, a)| matches!(a, Artifact::SourceLayer { layer } if layer.dwg_setup.is_some() || layer.native_dwg.as_ref().is_some_and(|d| d.paths.iter().any(|p| p.handle.is_some() || p.survey_z.is_some() || !p.insert_handles.is_empty()))))
+    }
+    // Preserve the v4-v8 wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.needs_v8() {
+        self.schema_version = if self.needs_v9() {
             SCHEMA_VERSION
+        } else if self.needs_v8() {
+            8
         } else if self.needs_v7() {
             7
         } else if self.needs_v6() {
@@ -132,6 +141,18 @@ impl ProjectFile {
                 return Err(ProjectError::InvalidMetadata);
             }
             last = *id;
+        }
+        let generated = self
+            .records
+            .iter()
+            .filter_map(|(_, item)| match item {
+                Artifact::Symbol { symbol } => symbol.generation.as_ref(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut keys = std::collections::BTreeSet::new();
+        if generated.iter().any(|g| !keys.insert(g.key())) {
+            return Err(ProjectError::InvalidMetadata);
         }
         if !self.vision.valid(self) {
             return Err(ProjectError::InvalidMetadata);
@@ -213,6 +234,11 @@ impl Project {
     }
     pub(super) fn append_record(&mut self, item: Artifact) -> Result<Edit, ProjectError> {
         if !item.valid(&self.file) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        if let Artifact::Symbol{symbol}=&item
+            && let Some(origin)=&symbol.generation
+            && self.records().iter().any(|(_,a)|matches!(a,Artifact::Symbol{symbol} if symbol.generation.as_ref().is_some_and(|g|g.key()==origin.key()))) {
             return Err(ProjectError::InvalidMetadata);
         }
         let id = self.file.next_id;

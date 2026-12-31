@@ -29,15 +29,19 @@ pub struct VisionLink {
 pub struct VisionLayout {
     pub positions: BTreeMap<EntityId, CanvasPoint>,
     pub links: Vec<VisionLink>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_notes: BTreeMap<EntityId, EntityId>,
 }
 impl VisionLayout {
     pub fn is_empty(&self) -> bool {
-        self.positions.is_empty() && self.links.is_empty()
+        self.positions.is_empty() && self.links.is_empty() && self.source_notes.is_empty()
     }
     pub(super) fn valid(&self, file: &ProjectFile) -> bool {
         let note = |id| matches!(file.record(id), Some(Artifact::Note { .. }));
         let mut unique = std::collections::BTreeSet::new();
-        self.positions.iter().all(|(&id, p)| {
+        self.source_notes.iter().all(|(&source, &n)| {
+            matches!(file.record(source), Some(Artifact::SourceLayer { .. })) && note(n)
+        }) && self.positions.iter().all(|(&id, p)| {
             p.valid()
                 && matches!(
                     file.record(id),
@@ -60,6 +64,8 @@ pub enum ConceptKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConceptSymbol {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<crate::planting::GeneratedOrigin>,
     pub kind: ConceptKind,
     pub label: String,
     pub position: Point2,
@@ -68,7 +74,8 @@ pub struct ConceptSymbol {
 }
 impl ConceptSymbol {
     pub(super) fn valid(&self, file: &ProjectFile) -> bool {
-        self.position.finite()
+        self.generation.as_ref().is_none_or(|g| g.valid(file))
+            && self.position.finite()
             && positive(self.diameter_m)
             && !self.label.trim().is_empty()
             && self
@@ -318,6 +325,7 @@ mod tests {
             &mut p,
             Artifact::Symbol {
                 symbol: ConceptSymbol {
+                    generation: None,
                     kind: ConceptKind::Tree,
                     label: "Accent tree".into(),
                     position: Point2::new(10., 10.),

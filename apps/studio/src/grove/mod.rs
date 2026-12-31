@@ -9,12 +9,10 @@ mod precipitation;
 mod project_scene;
 mod tree;
 pub(crate) use project_scene::{
-    Environment, EnvironmentStage, PlantPart, ProjectGround, ProjectWetSurface, ground_assets,
-    install as install_project_environment,
+    Environment, EnvironmentStage, PlantPart, ProjectGround, ProjectLodPolicy, ProjectPlantModel,
+    ProjectWetSurface, ground_assets, install as install_project_environment,
+    project_plant_materials, project_plant_meshes,
 };
-pub(crate) fn project_foliage_visible(season: i32) -> bool {
-    planting::phenology(season, 0).leaf_fraction > 0.35 / tree::LEAF_GROUPS as f32
-}
 
 use bevy::{
     app::ScheduleRunnerPlugin,
@@ -643,38 +641,6 @@ fn quantile(sorted: &[f32], p: f32) -> f32 {
     let hi = i.ceil() as usize;
     sorted[lo] + (sorted[hi] - sorted[lo]) * i.fract()
 }
-/// Shared native birch geometry and PBR materials for the Detail studio.
-/// The studio measures the actual mesh bounds to apply project dimensions.
-pub(crate) fn detail_birch_assets(
-    images: &mut Assets<Image>,
-) -> (Vec<Mesh>, [StandardMaterial; 3]) {
-    let (bark, leaves, snow) = tree::birch(7721, 1);
-    let mut parts = vec![bark];
-    parts.extend(leaves);
-    parts.push(snow);
-    let wood = maps::surface(images, true);
-    let foliage = StandardMaterial {
-        base_color: Color::linear_rgb(0.18, 0.36, 0.055),
-        base_color_texture: Some(maps::leaf_texture(images)),
-        alpha_mode: AlphaMode::Mask(0.43),
-        double_sided: true,
-        cull_mode: None,
-        diffuse_transmission: 0.35,
-        perceptual_roughness: 0.78,
-        reflectance: 0.24,
-        ..default()
-    };
-    let snow = StandardMaterial {
-        base_color: Color::linear_rgb(0.93, 0.96, 1.),
-        cull_mode: None,
-        double_sided: true,
-        perceptual_roughness: 0.94,
-        reflectance: 0.20,
-        ..default()
-    };
-    (parts, [wood, foliage, snow])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

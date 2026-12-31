@@ -1,7 +1,7 @@
 //! Model-derived vector documentation. No rasterization of the 3D viewport.
 use geo::{Area, BooleanOps, Coord, LineString, MultiPolygon, Polygon};
 use geometry::{Point2, Shape};
-use project::{Project, site::SiteSnapshot};
+use project::{Artifact, Project, site::SiteSnapshot};
 use serde::Serialize;
 use std::{fmt::Write, path::Path};
 use terrain::DrapedPath;
@@ -108,6 +108,185 @@ impl Plan {
             paving,
             bounds,
         })
+    }
+}
+/// Current Studio quantities: explicit Detail records, never generated preview or legacy scatter.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DetailRow {
+    pub id: u64,
+    pub source: u64,
+    pub item: String,
+    pub material: String,
+    pub units: String,
+    pub amount: f64,
+    pub thickness_mm: Option<f64>,
+    pub volume_m3: Option<f64>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DetailSchedule {
+    pub rows: Vec<DetailRow>,
+    pub plants: usize,
+    pub paving_objects: usize,
+    pub site_m2: Option<f64>,
+    pub surface_union_m2: f64,
+}
+impl DetailSchedule {
+    pub fn from_project(model: &Project) -> Result<Self, String> {
+        let mut rows = vec![];
+        let mut plants = 0;
+        let mut paving_objects = 0;
+        let mut paving = MultiPolygon(vec![]);
+        let origin = model.frame().origin;
+        let mut add_polygon = |points: &[Point2]| {
+            let poly = polygon(points, origin);
+            paving = if paving.0.is_empty() {
+                MultiPolygon(vec![poly])
+            } else {
+                paving.union(&poly)
+            };
+        };
+        for (id, a) in model.records() {
+            match a {
+                Artifact::Plant { plant } => {
+                    plants += 1;
+                    rows.push(DetailRow {
+                        id: *id,
+                        source: plant.source_concept,
+                        item: "Растение".into(),
+                        material: plant.species.clone(),
+                        units: "шт".into(),
+                        amount: 1.,
+                        thickness_mm: None,
+                        volume_m3: None,
+                    });
+                }
+                Artifact::Paving { paving: record } => {
+                    paving_objects += 1;
+                    let shape = &model
+                        .get(record.boundary)
+                        .ok_or("Нет контура покрытия")?
+                        .shape;
+                    let Shape::Polygon { vertices } = shape else {
+                        return Err("Неверный контур покрытия".into());
+                    };
+                    let area = shape.area().ok_or("Нет площади покрытия")?;
+                    add_polygon(vertices);
+                    for (material, thickness) in
+                        std::iter::once((&record.material, record.thickness_mm))
+                            .chain(record.layers.iter().map(|l| (&l.material, l.thickness_mm)))
+                    {
+                        rows.push(DetailRow {
+                            id: *id,
+                            source: record.source_surface,
+                            item: "Слой покрытия".into(),
+                            material: material.clone(),
+                            units: "м²".into(),
+                            amount: area,
+                            thickness_mm: Some(thickness),
+                            volume_m3: Some(area * thickness / 1000.),
+                        });
+                    }
+                }
+                _ => (),
+            }
+        }
+        let site_m2 = if let Some(site) = model.site() {
+            let geometry = site.geometry(|id| model.get(id).map(|e| &e.shape))?;
+            for (reference, draped) in site.paths.iter().zip(&geometry.draped_paths) {
+                let vertices = outline(draped);
+                let area = geometry::polygon_area(&vertices).abs();
+                add_polygon(&vertices);
+                rows.push(DetailRow {
+                    id: reference.entity,
+                    source: reference.entity,
+                    item: "Дорожка эскизная".into(),
+                    material: "Без конструкции".into(),
+                    units: "м²".into(),
+                    amount: area,
+                    thickness_mm: None,
+                    volume_m3: None,
+                });
+            }
+            let boundary = polygon(&geometry.boundary, origin);
+            // Site-clipped union; separate construction amounts are per authored layer/object.
+            paving = paving.intersection(&boundary);
+            Some(boundary.unsigned_area())
+        } else {
+            None
+        };
+        let surface_union_m2 = paving.unsigned_area();
+        if !surface_union_m2.is_finite() {
+            return Err("Неверная суммарная площадь".into());
+        }
+        Ok(Self {
+            rows,
+            plants,
+            paving_objects,
+            site_m2,
+            surface_union_m2,
+        })
+    }
+    pub fn csv(&self) -> String {
+        fn cell(s: &str) -> String {
+            // Guard spreadsheet formula interpretation of user-authored names.
+            let prefix = if s.trim_start().starts_with(['=', '+', '-', '@']) {
+                "'"
+            } else {
+                ""
+            };
+            format!("\"{prefix}{}\"", s.replace('"', "\"\""))
+        }
+        let mut result =
+            String::from("id,source_id,объект,материал,единица,количество,толщина_мм,объём_м3\n");
+        for r in &self.rows {
+            let thickness = r.thickness_mm.map_or(String::new(), |n| format!("{n:.6}"));
+            let volume = r.volume_m3.map_or(String::new(), |n| format!("{n:.6}"));
+            writeln!(
+                result,
+                "{},{},{},{},{},{:.6},{},{}",
+                r.id,
+                r.source,
+                cell(&r.item),
+                cell(&r.material),
+                cell(&r.units),
+                r.amount,
+                thickness,
+                volume
+            )
+            .unwrap();
+        }
+        result
+    }
+    pub fn write_csv(&self, path: &Path) -> Result<(), String> {
+        use std::io::Write as _;
+        if !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
+        {
+            return Err("Укажите новый путь с расширением .csv".into());
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|e| -> String {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    "Файл уже существует. Выберите новый путь.".into()
+                } else {
+                    "Не удалось создать файл ведомости".into()
+                }
+            })?;
+        if file
+            .write_all(self.csv().as_bytes())
+            .and_then(|_| file.sync_all())
+            .is_err()
+        {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err("Не удалось сохранить ведомость".into());
+        }
+        Ok(())
     }
 }
 const MM: f64 = 72.0 / 25.4;
@@ -637,6 +816,118 @@ mod tests {
             (q.paving_m2 - overlap.paving_m2).abs() < 0.001,
             "union difference: {}",
             (q.paving_m2 - overlap.paving_m2).abs()
+        );
+    }
+}
+
+#[cfg(test)]
+mod detail_schedule_tests {
+    use super::*;
+    use project::{
+        AssemblyLayer, Command, Crs, PavingDraft, PavingKind, SourceKind, SourceLayer,
+        SurfaceDraft,
+        planting::{PlantType, ProposalSettings},
+        survey::{DwgSetup, LayerRole},
+    };
+    #[test]
+    fn actual_schedule_ignores_preview_and_counts_real_layers() {
+        let crs = Crs::Local {
+            name: "метры".into(),
+        };
+        let mut model = Project::new(crs.clone(), Point2::default()).unwrap();
+        let mut layer = SourceLayer::from_dwg(
+            "test.dwg".into(),
+            SourceKind::Boundary,
+            crs,
+            &project::dwg::surveyed_dwg().unwrap(),
+            None,
+        )
+        .unwrap();
+        let mut setup = DwgSetup::for_dwg(layer.native_dwg.as_ref().unwrap());
+        for (name, role) in [
+            ("Граница", LayerRole::Boundary),
+            ("Отметки", LayerRole::SurveyPoints),
+            ("Бровка", LayerRole::Breaklines),
+        ] {
+            setup.rules.get_mut(name).unwrap().role = role;
+        }
+        layer.dwg_setup = Some(setup);
+        let source = model
+            .execute(Command::Append(Artifact::SourceLayer { layer }))
+            .unwrap()
+            .id;
+        model.create_survey_site(source).unwrap();
+        let at = |x, y| Point2::new(500000. + x, 6000000. + y);
+        model
+            .add_site_path(vec![at(0., 15.), at(30., 15.)], 3.)
+            .unwrap();
+        for (x, y, w, h) in [(2., 20., 12., 8.), (8., 4., 4., 4.)] {
+            model
+                .execute(Command::CreateConceptSurface(SurfaceDraft {
+                    vertices: vec![at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h)],
+                    label: "Эскиз".into(),
+                    note: None,
+                    tint: [165, 150, 115],
+                    texture_ref: None,
+                }))
+                .unwrap();
+        }
+        let masks = model
+            .records()
+            .iter()
+            .filter_map(|(id, a)| matches!(a, Artifact::Surface { .. }).then_some(*id))
+            .collect::<Vec<_>>();
+        let proposal = model
+            .propose_planting(
+                masks[0],
+                ProposalSettings {
+                    plant: PlantType::Shrub,
+                    spacing_m: 3.,
+                    density: 1.,
+                    seed: 42,
+                },
+            )
+            .unwrap();
+        assert!(!proposal.plants.is_empty());
+        assert_eq!(DetailSchedule::from_project(&model).unwrap().plants, 0);
+        model.bake_planting(&proposal).unwrap();
+        model
+            .execute(Command::CreateDetailedPaving(PavingDraft {
+                source_surface: masks[1],
+                kind: PavingKind::UnitPaving,
+                material: "Камень".into(),
+                format_mm: [200., 100.],
+                pattern: "Running bond".into(),
+                thickness_mm: 60.,
+                layers: vec![AssemblyLayer {
+                    material: "Основание".into(),
+                    thickness_mm: 180.,
+                }],
+                specification: "Эскиз".into(),
+            }))
+            .unwrap();
+        let schedule = DetailSchedule::from_project(&model).unwrap();
+        assert_eq!(schedule.plants, proposal.plants.len());
+        assert_eq!(schedule.paving_objects, 1);
+        assert_eq!(schedule.site_m2, Some(900.));
+        assert!((schedule.surface_union_m2 - 106.).abs() < 1e-8);
+        assert!(
+            (schedule
+                .rows
+                .iter()
+                .filter_map(|r| r.volume_m3)
+                .sum::<f64>()
+                - 3.84)
+                .abs()
+                < 1e-8
+        );
+        assert_eq!(
+            schedule
+                .rows
+                .iter()
+                .filter(|r| r.item == "Растение")
+                .count(),
+            proposal.plants.len()
         );
     }
 }

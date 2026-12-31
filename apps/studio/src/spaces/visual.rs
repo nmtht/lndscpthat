@@ -32,6 +32,7 @@ pub(super) enum Tool {
     Shrub,
     Mass,
     Sketch,
+    Path,
     Area,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub(super) enum TextKind {
     PavingNumber(EntityId, PavingField),
     SourceImport,
     SourceExport(EntityId),
+    SourceAlignment(EntityId, u8),
+    ScheduleExport,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -119,6 +122,10 @@ pub(super) struct State {
     pub paving_page: PavingPage,
     pub paving_layer_start: usize,
     pub source: SourceState,
+    pub planting_open: bool,
+    pub planting: project::planting::ProposalSettings,
+    pub proposal: Option<project::planting::PlantingProposal>,
+    pub path_width: f64,
 }
 impl Default for State {
     fn default() -> Self {
@@ -149,6 +156,10 @@ impl Default for State {
             paving_page: PavingPage::Surface,
             paving_layer_start: 0,
             source: SourceState::default(),
+            planting_open: false,
+            planting: Default::default(),
+            proposal: None,
+            path_width: 3.,
         }
     }
 }
@@ -195,6 +206,28 @@ pub(super) enum Action {
     SourceSelect(EntityId),
     SourceToggle(EntityId),
     SourceScroll(i32),
+    SourceBrowse,
+    SourceCancelJob,
+    SourceSetup(bool),
+    NativeLayerScroll(i32),
+    NativeLayerRole(usize),
+    NativeLayerVisibility(usize),
+    SourceAlignment(u8),
+    SourceCreateSite,
+    SourceAlbum,
+    SourceFromNote(EntityId),
+    PlantingOpen(bool),
+    PlantingType(project::planting::PlantType),
+    PlantingStep(f64),
+    PlantingDensity(f64),
+    PlantingSeed,
+    PlantingPreview,
+    PlantingConfirm,
+    PathWidth(f64),
+    DesignHeight(f64),
+    DesignReset,
+    DetailTypology(project::planting::PlantType),
+    ScheduleExport,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlantField {
@@ -221,6 +254,10 @@ impl State {
         self.views[space as usize]
     }
     fn choose(&mut self, space: Space, s: Option<Selection>) {
+        if space == Space::Concept && self.selections[space as usize] != s {
+            self.planting_open = false;
+            self.proposal = None;
+        }
         if space == Space::Detail && self.selections[space as usize] != s {
             self.paving_layer_start = 0;
             self.paving_page = PavingPage::Surface;
@@ -463,6 +500,57 @@ impl State {
         self.confirm_reload = false;
         Ok(d.id)
     }
+    pub(super) fn install_source(
+        &mut self,
+        e: &mut Editor,
+        layer: project::SourceLayer,
+    ) -> Result<(), String> {
+        let id = self.change(e, Command::Append(Artifact::SourceLayer { layer }))?;
+        self.source.selected = Some(id);
+        self.source.page = source_workspace::layers(&e.doc.model)
+            .count()
+            .saturating_sub(3);
+        self.source.data_ready = false;
+        self.source.setup_open = false;
+        self.source.native_page = 0;
+        e.status = "Исходный слой загружен, геометрия проекта не изменена".into();
+        Ok(())
+    }
+    fn update_source_setup(
+        &mut self,
+        e: &mut Editor,
+        id: EntityId,
+        change: impl FnOnce(
+            &mut project::survey::DwgSetup,
+            &project::dwg::DwgSource,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(Artifact::SourceLayer { layer }) = e.doc.model.record(id) else {
+            return Err("Выберите DWG".into());
+        };
+        let mut layer = layer.clone();
+        let dwg = layer
+            .native_dwg
+            .as_ref()
+            .ok_or("Настройка слоёв доступна для DWG")?;
+        let mut setup = layer
+            .dwg_setup
+            .take()
+            .unwrap_or_else(|| project::survey::DwgSetup::for_dwg(dwg));
+        change(&mut setup, dwg)?;
+        setup.validate(dwg)?;
+        layer.dwg_setup = Some(setup);
+        self.change(
+            e,
+            Command::ReplaceRecord {
+                id,
+                item: Artifact::SourceLayer { layer },
+            },
+        )?;
+        self.source.data_ready = false;
+        e.status = "Настройки подложки сохранены. Оригинал и участок не изменены.".into();
+        Ok(())
+    }
     fn open_editor(&mut self, e: &mut Editor, kind: TextKind) {
         if self.editing.is_some() {
             e.status = "Сначала примените или отмените редактирование".into();
@@ -477,7 +565,27 @@ impl State {
                 _ => return,
             },
             TextKind::SourceImport => String::new(),
-            TextKind::SourceExport(_) => String::new(),
+            TextKind::SourceExport(_) | TextKind::ScheduleExport => String::new(),
+            TextKind::SourceAlignment(id, field) => match e.doc.model.record(id) {
+                Some(Artifact::SourceLayer { layer }) => {
+                    let Some(setup) = layer.dwg_setup.clone().or_else(|| {
+                        layer
+                            .native_dwg
+                            .as_ref()
+                            .map(|d| project::survey::DwgSetup::for_dwg(d))
+                    }) else {
+                        return;
+                    };
+                    match field {
+                        0 => setup.offset.x,
+                        1 => setup.offset.y,
+                        2 => setup.rotation_deg,
+                        _ => setup.elevation_offset_m,
+                    }
+                    .to_string()
+                }
+                _ => return,
+            },
             TextKind::PavingNumber(id, field) => match e.doc.model.record(id) {
                 Some(Artifact::Paving { paving }) => match field.get(paving) {
                     Some(n) => format!("{n}"),
@@ -489,7 +597,12 @@ impl State {
         self.editing = Some(TextEdit {
             kind,
             buffer,
-            select_all: matches!(kind, TextKind::PavingNumber(..) | TextKind::SourceExport(_)),
+            select_all: matches!(
+                kind,
+                TextKind::PavingNumber(..)
+                    | TextKind::SourceExport(_)
+                    | TextKind::SourceAlignment(..)
+            ),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
             "Введите размер в мм, см или м · Enter: применить".into()
@@ -512,19 +625,27 @@ impl State {
         ) {
             match edit.kind {
                 TextKind::SourceImport => {
-                    let layer = source_workspace::import_path(
-                        &value,
-                        self.source.kind,
-                        self.source.coordinates,
-                        &e.doc.model,
-                    )?;
-                    let id = self.change(e, Command::Append(Artifact::SourceLayer { layer }))?;
-                    self.source.selected = Some(id);
-                    self.source.page = source_workspace::layers(&e.doc.model)
-                        .count()
-                        .saturating_sub(3);
-                    self.source.data_ready = false;
-                    e.status = "Исходный слой загружен, геометрия проекта не изменена".into();
+                    if e.native {
+                        if self.source.job_active {
+                            return Err("Дождитесь завершения операции или отмените её".into());
+                        }
+                        self.source.job_epoch = self.source.job_epoch.wrapping_add(1);
+                        self.source.job_active = true;
+                        self.source.request = Some(source_workspace::Request::Import {
+                            path: value,
+                            kind: self.source.kind,
+                            coordinates: self.source.coordinates,
+                        });
+                        e.status = "Читаю исходный файл в фоне…".into();
+                    } else {
+                        let layer = source_workspace::import_path(
+                            &value,
+                            self.source.kind,
+                            self.source.coordinates,
+                            e.doc.model.crs(),
+                        )?;
+                        self.install_source(e, layer)?;
+                    }
                 }
                 TextKind::SourceExport(id) => {
                     let Some(Artifact::SourceLayer { layer }) = e.doc.model.record(id) else {
@@ -535,6 +656,33 @@ impl State {
                 }
                 _ => unreachable!(),
             }
+            self.editing = None;
+            return Ok(());
+        }
+        if edit.kind == TextKind::ScheduleExport {
+            let schedule = documentation::DetailSchedule::from_project(&e.doc.model)?;
+            schedule.write_csv(std::path::Path::new(&value))?;
+            e.status = format!(
+                "Ведомость сохранена: {} растений, {} покрытий; предложения не учтены.",
+                schedule.plants, schedule.paving_objects
+            );
+            self.editing = None;
+            return Ok(());
+        }
+        if let TextKind::SourceAlignment(id, field) = edit.kind {
+            let number = value
+                .replace(',', ".")
+                .parse::<f64>()
+                .map_err(|_| "Введите число")?;
+            self.update_source_setup(e, id, |setup, _| {
+                match field {
+                    0 => setup.offset.x = number,
+                    1 => setup.offset.y = number,
+                    2 => setup.rotation_deg = number,
+                    _ => setup.elevation_offset_m = number,
+                };
+                Ok(())
+            })?;
             self.editing = None;
             return Ok(());
         }
@@ -550,7 +698,11 @@ impl State {
         let cmd = match edit.kind {
             TextKind::NewNote => Command::Append(Artifact::Note { text: value }),
             TextKind::NewSheet(note) => Command::Append(Artifact::Sheet { note, title: value }),
-            TextKind::PavingNumber(..) | TextKind::SourceImport | TextKind::SourceExport(_) => {
+            TextKind::PavingNumber(..)
+            | TextKind::SourceImport
+            | TextKind::SourceExport(_)
+            | TextKind::SourceAlignment(..)
+            | TextKind::ScheduleExport => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -620,6 +772,7 @@ impl State {
             e,
             Command::Append(Artifact::Symbol {
                 symbol: ConceptSymbol {
+                    generation: None,
                     kind,
                     label: label.into(),
                     position: at,
@@ -634,7 +787,16 @@ impl State {
     }
     fn finish_draft(&mut self, e: &mut Editor) -> Result<(), String> {
         let points = self.draft.clone();
-        let id = if self.tool == Tool::Area {
+        let id = if self.tool == Tool::Path {
+            let id = e
+                .doc
+                .model
+                .add_site_path(points, self.path_width)
+                .map_err(|x| format!("Дорожка не создана: {x}"))?
+                .id;
+            self.choose(Space::Concept, Some(Selection::Geometry(id)));
+            id
+        } else if self.tool == Tool::Area {
             let note = self.note(&e.doc.model);
             self.change(
                 e,
@@ -662,7 +824,12 @@ impl State {
         };
         self.draft.clear();
         self.drawing = false;
-        e.status = format!("Эскиз сохранён одним действием (№{id})");
+        if self.tool == Tool::Path {
+            self.tool = Tool::Pick;
+            e.status = "Дорожка сохранена, следует проектному рельефу".into();
+        } else {
+            e.status = format!("Эскиз сохранён одним действием (№{id})");
+        }
         Ok(())
     }
     fn source(&self, e: &Editor) -> Option<EntityId> {
@@ -819,6 +986,24 @@ impl State {
         if delta.x.hypot(delta.y) < 0.001 {
             return Ok(());
         }
+        if let Some(site) = e.doc.model.site() {
+            let tin = site
+                .terrain
+                .build()
+                .map_err(|_| "Проектный рельеф недоступен")?;
+            let covered = match e.doc.model.record(id) {
+                Some(Artifact::Plant { plant }) => tin
+                    .sample(plant.position.offset(delta.x, delta.y))
+                    .is_some(),
+                Some(Artifact::Paving { paving }) => {
+                    matches!(e.doc.model.get(paving.boundary).map(|g|&g.shape),Some(Shape::Polygon{vertices}) if vertices.iter().all(|p|tin.sample(p.offset(delta.x,delta.y)).is_some()))
+                }
+                _ => false,
+            };
+            if !covered {
+                return Err("Перенос за пределы обследованной поверхности отменён".into());
+            }
+        }
         let cmd = match e.doc.model.record(id) {
             Some(Artifact::Plant { plant }) => {
                 let mut plant = plant.clone();
@@ -846,7 +1031,15 @@ impl State {
     fn apply(&mut self, e: &mut Editor, a: Action, size: Vec2) -> Result<(), String> {
         let space = e.doc.active;
         self.detail_preview_world = None;
-        if self.editing.is_some() && !matches!(a, Action::ApplyText | Action::CancelText) {
+        if self.editing.is_some()
+            && !matches!(
+                a,
+                Action::ApplyText
+                    | Action::CancelText
+                    | Action::SourceBrowse
+                    | Action::SourceCancelJob
+            )
+        {
             return Err("Сначала примените или отмените ввод".into());
         }
         match a {
@@ -867,6 +1060,7 @@ impl State {
                         "Кликните на плане для размещения замысла"
                     }
                     Tool::Sketch => "Нажмите и рисуйте свободную линию",
+                    Tool::Path => "Клик: вершины оси дорожки · Готово: ширина и рельеф",
                     Tool::Area => "Задайте вершины контура и нажмите «Готово»",
                 }
                 .into();
@@ -888,10 +1082,18 @@ impl State {
                     return Err("Есть несохранённые изменения. Нажмите «Открыть» повторно или сначала сохраните.".into());
                 }
                 e.status = e.key(KeyCode::KeyO, true, None)?;
+                self.source.job_epoch = self.source.job_epoch.wrapping_add(1);
+                self.source.job_active = false;
+                self.source.request = None;
+                self.planting_open = false;
+                self.proposal = None;
                 self.saved_revision = e.doc.model.revision();
                 self.confirm_reload = false;
                 self.prune(&e.doc.model);
                 self.source.prune(&e.doc.model);
+                self.source.data_ready = false;
+                self.views[Space::Concept as usize].initialized = false;
+                self.views[Space::Detail as usize].initialized = false;
                 self.source.data_ready = false;
                 for s in [Space::Vision, Space::Concept, Space::Detail] {
                     self.views[s as usize].initialized = false;
@@ -906,6 +1108,7 @@ impl State {
                 if self.editing.is_some() {
                     return Err("Сначала примените или отмените редактирование".into());
                 }
+                let before_frame = e.doc.model.frame();
                 e.status = e.key(
                     if a == Action::Undo {
                         KeyCode::KeyZ
@@ -921,6 +1124,11 @@ impl State {
                 self.prune(&e.doc.model);
                 self.source.prune(&e.doc.model);
                 self.source.data_ready = false;
+                if e.doc.model.frame() != before_frame {
+                    self.views[Space::Concept as usize].initialized = false;
+                    self.views[Space::Detail as usize].initialized = false;
+                }
+                self.proposal = None;
                 self.confirm_reload = false;
             }
             Action::Fit => {
@@ -950,7 +1158,208 @@ impl State {
             }
             Action::SourceKind(kind) => self.source.kind = kind,
             Action::SourceCoordinates(mode) => self.source.coordinates = mode,
-            Action::SourceImport => self.open_editor(e, TextKind::SourceImport),
+            Action::SourceImport => {
+                if self.source.job_active {
+                    return Err("Операция уже выполняется".into());
+                }
+                self.open_editor(e, TextKind::SourceImport);
+            }
+            Action::SourceBrowse => {
+                if !e.native || self.source.job_active {
+                    return Err("Нативный выбор сейчас недоступен".into());
+                }
+                if self.editing.is_none() {
+                    self.open_editor(e, TextKind::SourceImport);
+                }
+                if self
+                    .editing
+                    .as_ref()
+                    .is_some_and(|x| x.kind == TextKind::SourceImport)
+                {
+                    self.source.job_epoch = self.source.job_epoch.wrapping_add(1);
+                    self.source.job_active = true;
+                    self.source.request = Some(source_workspace::Request::Browse);
+                    e.status = "Выберите исходный файл".into();
+                }
+            }
+            Action::SourceCancelJob => {
+                self.source.job_epoch = self.source.job_epoch.wrapping_add(1);
+                self.source.job_active = false;
+                self.source.request = None;
+                self.editing = None;
+                e.status = "Импорт отменён. Проект не изменён.".into();
+            }
+            Action::SourceSetup(on) => {
+                self.source.setup_open = on;
+                self.source.native_page = 0;
+            }
+            Action::NativeLayerScroll(step) => {
+                let Some(Artifact::SourceLayer { layer }) =
+                    self.source.selected.and_then(|id| e.doc.model.record(id))
+                else {
+                    return Err("Выберите DWG".into());
+                };
+                let n = layer.native_dwg.as_ref().map_or(0, |d| d.layers.len());
+                self.source.native_page = self
+                    .source
+                    .native_page
+                    .saturating_add_signed(step as isize)
+                    .min(n.saturating_sub(4));
+            }
+            Action::NativeLayerRole(index) | Action::NativeLayerVisibility(index) => {
+                let id = self.source.selected.ok_or("Выберите DWG")?;
+                self.update_source_setup(e, id, |setup, dwg| {
+                    let name = &dwg.layers.get(index).ok_or("Слой не найден")?.name;
+                    let mut rule = setup.rule(name);
+                    if matches!(a, Action::NativeLayerRole(_)) {
+                        let all = project::survey::LayerRole::all();
+                        let current = all.iter().position(|v| *v == rule.role).unwrap_or_default();
+                        rule.role = all[(current + 1) % all.len()];
+                    } else {
+                        if dwg.layers[index].off || dwg.layers[index].frozen {
+                            return Err("Исходный слой выключен или заморожен в DWG. Оригинал не изменяется.".into());
+                        }
+                        rule.visible = !rule.visible;
+                    }
+                    setup.rules.insert(name.clone(), rule);
+                    Ok(())
+                })?;
+            }
+            Action::SourceAlignment(field) => {
+                let id = self.source.selected.ok_or("Выберите DWG")?;
+                self.open_editor(e, TextKind::SourceAlignment(id, field));
+            }
+            Action::SourceAlbum => {
+                let id = self.source.selected.ok_or("Выберите исходные данные")?;
+                let note = e
+                    .doc
+                    .model
+                    .source_album(id)
+                    .map_err(|x| format!("Не удалось связать источник: {x}"))?;
+                self.source.open = false;
+                self.jump_note(e, note, size);
+                e.status = "Создан лист альбома со ссылкой на сохранённый источник".into();
+            }
+            Action::SourceFromNote(id) => {
+                self.source.open = true;
+                self.source.select(&e.doc.model, id, size);
+                e.status = "Исходник открыт из альбома".into();
+            }
+            Action::SourceCreateSite => {
+                let id = self.source.selected.ok_or("Выберите DWG")?;
+                e.doc
+                    .model
+                    .create_survey_site(id)
+                    .map_err(|err| match err {
+                        project::ProjectError::InvalidSite(reason) => reason,
+                        other => {
+                            eprintln!("Create site: {other}");
+                            "Не удалось создать участок".into()
+                        }
+                    })?;
+                self.views[Space::Concept as usize].initialized = false;
+                self.views[Space::Detail as usize].initialized = false;
+                self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
+                self.confirm_reload = false;
+                e.status="Создан участок и исходный рельеф. Оригинал DWG сохранён. Откройте «Концепция».".into();
+            }
+            Action::PlantingOpen(on) => {
+                self.planting_open = on;
+                self.proposal = None;
+            }
+            Action::PlantingType(plant) => {
+                self.planting.plant = plant;
+                self.planting.spacing_m = (plant.dimensions()[3] + 1.).clamp(1., 30.);
+                self.proposal = None;
+            }
+            Action::PlantingStep(delta) => {
+                self.planting.spacing_m = (self.planting.spacing_m + delta).clamp(1., 30.);
+                self.proposal = None;
+            }
+            Action::PlantingDensity(delta) => {
+                self.planting.density = (self.planting.density + delta).clamp(0., 1.);
+                self.proposal = None;
+            }
+            Action::PlantingSeed => {
+                self.planting.seed = self.planting.seed.wrapping_add(1);
+                self.proposal = None;
+            }
+            Action::PlantingPreview => {
+                let id = self
+                    .choice_record(Space::Concept)
+                    .ok_or("Выберите область посадки")?;
+                let proposal = e.doc.model.propose_planting(id, self.planting)?;
+                e.status = format!(
+                    "Предложение: {} растений. Пока это только предпросмотр.",
+                    proposal.plants.len()
+                );
+                self.proposal = Some(proposal);
+            }
+            Action::PlantingConfirm => {
+                let proposal = self
+                    .proposal
+                    .as_ref()
+                    .ok_or("Сначала постройте предпросмотр")?;
+                let n = proposal.plants.len();
+                e.doc
+                    .model
+                    .bake_planting(proposal)
+                    .map_err(|x| format!("Не удалось применить: {x}"))?;
+                self.proposal = None;
+                self.planting_open = false;
+                self.confirm_reload = false;
+                e.status =
+                    format!("Добавлено {n} реальных растений. Отменить можно одним действием.");
+            }
+            Action::PathWidth(delta) => {
+                if self.tool != Tool::Path
+                    && let Some(Selection::Geometry(id)) = self.selected(Space::Concept)
+                    && let Some(width) = e
+                        .doc
+                        .model
+                        .site()
+                        .and_then(|site| site.paths.iter().find(|p| p.entity == id))
+                        .map(|p| p.width)
+                {
+                    e.doc
+                        .model
+                        .set_site_path_width(id, (width + delta).clamp(0.5, 20.))
+                        .map_err(|x| format!("Ширина не изменена: {x}"))?;
+                    self.confirm_reload = false;
+                } else {
+                    self.path_width = (self.path_width + delta).clamp(0.5, 20.);
+                }
+            }
+            Action::DesignHeight(delta) => {
+                e.doc
+                    .model
+                    .offset_design_height(delta, false)
+                    .map_err(|x| format!("Рельеф не изменён: {x}"))?;
+                self.confirm_reload = false;
+                e.status = "Проектный рельеф изменён; исходные отметки сохранены".into();
+            }
+            Action::DesignReset => {
+                e.doc
+                    .model
+                    .offset_design_height(0., true)
+                    .map_err(|x| format!("Рельеф не изменён: {x}"))?;
+                self.confirm_reload = false;
+                e.status = "Проектный рельеф возвращён к исходным отметкам".into();
+            }
+            Action::DetailTypology(typology) => {
+                let source = self
+                    .source(e)
+                    .ok_or("Выберите условный посадочный объект")?;
+                let Some(Artifact::Symbol { symbol }) = e.doc.model.record(source) else {
+                    return Err("Выберите условное растение".into());
+                };
+                let plant = typology.detail(source, symbol.position);
+                let id = self.change(e, Command::Append(Artifact::Plant { plant }))?;
+                self.switch(e, Space::Detail, size);
+                self.choose(Space::Detail, Some(Selection::Record(id)));
+                e.status = "Отдельный проектный экземпляр · вид и размер уточняются".into();
+            }
+            Action::ScheduleExport => self.open_editor(e, TextKind::ScheduleExport),
             Action::SourceExport => {
                 let id = self
                     .source
@@ -1168,6 +1577,20 @@ impl State {
                 return Some(Selection::Record(*id));
             }
         }
+        if space == Space::Concept
+            && let Some(site) = p.site()
+        {
+            for path in site.paths.iter().rev() {
+                if let Some(Shape::Polyline { vertices }) = p.get(path.entity).map(|e| &e.shape)
+                    && vertices.windows(2).any(|line| {
+                        geometry::closest_on_segment(world, line[0], line[1]).distance(world)
+                            <= path.width / 2. + aperture
+                    })
+                {
+                    return Some(Selection::Geometry(path.entity));
+                }
+            }
+        }
         let geometry = spatial::pick(
             p.shapes().filter(|(id, _)| {
                 space != Space::Concept
@@ -1241,6 +1664,13 @@ impl State {
                     self.draft = vec![world];
                     self.drawing = true;
                 }
+                Tool::Path => {
+                    let radius = 8. / f64::from(self.view(space).zoom);
+                    let world = spatial::snap(e.doc.model.shapes(), world, radius)
+                        .map_or(world, |snap| snap.at);
+                    self.draft.push(world);
+                    self.cursor = Some(at);
+                }
                 Tool::Area => {
                     self.draft.push(world);
                     self.cursor = Some(at);
@@ -1269,7 +1699,7 @@ impl State {
         if let Some(d) = &mut self.drag {
             d.delta = at - d.start;
         }
-        if self.wire.is_some() || self.tool == Tool::Area {
+        if self.wire.is_some() || matches!(self.tool, Tool::Area | Tool::Path) {
             self.cursor = Some(at);
         }
         if self.drawing {
@@ -1304,6 +1734,15 @@ impl State {
         }
         let dx = f64::from(shift.x);
         let dy = -f64::from(shift.y);
+        if d.space == Space::Detail
+            && let Selection::Record(id) = d.target
+            && matches!(
+                e.doc.model.record(id),
+                Some(Artifact::Plant { .. } | Artifact::Paving { .. })
+            )
+        {
+            return self.move_detail_world(e, id, Point2::new(dx, dy));
+        }
         let cmd = match d.target {
             Selection::Geometry(id) => Command::Transform {
                 id,
@@ -1445,7 +1884,9 @@ impl State {
                 }),
                 KeyCode::KeyN if e.doc.active == Space::Vision => Some(Action::NewNote),
                 KeyCode::KeyE if e.doc.active == Space::Vision => Some(Action::EditText),
-                KeyCode::Enter if self.tool == Tool::Area => Some(Action::Finish),
+                KeyCode::Enter if matches!(self.tool, Tool::Area | Tool::Path) => {
+                    Some(Action::Finish)
+                }
                 KeyCode::Escape => {
                     self.drag = None;
                     self.wire = None;
@@ -1535,6 +1976,7 @@ pub(super) struct PointerState {
     canvas_press: bool,
     scene_drag: Option<SceneDrag>,
     mods: [bool; 6],
+    source_worker: source_workspace::Worker,
 }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn input(
@@ -1547,6 +1989,7 @@ pub(super) fn input(
     mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
     mut pointer: Local<PointerState>,
 ) {
+    pointer.source_worker.poll(&mut e, &mut state);
     let Some(w) = window else {
         events.read().for_each(drop);
         return;
@@ -1932,6 +2375,116 @@ pub(super) fn seed_dwg(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), 
     s.saved_revision = e.doc.model.revision();
     Ok(())
 }
+/// The same native actions and pointer gestures on a physically encoded surveyed DWG.
+pub(super) fn seed_site(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
+    use project::planting::PlantType;
+    use project::survey::LayerRole;
+    let input = e.path.with_extension("source.dwg");
+    let output = e.path.with_extension("export.dwg");
+    let schedule_path = e.path.with_extension("schedule.csv");
+    let bytes = project::dwg::surveyed_dwg()?;
+    std::fs::write(&input, &bytes).map_err(|x| x.to_string())?;
+    s.apply(e, Action::VisionSources(true), size)?;
+    s.apply(e, Action::SourceImport, size)?;
+    s.editing.as_mut().unwrap().buffer = input.to_string_lossy().into_owned();
+    s.apply(e, Action::ApplyText, size)?;
+    s.apply(e, Action::SourceSetup(true), size)?;
+    let roles = {
+        let Some(Artifact::SourceLayer { layer }) = e.doc.model.record(1) else {
+            return Err("Нет DWG".into());
+        };
+        let dwg = layer.native_dwg.as_ref().unwrap();
+        dwg.layers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| match l.name.as_str() {
+                "Граница" => Some((i, LayerRole::Boundary)),
+                "Отметки" => Some((i, LayerRole::SurveyPoints)),
+                "Бровка" => Some((i, LayerRole::Breaklines)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for (index, role) in roles {
+        let steps = LayerRole::all().iter().position(|r| *r == role).unwrap();
+        for _ in 0..steps {
+            s.apply(e, Action::NativeLayerRole(index), size)?;
+        }
+    }
+    s.apply(e, Action::SourceCreateSite, size)?;
+    let first = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    s.apply(e, Action::Undo, size)?;
+    if e.doc.model.site().is_some() {
+        return Err("Отмена участка не сработала".into());
+    }
+    s.apply(e, Action::Redo, size)?;
+    if e.doc.model.to_json().map_err(|x| x.to_string())? != first {
+        return Err("Повтор создания участка изменил исходные данные".into());
+    }
+    s.apply(e, Action::SourceExport, size)?;
+    s.editing.as_mut().unwrap().buffer = output.to_string_lossy().into_owned();
+    s.apply(e, Action::ApplyText, size)?;
+    if std::fs::read(&output).map_err(|x| x.to_string())? != bytes {
+        return Err("Оригинал DWG изменился".into());
+    }
+    s.apply(e, Action::SourceAlbum, size)?;
+    s.apply(e, Action::SourceFromNote(1), size)?;
+    s.apply(e, Action::Tab(Space::Concept), size)?;
+    s.fit(&e.doc.model, Space::Concept, size);
+    let at = |x, y| Point2::new(500_000. + x, 6_000_000. + y);
+    s.apply(e, Action::Tool(Tool::Path), size)?;
+    for (x, y) in [(0., 15.), (30., 15.)] {
+        let q = s.local_position(&e.doc.model, Space::Concept, at(x, y));
+        s.press(e, q)?;
+    }
+    s.apply(e, Action::Finish, size)?;
+    s.apply(e, Action::Tool(Tool::Area), size)?;
+    for (x, y) in [(2., 19.), (15., 19.), (15., 28.), (2., 28.)] {
+        let q = s.local_position(&e.doc.model, Space::Concept, at(x, y));
+        s.press(e, q)?;
+    }
+    s.apply(e, Action::Finish, size)?;
+    s.apply(e, Action::PlantingOpen(true), size)?;
+    s.apply(e, Action::PlantingType(PlantType::Shrub), size)?;
+    s.apply(e, Action::PlantingDensity(0.3), size)?;
+    s.apply(e, Action::PlantingPreview, size)?;
+    if s.proposal.as_ref().is_none_or(|p| p.plants.is_empty()) {
+        return Err("Предложение не содержит растений".into());
+    }
+    s.apply(e, Action::PlantingConfirm, size)?;
+    for (x, y, kind, tool) in [
+        (23., 22., PlantType::Birch, Tool::Tree),
+        (23., 7., PlantType::Spruce, Tool::Tree),
+        (8., 7., PlantType::Fern, Tool::Shrub),
+    ] {
+        s.apply(e, Action::Tab(Space::Concept), size)?;
+        s.apply(e, Action::Tool(tool), size)?;
+        let q = s.local_position(&e.doc.model, Space::Concept, at(x, y));
+        s.press(e, q)?;
+        s.apply(e, Action::DetailTypology(kind), size)?;
+    }
+    s.apply(e, Action::Tab(Space::Concept), size)?;
+    s.apply(e, Action::Tool(Tool::Area), size)?;
+    for (x, y) in [(11., 4.), (15., 4.), (15., 8.), (11., 8.)] {
+        let q = s.local_position(&e.doc.model, Space::Concept, at(x, y));
+        s.press(e, q)?;
+    }
+    s.apply(e, Action::Finish, size)?;
+    s.apply(e, Action::DetailPaving, size)?;
+    s.apply(e, Action::ScheduleExport, size)?;
+    s.editing.as_mut().unwrap().buffer = schedule_path.to_string_lossy().into_owned();
+    s.apply(e, Action::ApplyText, size)?;
+    s.choose(Space::Detail, None);
+    s.choose(Space::Concept, None);
+    s.apply(e, Action::Save, size)?;
+    let saved = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    e.key(KeyCode::KeyO, true, None)?;
+    if e.doc.model.to_json().map_err(|x| x.to_string())? != saved {
+        return Err("Проект изменился после открытия".into());
+    }
+    s.saved_revision = e.doc.model.revision();
+    Ok(())
+}
 /// Reproducible vertical scenario through the same visual actions and pointer gestures as the window.
 pub(super) fn seed(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
     s.fit(&e.doc.model, Space::Vision, size);
@@ -2034,6 +2587,7 @@ mod tests {
             status: String::new(),
             offset: 0,
             load_epoch: 0,
+            native: false,
         }
     }
     #[test]

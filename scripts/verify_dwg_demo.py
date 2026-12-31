@@ -2,7 +2,7 @@
 import base64,json,sys
 from pathlib import Path
 from ui_pixels import decode_png
-root=Path(sys.argv[1]);data=json.loads((root/'dwg-demo.json').read_text(encoding='utf-8'));assert data['schema_version']==8
+root=Path(sys.argv[1]);data=json.loads((root/'dwg-demo.json').read_text(encoding='utf-8'));assert data['schema_version']==9
 layer=next(x['layer'] for _,x in data['records'] if x['kind']=='source_layer');dwg=layer['native_dwg']
 raw=(root/'dwg-demo.source.dwg').read_bytes();assert raw[:6]==b'AC1032' and raw==(root/'dwg-demo.export.dwg').read_bytes()==base64.b64decode(dwg['original_base64'],validate=True)
 assert layer['coordinates']['kind']=='cad' and layer['original_geojson']=='' and layer['visible'];assert dwg['header_units_code']==4 and dwg['input_units']=='millimetre' and not dwg['unit_override']
