@@ -12,3 +12,6 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 terrain = { path = "../terrain" }
 vegetation = { path = "../vegetation" }
 procedural = { path = "../procedural" }
+
+acadrust = { version = "=0.6.9", default-features = false }
+base64 = "0.22"

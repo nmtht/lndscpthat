@@ -102,10 +102,17 @@ impl ProjectFile {
             .iter()
             .any(|(_, a)| matches!(a, Artifact::SourceLayer { .. }))
     }
-    // Preserve the v4-v6 wire formats for projects not using the new semantic/layout data.
+    pub(super) fn needs_v8(&self) -> bool {
+        self.records
+            .iter()
+            .any(|(_, a)| matches!(a,Artifact::SourceLayer{layer} if layer.native_dwg.is_some()))
+    }
+    // Preserve the v4-v7 wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.needs_v7() {
+        self.schema_version = if self.needs_v8() {
             SCHEMA_VERSION
+        } else if self.needs_v7() {
+            7
         } else if self.needs_v6() {
             6
         } else if self.records.is_empty() {

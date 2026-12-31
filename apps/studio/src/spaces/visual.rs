@@ -519,7 +519,7 @@ impl State {
                         return Err("Выберите исходный слой".into());
                     };
                     source_workspace::export_path(&value, layer)?;
-                    e.status = "Исходный GeoJSON выгружен без изменений".into();
+                    e.status = format!("Исходный {} выгружен без изменений", layer.format());
                 }
                 _ => unreachable!(),
             }
@@ -930,7 +930,7 @@ impl State {
                 self.drag = None;
                 self.wire = None;
                 e.status = if on {
-                    "Исходные данные · GeoJSON · только чтение"
+                    "Исходные данные · DWG · только чтение"
                 } else {
                     "Видение · идеи, связи и альбом"
                 }
@@ -1851,6 +1851,43 @@ pub(super) fn seed_sources(e: &mut Editor, s: &mut State, size: Vec2) -> Result<
     e.key(KeyCode::KeyO, true, None)?;
     if e.doc.model.to_json().map_err(|x| x.to_string())? != saved {
         return Err("Исходный слой изменился после открытия".into());
+    }
+    s.saved_revision = e.doc.model.revision();
+    Ok(())
+}
+/// Genuine binary DWG through the same path editor and source actions as the desktop window.
+pub(super) fn seed_dwg(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
+    let bytes = project::dwg::demo_dwg()?;
+    let input = e.path.with_extension("source.dwg");
+    let output = e.path.with_extension("export.dwg");
+    std::fs::write(&input, &bytes).map_err(|x| x.to_string())?;
+    s.apply(e, Action::VisionSources(true), size)?;
+    s.apply(
+        e,
+        Action::SourceCoordinates(CoordinatesChoice::DwgHeader),
+        size,
+    )?;
+    s.apply(e, Action::SourceImport, size)?;
+    s.editing.as_mut().unwrap().buffer = input.to_string_lossy().into_owned();
+    s.apply(e, Action::ApplyText, size)?;
+    s.apply(e, Action::SourceExport, size)?;
+    s.editing.as_mut().unwrap().buffer = output.to_string_lossy().into_owned();
+    s.apply(e, Action::ApplyText, size)?;
+    if std::fs::read(&output).map_err(|x| x.to_string())? != bytes {
+        return Err("Исходный DWG изменился при выгрузке".into());
+    }
+    s.apply(e, Action::SourceToggle(1), size)?;
+    s.apply(e, Action::Undo, size)?;
+    s.apply(e, Action::Tab(Space::Concept), size)?;
+    s.fit(&e.doc.model, Space::Concept, size);
+    s.apply(e, Action::Tool(Tool::Tree), size)?;
+    let q = s.local_position(&e.doc.model, Space::Concept, Point2::new(8., 16.));
+    s.press(e, q)?;
+    s.apply(e, Action::Save, size)?;
+    let saved = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    e.key(KeyCode::KeyO, true, None)?;
+    if saved != e.doc.model.to_json().map_err(|x| x.to_string())? {
+        return Err("DWG изменился после открытия проекта".into());
     }
     s.saved_revision = e.doc.model.revision();
     Ok(())

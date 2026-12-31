@@ -3,29 +3,38 @@ use bevy::prelude::*;
 use geometry::Point2;
 use project::{
     Artifact, Crs, EntityId, Project, ReferencePreview, SourceCoordinates, SourceKind, SourceLayer,
+    dwg::{CadUnit, MAX_DWG_BYTES},
     exchange::SourceUnits,
 };
 use std::{io::Write, path::PathBuf};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum CoordinatesChoice {
     #[default]
+    DwgHeader,
     Wgs84,
     Metres,
     Millimetres,
 }
 impl CoordinatesChoice {
-    pub fn choices() -> [Self; 3] {
-        [Self::Wgs84, Self::Metres, Self::Millimetres]
+    pub fn choices() -> [Self; 4] {
+        [
+            Self::DwgHeader,
+            Self::Metres,
+            Self::Millimetres,
+            Self::Wgs84,
+        ]
     }
     pub fn label(self) -> &'static str {
         match self {
+            Self::DwgHeader => "Из DWG",
             Self::Wgs84 => "WGS84°",
-            Self::Metres => "м проекта",
-            Self::Millimetres => "мм проекта",
+            Self::Metres => "м",
+            Self::Millimetres => "мм",
         }
     }
-    fn declared(self, crs: &Crs) -> SourceCoordinates {
-        match self {
+    fn declared(self, crs: &Crs) -> Result<SourceCoordinates, String> {
+        Ok(match self {
+            Self::DwgHeader => return Err("Для GeoJSON выберите WGS84 или метры/миллиметры".into()),
             Self::Wgs84 => SourceCoordinates::Wgs84,
             Self::Metres => SourceCoordinates::Declared {
                 crs: crs.clone(),
@@ -35,7 +44,7 @@ impl CoordinatesChoice {
                 crs: crs.clone(),
                 units: SourceUnits::Millimetres,
             },
-        }
+        })
     }
 }
 pub(super) fn kinds() -> [SourceKind; 3] {
@@ -74,17 +83,9 @@ pub(super) fn overlay_safe(
 pub(super) fn coordinate_label(c: &SourceCoordinates) -> String {
     match c {
         SourceCoordinates::Wgs84 => "WGS84 (EPSG:4326) · градусы".into(),
+        SourceCoordinates::Cad { crs } => format!("{} · плоскость DWG, метры", crs_label(crs)),
         SourceCoordinates::Declared { crs, units } => {
-            let name = match crs {
-                Crs::Local { name } => {
-                    if name == "Local metres" {
-                        "Локальные метры".into()
-                    } else {
-                        name.clone()
-                    }
-                }
-                Crs::Projected { authority, code } => format!("{authority}:{code}"),
-            };
+            let name = crs_label(crs);
             format!(
                 "{} · исходные {}",
                 name,
@@ -96,12 +97,19 @@ pub(super) fn coordinate_label(c: &SourceCoordinates) -> String {
         }
     }
 }
+fn crs_label(crs: &Crs) -> String {
+    match crs {
+        Crs::Local { name } if name == "Local metres" => "Локальные метры".into(),
+        Crs::Local { name } => name.clone(),
+        Crs::Projected { authority, code } => format!("{authority}:{code}"),
+    }
+}
 pub(super) fn same_group(a: &SourceCoordinates, b: &SourceCoordinates) -> bool {
     match (a, b) {
         (SourceCoordinates::Wgs84, SourceCoordinates::Wgs84) => true,
         (
-            SourceCoordinates::Declared { crs: a, .. },
-            SourceCoordinates::Declared { crs: b, .. },
+            SourceCoordinates::Declared { crs: a, .. } | SourceCoordinates::Cad { crs: a },
+            SourceCoordinates::Declared { crs: b, .. } | SourceCoordinates::Cad { crs: b },
         ) => a == b,
         _ => false,
     }
@@ -124,7 +132,7 @@ impl Default for SourceState {
             open: false,
             selected: None,
             kind: SourceKind::Boundary,
-            coordinates: CoordinatesChoice::Wgs84,
+            coordinates: CoordinatesChoice::DwgHeader,
             page: 0,
             pan: Vec2::ZERO,
             zoom: 1.,
@@ -205,7 +213,7 @@ impl SourceState {
 fn path(s: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(s.trim().trim_matches('"'));
     if p.as_os_str().is_empty() {
-        return Err("Укажите путь к GeoJSON".into());
+        return Err("Укажите путь к исходному DWG или GeoJSON".into());
     }
     Ok(p)
 }
@@ -216,26 +224,76 @@ pub(super) fn import_path(
     p: &Project,
 ) -> Result<SourceLayer, String> {
     let path = path(s)?;
-    let meta = std::fs::metadata(&path).map_err(|e| {
-        eprintln!("Source file: {e}");
-        "Файл недоступен; проверьте путь".to_owned()
-    })?;
-    if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
-        return Err("Нужен файл GeoJSON до 8 МиБ".into());
-    }
-    let text = std::fs::read_to_string(&path).map_err(|e| {
-        eprintln!("Source read: {e}");
-        "Не удалось прочитать GeoJSON как UTF-8".to_owned()
-    })?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("Некорректное имя файла")?
         .to_owned();
-    SourceLayer::from_geojson(name, kind, coords.declared(p.crs()), text)
+    let limit = match ext.as_str() {
+        "dwg" => MAX_DWG_BYTES,
+        "geojson" | "json" => 8 * 1024 * 1024,
+        _ => return Err("Выберите исходный .dwg (или дополнительный .geojson)".into()),
+    };
+    let meta = std::fs::metadata(&path).map_err(|e| {
+        eprintln!("Source file: {e}");
+        "Файл недоступен; проверьте путь".to_owned()
+    })?;
+    if !meta.is_file() || meta.len() > limit as u64 {
+        return Err(format!(
+            "Нужен файл {} до {} МиБ",
+            ext.to_uppercase(),
+            limit / (1024 * 1024)
+        ));
+    }
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|e| {
+            eprintln!("Source read: {e}");
+            "Не удалось прочитать исходный файл".to_owned()
+        })?;
+    if bytes.len() > limit {
+        return Err("Исходный файл превышает лимит".into());
+    }
+    if ext == "dwg" {
+        let override_units = match coords {
+            CoordinatesChoice::DwgHeader => None,
+            CoordinatesChoice::Metres => Some(CadUnit::Metre),
+            CoordinatesChoice::Millimetres => Some(CadUnit::Millimetre),
+            CoordinatesChoice::Wgs84 => {
+                return Err(
+                    "DWG содержит чертёжные координаты. Выберите единицы DWG, м или мм.".into(),
+                );
+            }
+        };
+        SourceLayer::from_dwg(name, kind, p.crs().clone(), &bytes, override_units)
+    } else {
+        let text =
+            String::from_utf8(bytes).map_err(|_| "Не удалось прочитать GeoJSON как UTF-8")?;
+        SourceLayer::from_geojson(name, kind, coords.declared(p.crs())?, text)
+    }
 }
 pub(super) fn export_path(s: &str, l: &SourceLayer) -> Result<(), String> {
     let path = path(s)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    if l.native_dwg.is_some() && !ext.eq_ignore_ascii_case("dwg") {
+        return Err("Для выгрузки оригинала DWG укажите путь .dwg".into());
+    }
+    if l.native_dwg.is_none()
+        && !(ext.eq_ignore_ascii_case("geojson") || ext.eq_ignore_ascii_case("json"))
+    {
+        return Err("Для выгрузки GeoJSON укажите путь .geojson или .json".into());
+    }
+    let bytes = l.original_bytes()?;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -248,10 +306,7 @@ pub(super) fn export_path(s: &str, l: &SourceLayer) -> Result<(), String> {
                 "Не удалось создать файл. Проверьте путь и права доступа.".to_owned()
             }
         })?;
-    if let Err(e) = f
-        .write_all(l.original_geojson.as_bytes())
-        .and_then(|_| f.sync_all())
-    {
+    if let Err(e) = f.write_all(&bytes).and_then(|_| f.sync_all()) {
         drop(f);
         let _ = std::fs::remove_file(&path);
         return Err({

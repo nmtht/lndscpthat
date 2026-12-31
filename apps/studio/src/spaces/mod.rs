@@ -34,6 +34,7 @@ pub enum DemoMode {
     Legacy,
     Visual,
     Sources,
+    Dwg,
 }
 pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     let demo = mode != DemoMode::Native;
@@ -123,7 +124,13 @@ fn demo_tick(
         return;
     };
     if !cap.seeded {
-        let result = if *mode == DemoMode::Sources {
+        let result = if *mode == DemoMode::Dwg {
+            visual::seed_dwg(
+                &mut editor,
+                &mut state,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            )
+        } else if *mode == DemoMode::Sources {
             visual::seed_sources(
                 &mut editor,
                 &mut state,
@@ -180,7 +187,13 @@ fn demo_tick(
         }
         return;
     }
-    let (tab, label) = if *mode == DemoMode::Sources {
+    let (tab, label) = if *mode == DemoMode::Dwg {
+        [
+            (KeyCode::F1, "source"),
+            (KeyCode::F2, "concept"),
+            (KeyCode::F3, "detail"),
+        ][cap.phase]
+    } else if *mode == DemoMode::Sources {
         [
             (KeyCode::F1, "geographic"),
             (KeyCode::F1, "projected"),
@@ -207,7 +220,15 @@ fn demo_tick(
             editor.doc.active,
             visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
         );
-        if *mode == DemoMode::Sources {
+        if *mode == DemoMode::Dwg {
+            let size = visual::Layout::new(Vec2::new(1280., 800.)).canvas.size();
+            state.source.open = cap.phase == 0;
+            if cap.phase == 0 {
+                state.source.selected = Some(1);
+                state.source.fit(&editor.doc.model, size);
+            }
+            editor.status = "DWG · исходник и выгрузка без изменений проверены".into();
+        } else if *mode == DemoMode::Sources {
             let size = visual::Layout::new(Vec2::new(1280., 800.)).canvas.size();
             state.source.open = cap.phase < 2;
             if cap.phase < 2 {
@@ -222,7 +243,7 @@ fn demo_tick(
             state.detail_focus_epoch = state.detail_focus_epoch.wrapping_add(1);
         }
         state.detail_age = if cap.phase == 3 { 0. } else { 1. };
-        if *mode != DemoMode::Sources {
+        if !matches!(*mode, DemoMode::Sources | DemoMode::Dwg) {
             editor.status = "Общий проект · сохранение и чтение проверены".into();
         }
     }

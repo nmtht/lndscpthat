@@ -18,13 +18,14 @@ fn main() -> AppExit {
     if args.first().is_some_and(|arg| {
         matches!(
             arg.as_str(),
-            "--spaces" | "--spaces-demo" | "--studio-demo" | "--sources-demo"
+            "--spaces" | "--spaces-demo" | "--studio-demo" | "--sources-demo" | "--dwg-demo"
         )
     }) {
         let mode = match args[0].as_str() {
             "--spaces-demo" => spaces::DemoMode::Legacy,
             "--studio-demo" => spaces::DemoMode::Visual,
             "--sources-demo" => spaces::DemoMode::Sources,
+            "--dwg-demo" => spaces::DemoMode::Dwg,
             _ => spaces::DemoMode::Native,
         };
         let path = args.get(1).map_or_else(
@@ -33,6 +34,7 @@ fn main() -> AppExit {
                 spaces::DemoMode::Legacy => "benchmarks/output/spaces-demo.json".into(),
                 spaces::DemoMode::Visual => "benchmarks/output/studio-demo.json".into(),
                 spaces::DemoMode::Sources => "benchmarks/output/sources-demo.json".into(),
+                spaces::DemoMode::Dwg => "benchmarks/output/dwg-demo.json".into(),
             },
             std::path::PathBuf::from,
         );

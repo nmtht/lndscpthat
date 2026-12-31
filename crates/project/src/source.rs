@@ -1,6 +1,10 @@
 //! Reference-only surveyed/source GeoJSON. Original UTF-8 bytes remain untouched in the
 //! project; the display paths are derived, never authored CAD entities or engineering topology.
-use crate::{Crs, exchange::SourceUnits};
+use crate::{
+    Crs,
+    dwg::{CadUnit, DwgSource},
+    exchange::SourceUnits,
+};
 use geometry::Point2;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,6 +25,8 @@ pub enum SourceCoordinates {
     Wgs84,
     /// User-declared matching projected or local coordinate frame and explicit source units.
     Declared { crs: Crs, units: SourceUnits },
+    /// User-declared common project coordinates; DWG header units are retained in native data.
+    Cad { crs: Crs },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,8 +36,11 @@ pub struct SourceLayer {
     pub coordinates: SourceCoordinates,
     pub visible: bool,
     pub original_geojson: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_dwg: Option<Box<DwgSource>>,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReferencePath {
     pub points: Vec<Point2>,
     pub closed: bool,
@@ -55,23 +64,79 @@ impl SourceLayer {
             coordinates,
             visible: true,
             original_geojson: text,
+            native_dwg: None,
         };
         layer.preview()?;
         Ok(layer)
     }
+    pub fn from_dwg(
+        name: String,
+        kind: SourceKind,
+        crs: Crs,
+        bytes: &[u8],
+        override_units: Option<CadUnit>,
+    ) -> Result<Self, String> {
+        let native_dwg = DwgSource::from_bytes(bytes, override_units)?;
+        let layer = Self {
+            name,
+            kind,
+            coordinates: SourceCoordinates::Cad { crs },
+            visible: true,
+            original_geojson: String::new(),
+            native_dwg: Some(Box::new(native_dwg)),
+        };
+        layer.preview()?;
+        Ok(layer)
+    }
+    pub fn original_bytes(&self) -> Result<Vec<u8>, String> {
+        match &self.native_dwg {
+            Some(d) => d.original_bytes(),
+            None => Ok(self.original_geojson.as_bytes().to_vec()),
+        }
+    }
+    pub fn format(&self) -> &'static str {
+        if self.native_dwg.is_some() {
+            "DWG"
+        } else {
+            "GeoJSON"
+        }
+    }
     /// Overlay is only valid for a declared CRS matching the project's coordinate frame.
     /// Its preview coordinates are normalized to metres, with no reprojection.
     pub fn overlays(&self, project_crs: &Crs) -> bool {
-        matches!(&self.coordinates,SourceCoordinates::Declared{crs,..} if crs==project_crs)
+        matches!(&self.coordinates,SourceCoordinates::Declared{crs,..}|SourceCoordinates::Cad{crs} if crs==project_crs)
     }
     pub fn preview(&self) -> Result<ReferencePreview, String> {
         if self.name.trim().is_empty() || self.name.len() > 512 {
             return Err("Укажите имя исходного слоя".into());
         }
-        if let SourceCoordinates::Declared { crs, .. } = &self.coordinates
+        if let SourceCoordinates::Declared { crs, .. } | SourceCoordinates::Cad { crs } =
+            &self.coordinates
             && !crs.valid()
         {
             return Err("Не указана система координат источника".into());
+        }
+        if let Some(dwg) = &self.native_dwg {
+            if !self.original_geojson.is_empty()
+                || !matches!(self.coordinates, SourceCoordinates::Cad { .. })
+            {
+                return Err("Неверный тип исходных данных DWG".into());
+            }
+            dwg.validate()?;
+            let paths = dwg
+                .paths
+                .iter()
+                .filter(|p| !p.hidden)
+                .map(|p| p.geometry.clone())
+                .collect::<Vec<_>>();
+            return Ok(ReferencePreview {
+                coordinates: paths.iter().map(|p| p.points.len()).sum(),
+                features: dwg.report.model_entities,
+                paths,
+            });
+        }
+        if matches!(self.coordinates, SourceCoordinates::Cad { .. }) {
+            return Err("Не сохранён исходный DWG".into());
         }
         if self.original_geojson.len() > MAX_BYTES {
             return Err("GeoJSON больше 8 МиБ; разбейте исходный слой".into());
@@ -123,6 +188,7 @@ impl SourceLayer {
             && self.kind == other.kind
             && self.coordinates == other.coordinates
             && self.original_geojson == other.original_geojson
+            && self.native_dwg == other.native_dwg
     }
 }
 fn ty(v: &Value) -> Result<&str, String> {
@@ -176,6 +242,9 @@ impl Builder<'_> {
                 units: SourceUnits::Millimetres,
                 ..
             } => 0.001,
+            SourceCoordinates::Cad { .. } => {
+                return Err("Для GeoJSON выберите другие координаты".into());
+            }
         };
         let p = Point2::new(x * scale, y * scale);
         if !p.finite() {

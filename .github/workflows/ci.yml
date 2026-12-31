@@ -48,6 +48,8 @@ jobs:
           python3 scripts/verify_studio.py benchmarks/output
           timeout 300 target/debug/studio --sources-demo benchmarks/output/sources-demo.json
           python3 scripts/verify_sources_demo.py benchmarks/output
+          timeout 300 target/debug/studio --dwg-demo benchmarks/output/dwg-demo.json
+          python3 scripts/verify_dwg_demo.py benchmarks/output
       - name: Grove tech demo / seasonal screenshots (Linux software Vulkan)
         if: runner.os == 'Linux'
         shell: bash
@@ -143,6 +145,8 @@ jobs:
             benchmarks/output/spaces-demo.*
             benchmarks/output/studio-demo.*
             benchmarks/output/sources-demo.*
+            benchmarks/output/dwg-demo.*
+            docs/licenses/
             docs/adr/003-casual-workspaces.md
             docs/SPRINT_02.md
             docs/adr/002-spaces.md

@@ -1,5 +1,6 @@
 //! Versioned project model and reversible commands. Renderers consume revisions/deltas, not ECS state.
 mod domain;
+pub mod dwg;
 pub mod dxf;
 pub mod exchange;
 pub mod site;
@@ -17,7 +18,7 @@ use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 pub use workflow::Artifact;
 
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -265,7 +266,7 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=7) {
+        if !matches!(version, 1..=8) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
@@ -287,6 +288,9 @@ impl Project {
             return Err(ProjectError::InvalidMetadata);
         }
         if file.schema_version < 7 && file.needs_v7() {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        if file.schema_version < 8 && file.needs_v8() {
             return Err(ProjectError::InvalidMetadata);
         }
         file.schema_version = SCHEMA_VERSION;

@@ -753,7 +753,7 @@ fn draw_sources(
             size.y * 0.42,
             size.x - 48.,
             70.,
-            "Исходные слои не загружены.\nПеретащите GeoJSON или нажмите «Импорт».",
+            "Исходные слои не загружены.\nПеретащите DWG или нажмите «Импорт DWG».",
             21.,
             LIGHT,
         );
@@ -762,7 +762,7 @@ fn draw_sources(
         Some(SourceCoordinates::Wgs84) => {
             "WGS84 · долгота / широта, градусы · без перепроецирования"
         }
-        Some(SourceCoordinates::Declared { .. }) => {
+        Some(SourceCoordinates::Declared { .. } | SourceCoordinates::Cad { .. }) => {
             "Объявленная система источника · метры · без перепроецирования"
         }
         None => "ИСХОДНЫЕ ДАННЫЕ / только чтение",
@@ -807,9 +807,9 @@ fn source_inspector(
         )
     {
         let title = if matches!(edit.kind, TextKind::SourceImport) {
-            "Импорт GeoJSON — путь к файлу"
+            "Импорт DWG — путь к файлу"
         } else {
-            "Выгрузка GeoJSON — новый путь"
+            "Выгрузка оригинала — новый путь"
         };
         label(p, parent, w, 51., title);
         let field = p.panel(parent, bounds(14., 84., w - 28., 105.), BG, true);
@@ -859,13 +859,13 @@ fn source_inspector(
             s.source.kind == k,
         );
     }
-    label(p, parent, w, 104., "Координаты нового слоя");
+    label(p, parent, w, 104., "Единицы исходного чертежа");
     for (i, c) in CoordinatesChoice::choices().into_iter().enumerate() {
         p.button(
             parent,
-            14. + i as f32 * ((w - 28.) / 3.),
+            14. + i as f32 * ((w - 28.) / 4.),
             126.,
-            (w - 40.) / 3.,
+            (w - 43.) / 4.,
             30.,
             c.label(),
             Action::SourceCoordinates(c),
@@ -878,7 +878,7 @@ fn source_inspector(
         163.,
         (w - 34.) / 2.,
         34.,
-        "Импорт",
+        "Импорт DWG",
         Action::SourceImport,
         false,
     );
@@ -898,7 +898,7 @@ fn source_inspector(
         205.,
         w - 28.,
         45.,
-        "GeoJSON: путь или перетащите файл. Слои не изменяют чертёж.",
+        "DWG: путь или перетащите файл. GeoJSON дополнительно; исходник только для чтения.",
         13.,
         MUTE,
     );
@@ -970,22 +970,45 @@ fn source_inspector(
         } else {
             "Отдельная система, не совмещено"
         };
-        p.text(
-            parent,
-            14.,
-            420.,
-            w - 28.,
-            64.,
+        let detail = if let Some(dwg) = &layer.native_dwg {
+            let skipped =
+                dwg.report.unsupported.values().sum::<usize>() + dwg.report.decoder_skipped;
+            let names = dwg
+                .layers
+                .iter()
+                .filter(|l| l.paths > 0)
+                .map(|l| short(&l.name, 12))
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "{} · {} · {}\nЕдиницы: {}{} · {} сл. / {} бл.\nСлои: {}\nПропущено: {} · замечаний: {}\n{}",
+                short(&layer.name, 18),
+                dwg.version,
+                n,
+                dwg.input_units.label(),
+                if dwg.unit_override {
+                    " (явно)"
+                } else {
+                    " (DWG)"
+                },
+                dwg.layers.len(),
+                dwg.blocks.len(),
+                names,
+                skipped,
+                dwg.report.decoder_diagnostics,
+                mode
+            )
+        } else {
             format!(
                 "{} · {} объектов\n{}\n{}",
                 short(&layer.name, 24),
                 n,
                 source_workspace::coordinate_label(&layer.coordinates),
                 mode
-            ),
-            13.,
-            LIGHT,
-        );
+            )
+        };
+        p.text(parent, 14., 420., w - 28., 100., detail, 12., LIGHT);
     }
 }
 fn draw_plan(
@@ -1248,7 +1271,7 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             TextKind::NewSheet(_) => "Новый лист альбома",
             TextKind::Edit(_) => "Редактировать карточку",
             TextKind::PavingNumber(..) => "Размер покрытия",
-            TextKind::SourceImport | TextKind::SourceExport(_) => "Путь GeoJSON",
+            TextKind::SourceImport | TextKind::SourceExport(_) => "Путь к файлу",
         };
         label(p, parent, w, 43., title);
         let box_h = (h - 210.).clamp(130., 310.);
