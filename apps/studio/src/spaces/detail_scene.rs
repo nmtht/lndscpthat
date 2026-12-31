@@ -1,8 +1,10 @@
-//! Isolated 3D Detail viewport: geometry comes directly from the shared Project.
+//! Document-owned 3D Detail viewport, using the same environmental renderer as Grove.
 use super::{Editor, Space, visual::State};
+use crate::grove::{Environment, PlantPart, ProjectGround, ProjectWetSurface};
 use bevy::{
     asset::RenderAssetUsages,
-    camera::{RenderTarget, visibility::RenderLayers},
+    camera::{Exposure, Hdr, RenderTarget, visibility::RenderLayers},
+    core_pipeline::tonemapping::Tonemapping,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     math::DVec3,
     mesh::{Indices, VertexAttributeValues},
@@ -12,7 +14,7 @@ use bevy::{
 use geometry::{Point2, Shape, polygon_area, triangulate};
 use project::{Artifact, DetailedPaving, DetailedPlant, EntityId, Project};
 
-const LAYER: usize = 23;
+pub(super) const LAYER: usize = 23;
 
 const ASPECT: f32 = 1024. / 768.;
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +35,7 @@ pub(super) struct DetailProjection {
     far: f32,
     anchor: Point2,
     birch: Option<PlantPickBounds>,
+    foliage_visible: bool,
 }
 impl Default for DetailProjection {
     fn default() -> Self {
@@ -46,6 +49,7 @@ impl Default for DetailProjection {
             far: p.far,
             anchor: Point2::default(),
             birch: None,
+            foliage_visible: true,
         }
     }
 }
@@ -118,9 +122,14 @@ impl DetailProjection {
             .iter()
             .filter_map(|(id, artifact)| {
                 let t = match artifact {
-                    Artifact::Plant { plant } => {
-                        plant_hit(ray, plant, age, self.anchor, self.birch)
-                    }
+                    Artifact::Plant { plant } => plant_hit(
+                        ray,
+                        plant,
+                        age,
+                        self.anchor,
+                        self.birch,
+                        self.foliage_visible,
+                    ),
                     Artifact::Paving { paving } => match &project.get(paving.boundary)?.shape {
                         Shape::Polygon { vertices } => {
                             paving_hit(ray, vertices, self.anchor, paving_height(paving))
@@ -190,6 +199,7 @@ fn plant_hit(
     age: f32,
     anchor: Point2,
     birch: Option<PlantPickBounds>,
+    foliage_visible: bool,
 ) -> Option<f64> {
     let (h, c) = dimensions(p, age);
     let at = local64(p.position, anchor);
@@ -210,7 +220,9 @@ fn plant_hit(
     let radii = ((b.leaf_max - b.leaf_min) * 0.5).as_dvec3() * scale;
     // Canopy ellipsoid approximates actual leaf bounds; trunk is finite.
     [
-        ellipse_hit(ray, center, radii * 1.08),
+        foliage_visible
+            .then(|| ellipse_hit(ray, center, radii * 1.08))
+            .flatten(),
         trunk_hit(ray, at, (0.28 * scale.x).max(0.045), f64::from(h)),
     ]
     .into_iter()
@@ -295,7 +307,7 @@ pub(super) struct DetailMarker {
 }
 struct BirchAsset {
     pick: Option<PlantPickBounds>,
-    parts: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
+    parts: Vec<(Handle<Mesh>, Handle<StandardMaterial>, Option<PlantPart>)>,
     base: Vec3,
     height: f32,
     crown: f32,
@@ -332,6 +344,7 @@ pub(super) struct DetailCache {
     radius: f32,
     birch: Option<BirchAsset>,
     placeholder: Option<BirchAsset>,
+    ground: Option<(Handle<StandardMaterial>, ProjectGround)>,
 }
 
 pub(super) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
@@ -360,26 +373,14 @@ pub(super) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         RenderTarget::Image(image.into()),
         RenderLayers::layer(LAYER),
         Transform::from_xyz(10., 8., 10.).looking_at(Vec3::Y, Vec3::Y),
-        Msaa::Sample4,
+        Hdr,
+        Msaa::Off,
+        Tonemapping::AcesFitted,
+        Exposure { ev100: 12.7 },
     ));
     commands.spawn((
-        Name::new("Detail sun"),
-        DirectionalLight {
-            illuminance: 18000.,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.95, -0.7, 0.)),
-        RenderLayers::layer(LAYER),
-    ));
-    commands.spawn((
-        Name::new("Detail fill"),
-        DirectionalLight {
-            illuminance: 4500.,
-            color: Color::srgb(0.76, 0.84, 1.),
-            ..default()
-        },
-        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.5, 2.2, 0.)),
+        Name::new("Grove project sun"),
+        DirectionalLight::default(),
         RenderLayers::layer(LAYER),
     ));
 }
@@ -413,7 +414,7 @@ fn placeholder_asset(
     });
     BirchAsset {
         pick: None,
-        parts: vec![(mesh, material)],
+        parts: vec![(mesh, material, None)],
         base: Vec3::new(0., -0.5, 0.),
         height: 1.,
         crown: 1.,
@@ -425,7 +426,8 @@ fn birch_asset(
     images: &mut Assets<Image>,
 ) -> BirchAsset {
     let (parts, mats) = crate::grove::detail_birch_assets(images);
-    let [wood, foliage] = mats.map(|m| materials.add(m));
+    let [wood, foliage, snow] = mats.map(|m| materials.add(m));
+    let last = parts.len() - 1;
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut leaf_min = min;
@@ -437,7 +439,7 @@ fn birch_asset(
                 let p = Vec3::from_array(*v);
                 min = min.min(p);
                 max = max.max(p);
-                if i > 0 {
+                if i > 0 && i < last {
                     leaf_min = leaf_min.min(p);
                     leaf_max = leaf_max.max(p);
                 }
@@ -464,9 +466,18 @@ fn birch_asset(
                     meshes.add(m),
                     if i == 0 {
                         wood.clone()
+                    } else if i == last {
+                        snow.clone()
                     } else {
                         foliage.clone()
                     },
+                    Some(if i == 0 {
+                        PlantPart::Bark
+                    } else if i == last {
+                        PlantPart::Snow
+                    } else {
+                        PlantPart::Leaf(i - 1)
+                    }),
                 )
             })
             .collect(),
@@ -682,8 +693,9 @@ fn spawn_paving(
         format,
         true,
     ) {
+        let dry_color = material_color(&paving.material);
         let mat = materials.add(StandardMaterial {
-            base_color: material_color(&paving.material),
+            base_color: dry_color,
             base_color_texture: Some(tile_texture(images, paving)),
             perceptual_roughness: 0.83,
             double_sided: true,
@@ -696,19 +708,22 @@ fn spawn_paving(
             Transform::from_translation(preview),
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(mat),
+            ProjectWetSurface {
+                dry_color,
+                dry_roughness: 0.83,
+            },
             RenderLayers::layer(LAYER),
         ));
     }
 }
 
-fn objects(e: &Editor) -> Vec<DetailObject> {
-    e.doc
-        .model
+fn objects(project: &Project) -> Vec<DetailObject> {
+    project
         .records()
         .iter()
         .filter_map(|(id, artifact)| match artifact {
             Artifact::Plant { plant } => Some(DetailObject::Plant(*id, plant.clone())),
-            Artifact::Paving { paving } => match &e.doc.model.get(paving.boundary)?.shape {
+            Artifact::Paving { paving } => match &project.get(paving.boundary)?.shape {
                 Shape::Polygon { vertices } => {
                     Some(DetailObject::Paving(*id, paving.clone(), vertices.clone()))
                 }
@@ -858,6 +873,7 @@ pub(super) fn update(
     e: Res<Editor>,
     state: Res<State>,
     mut projection: ResMut<DetailProjection>,
+    mut environment: ResMut<Environment>,
     mut cache: Local<DetailCache>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -879,6 +895,9 @@ pub(super) fn update(
     >,
 ) {
     let active = e.doc.active == Space::Detail && state.detail_3d;
+    if *environment != state.detail_environment {
+        *environment = state.detail_environment;
+    }
     if camera.0.is_active != active {
         camera.0.is_active = active;
     }
@@ -893,7 +912,7 @@ pub(super) fn update(
     let selected = state.choice_record(Space::Detail);
     let data_changed =
         !cache.valid || cache.revision != Some(e.doc.model.revision()) || e.is_changed();
-    let next = data_changed.then(|| objects(&e));
+    let next = data_changed.then(|| objects(&e.doc.model));
     let objects_changed = next.as_ref().is_some_and(|o| *o != cache.objects);
     if let Some(next) = next.filter(|_| objects_changed) {
         cache.objects = next;
@@ -951,7 +970,7 @@ pub(super) fn update(
                         &cache.placeholder
                     };
                     if let Some(birch) = asset {
-                        for (mesh, material) in &birch.parts {
+                        for (mesh, material, part) in &birch.parts {
                             let tree = DetailTree {
                                 id: *id,
                                 pos: local(plant.position, anchor),
@@ -962,7 +981,7 @@ pub(super) fn update(
                             };
                             let mut transform = tree_transform(&tree, state.detail_age);
                             transform.translation += preview_delta(&state, *id);
-                            commands.spawn((
+                            let mut entity = commands.spawn((
                                 Name::new(if resolved {
                                     "Grove birch / specified model"
                                 } else {
@@ -975,6 +994,9 @@ pub(super) fn update(
                                 transform,
                                 RenderLayers::layer(LAYER),
                             ));
+                            if let Some(part) = part {
+                                entity.insert((*part, Visibility::Hidden));
+                            }
                         }
                     }
                 }
@@ -991,18 +1013,43 @@ pub(super) fn update(
                 ),
             }
         }
-        let size = (cache.radius * 8.).clamp(20., 400.);
+        // The project owns all real plants. The environment is an unmodelled
+        // horizontal reference datum, using Grove's scanned PBR materials.
+        if cache.ground.is_none() {
+            let (material, ground) = crate::grove::ground_assets(&mut images);
+            cache.ground = Some((materials.add(material), ground));
+        }
+        let ground = cache.ground.as_ref().expect("project ground");
+        let (center, project_radius) = extents(&cache.objects, None, anchor);
+        let size = (project_radius * 8.).clamp(130., 2000.);
         commands.spawn((
+            Name::new("Project datum / Grove scanned ground"),
             DetailMesh,
-            Mesh3d(meshes.add(Plane3d::default().mesh().size(size, size))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: Color::srgb(0.35, 0.42, 0.34),
-                perceptual_roughness: 0.98,
-                ..default()
-            })),
-            Transform::from_xyz(cache.focus.x, -0.012, cache.focus.z),
+            ground.1.clone(),
+            Mesh3d(meshes.add(ProjectGround::mesh(size))),
+            MeshMaterial3d(ground.0.clone()),
+            Transform::from_xyz(center.x, -0.012, center.z),
             RenderLayers::layer(LAYER),
         ));
+        let counts =
+            cache
+                .objects
+                .iter()
+                .fold((0, 0, 0), |(plants, resolved, paving), o| match o {
+                    DetailObject::Plant(_, p) => (
+                        plants + 1,
+                        resolved + usize::from(model_resolved(p)),
+                        paving,
+                    ),
+                    DetailObject::Paving(..) => (plants, resolved, paving + 1),
+                });
+        info!(
+            "Project 3D: {} detailed plant records ({} modelled, {} unresolved), {} paving records; no demo plants",
+            counts.0,
+            counts.1,
+            counts.0 - counts.1,
+            counts.2
+        );
     } else if selected_changed {
         for id in &markers {
             commands.entity(id).despawn();
@@ -1057,8 +1104,133 @@ pub(super) fn update(
             far: p.far,
             anchor,
             birch: cache.birch.as_ref().and_then(|b| b.pick),
+            foliage_visible: crate::grove::project_foliage_visible(state.detail_environment.season),
         };
     }
+}
+
+/// Only enabled by the explicit PROJECT_WEATHER_QA Studio demo path. Verify
+/// actual mesh entities against the live authoritative document, not a count
+/// copied from records. Multiple mesh parts intentionally share one instance ID.
+pub(super) fn verify_project_render(
+    e: Res<Editor>,
+    state: Res<State>,
+    projection: Res<DetailProjection>,
+    trees: Query<(&DetailTree, &Transform, &Visibility, Option<&PlantPart>)>,
+    paving: Query<&DetailPaving>,
+    mut previous: Local<Option<(u64, u32, i32, u8)>>,
+    mut verified: Local<bool>,
+) {
+    if !projection.active {
+        *previous = None;
+        return;
+    }
+    let key = (
+        e.doc.model.revision(),
+        state.detail_age.to_bits(),
+        state.detail_environment.season,
+        state.detail_environment.weather,
+    );
+    // Let deferred mesh creation and season material updates settle for a frame.
+    if *previous != Some(key) {
+        *previous = Some(key);
+        *verified = false;
+        return;
+    }
+    if *verified {
+        return;
+    }
+    *verified = true;
+    let mut ids = std::collections::BTreeMap::<EntityId, Vec<Option<PlantPart>>>::new();
+    let mut visible_leaves = 0;
+    let mut visible_snow = 0;
+    for (tree, transform, visibility, part) in &trees {
+        let Some(Artifact::Plant { plant }) = e.doc.model.record(tree.id) else {
+            panic!("Unmanaged project tree {}", tree.id)
+        };
+        assert_eq!(plant, &tree.plant);
+        assert!(matches!(
+            e.doc.model.record(plant.source_concept),
+            Some(Artifact::Symbol { .. })
+        ));
+        let anchor = local(plant.position, projection.anchor);
+        let placement = transform.translation + tree.base * transform.scale;
+        assert!(placement.distance(anchor) < 1e-4);
+        let (height, crown) = dimensions(plant, state.detail_age);
+        assert!((transform.scale.y * tree.height - height).abs() < 1e-4);
+        assert!((transform.scale.x * tree.crown - crown).abs() < 1e-4);
+        ids.entry(tree.id).or_default().push(part.copied());
+        if *visibility != Visibility::Hidden {
+            visible_leaves += usize::from(matches!(part, Some(PlantPart::Leaf(_))));
+            visible_snow += usize::from(matches!(part, Some(PlantPart::Snow)));
+        }
+    }
+    let expected = objects(&e.doc.model);
+    let plants = expected
+        .iter()
+        .filter(|o| matches!(o, DetailObject::Plant(..)))
+        .count();
+    assert_eq!(ids.len(), plants);
+    for o in &expected {
+        if let DetailObject::Plant(id, p) = o {
+            let parts = ids.get(id).expect("missing actual plant mesh");
+            if model_resolved(p) {
+                assert_eq!(
+                    parts
+                        .iter()
+                        .filter(|p| **p == Some(PlantPart::Bark))
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    parts
+                        .iter()
+                        .filter(|p| **p == Some(PlantPart::Snow))
+                        .count(),
+                    1
+                );
+                let leaves = parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        Some(PlantPart::Leaf(i)) => Some(*i),
+                        _ => None,
+                    })
+                    .collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(
+                    leaves.len() + 2,
+                    parts.len(),
+                    "duplicate plant geometry parts"
+                );
+                assert!(!leaves.is_empty());
+            } else {
+                assert_eq!(parts, &[None]);
+            }
+        }
+        if let DetailObject::Paving(id, p, _) = o {
+            assert_eq!(
+                paving.iter().filter(|part| part.0 == *id).count(),
+                p.layers.len() + 1
+            );
+        }
+    }
+    if state.detail_environment.season == 18 {
+        assert_eq!(visible_leaves, 0);
+        assert!(visible_snow > 0);
+    }
+    if state.detail_environment.season == 175 {
+        assert!(visible_leaves > 0);
+        assert_eq!(visible_snow, 0);
+    }
+    println!(
+        "Actual project mesh QA: {} plant IDs {:?}; {} visible foliage groups; {} visible snow groups; exact source/model/position/height/crown; age {:.2}; season {}; weather {}",
+        ids.len(),
+        ids.keys().collect::<Vec<_>>(),
+        visible_leaves,
+        visible_snow,
+        state.detail_age,
+        state.detail_environment.season,
+        state.detail_environment.weather
+    );
 }
 
 #[cfg(test)]
@@ -1279,5 +1451,35 @@ mod tests {
         assert_eq!(projection.pick(uv, &project, 0.5), Some(paving));
         let uv = projection.project(origin.offset(5., 5.), 0.).unwrap();
         assert_eq!(projection.pick(uv, &project, 0.5), None);
+        // The project renderer enumerates authored Detail objects only.
+        // An unresolved model remains one logical instance, never another tree.
+        let original = objects(&project);
+        assert_eq!(
+            original.iter().map(DetailObject::id).collect::<Vec<_>>(),
+            vec![paving, plant_id]
+        );
+        let Some(Artifact::Plant { plant }) = project.record(plant_id) else {
+            panic!()
+        };
+        let mut moved = plant.clone();
+        assert!(!model_resolved(&moved));
+        moved.position = moved.position.offset(3.125, -2.);
+        project
+            .execute(Command::ReplaceRecord {
+                id: plant_id,
+                item: Artifact::Plant {
+                    plant: moved.clone(),
+                },
+            })
+            .unwrap();
+        assert!(
+            matches!(objects(&project).last(), Some(DetailObject::Plant(id,p)) if *id==plant_id && *p==moved)
+        );
+        let reopened = Project::from_json(&project.to_json().unwrap()).unwrap();
+        assert!(objects(&reopened) == objects(&project));
+        project.undo().unwrap();
+        assert!(objects(&project) == original);
+        project.redo().unwrap();
+        assert!(objects(&project) == objects(&reopened));
     }
 }

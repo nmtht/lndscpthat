@@ -110,6 +110,7 @@ pub(super) struct State {
     pub confirm_reload: bool,
     pub detail_3d: bool,
     pub detail_age: f32,
+    pub detail_environment: crate::grove::Environment,
     pub detail_orbit: Vec2,
     pub detail_distance: f32,
     pub detail_focus: Option<EntityId>,
@@ -139,6 +140,7 @@ impl Default for State {
             confirm_reload: false,
             detail_3d: false,
             detail_age: 1.,
+            detail_environment: default(),
             detail_orbit: Vec2::new(0.65, 0.48),
             detail_distance: 1.,
             detail_focus: None,
@@ -178,7 +180,9 @@ pub(super) enum Action {
     Tint([u8; 3]),
     SurfacePattern(Pattern),
     DetailView(bool),
+    DetailOverview,
     DetailAge(f32),
+    DetailEnvironment(u8),
     PavingPage(PavingPage),
     PavingLayerScroll(i32),
     Paving(PavingEdit),
@@ -199,6 +203,14 @@ pub(super) enum PlantField {
     MatureHeight,
     MatureCrown,
     Growth,
+}
+
+fn cycle_setting(current: i32, choices: &[i32]) -> i32 {
+    let next = choices
+        .iter()
+        .position(|v| *v == current)
+        .map_or(0, |i| (i + 1) % choices.len());
+    choices[next]
 }
 
 impl State {
@@ -1034,6 +1046,14 @@ impl State {
                 }
                 .into();
             }
+            Action::DetailOverview => {
+                self.detail_3d = true;
+                self.drag = None;
+                self.detail_focus = None;
+                self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
+                self.detail_distance = 1.;
+                e.status = "Общий 3D-вид участка · реальные объекты проекта".into();
+            }
             Action::PavingPage(page) => {
                 self.paving_page = page;
                 self.paving_layer_start = 0;
@@ -1066,6 +1086,15 @@ impl State {
             }
             Action::DetailAge(age) => {
                 self.detail_age = age.clamp(0., 1.);
+            }
+            Action::DetailEnvironment(field) => {
+                let env = &mut self.detail_environment;
+                match field {
+                    0 => env.minutes = cycle_setting(env.minutes, &[480, 720, 960, 1140, 1320]),
+                    1 => env.season = cycle_setting(env.season, &[127, 175, 278, 18]),
+                    2 => env.weather = (env.weather + 1) % 5,
+                    _ => env.quality = Some(env.quality.map_or(0, |q| (q + 1) % 3)),
+                }
             }
             Action::SurfacePattern(pattern) => {
                 let id = self
@@ -1883,6 +1912,17 @@ pub(super) fn seed_dwg(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), 
     s.apply(e, Action::Tool(Tool::Tree), size)?;
     let q = s.local_position(&e.doc.model, Space::Concept, Point2::new(8., 16.));
     s.press(e, q)?;
+    let source = s
+        .choice_record(Space::Concept)
+        .ok_or("Не создан условный символ над DWG")?;
+    s.apply(e, Action::DetailBirch, size)?;
+    let plant = s
+        .choice_record(Space::Detail)
+        .ok_or("Не создан детальный экземпляр над DWG")?;
+    if !matches!(e.doc.model.record(plant),Some(Artifact::Plant{plant}) if plant.source_concept==source)
+    {
+        return Err("Потеряна связь растения с замыслом над DWG".into());
+    }
     s.apply(e, Action::Save, size)?;
     let saved = e.doc.model.to_json().map_err(|x| x.to_string())?;
     e.key(KeyCode::KeyO, true, None)?;

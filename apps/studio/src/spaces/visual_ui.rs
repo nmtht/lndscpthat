@@ -406,6 +406,11 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ("Вписать", Action::Fit, false),
             ("План", Action::DetailView(false), !s.detail_3d),
             ("3D", Action::DetailView(true), s.detail_3d),
+            (
+                "Участок",
+                Action::DetailOverview,
+                s.detail_3d && s.detail_focus.is_none(),
+            ),
         ],
     };
     let desired = tools
@@ -427,7 +432,7 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             176.,
             24.,
             match e.doc.active {
-                Space::Vision if s.source.open => "ИСТОЧНИКИ / GEOJSON",
+                Space::Vision if s.source.open => "ИСТОЧНИКИ / DWG",
                 Space::Vision => "ИДЕИ / СВЯЗИ / АЛЬБОМ",
                 Space::Concept => "ЭСКИЗ / КОМПОЗИЦИЯ",
                 Space::Detail => "ОБЪЕКТЫ / СПЕЦИФИКАЦИЯ",
@@ -898,7 +903,7 @@ fn source_inspector(
         205.,
         w - 28.,
         45.,
-        "DWG: путь или перетащите файл. GeoJSON дополнительно; исходник только для чтения.",
+        "DWG: путь или перетащите файл.\nGeoJSON дополнительно. Только чтение.",
         13.,
         MUTE,
     );
@@ -2128,10 +2133,51 @@ fn draw_detail_preview(
         6.,
         (size.x - 36.).min(460.),
         24.,
-        "ДЕТАЛИ 3D · перетащить · ПКМ вращение · колесо масштаб",
+        "ПРОЕКТ 3D · ПКМ вращение · колесо масштаб",
         13.,
         LIGHT,
     );
+    // Actual project viewport, not a separate demo scene. Controls cycle
+    // session environment; authored geometry and design specifications remain unchanged.
+    let env = s.detail_environment;
+    let labels = [
+        format!("Время {:02}:{:02}", env.minutes / 60, env.minutes % 60),
+        format!(
+            "Сезон: {}",
+            match env.season {
+                18 => "зима",
+                127 => "весна",
+                278 => "осень",
+                _ => "лето",
+            }
+        ),
+        format!(
+            "Погода: {}",
+            ["солнце", "облака", "пасмурно", "дождь", "снег"][env.weather as usize]
+        ),
+        format!(
+            "Графика: {}",
+            match env.quality {
+                Some(0) => "низкая",
+                Some(1) => "средняя",
+                Some(2) => "высокая",
+                _ => "общая",
+            }
+        ),
+    ];
+    let w = ((size.x - 32.) / 4. - 4.).min(156.);
+    for (i, label) in labels.iter().enumerate() {
+        p.button(
+            parent,
+            10. + i as f32 * (w + 4.),
+            42.,
+            w,
+            30.,
+            label,
+            Action::DetailEnvironment(i as u8),
+            false,
+        );
+    }
     let y = size.y - 58.;
     p.block(parent, 0., y - 6., size.x, 66., PANEL);
     let selected = e

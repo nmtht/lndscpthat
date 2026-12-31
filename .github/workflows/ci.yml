@@ -44,8 +44,11 @@ jobs:
           test -s benchmarks/output/cad-demo.json
           timeout 300 target/debug/studio --spaces-demo benchmarks/output/spaces-demo.json
           python3 scripts/verify_cad_workspace.py benchmarks/output
-          timeout 300 target/debug/studio --studio-demo benchmarks/output/studio-demo.json
+          PROJECT_WEATHER_QA=1 GROVE_QUALITY=low timeout 900 target/debug/studio --studio-demo benchmarks/output/studio-demo.json
           python3 scripts/verify_studio.py benchmarks/output
+          test -s benchmarks/output/studio-demo.detail3d-winter.png
+          test -s benchmarks/output/studio-demo.detail3d-rain.png
+          test "$(sha256sum benchmarks/output/studio-demo.detail3d-{mature,winter,rain}.png | cut -d' ' -f1 | sort -u | wc -l)" -eq 3
           timeout 300 target/debug/studio --sources-demo benchmarks/output/sources-demo.json
           python3 scripts/verify_sources_demo.py benchmarks/output
           timeout 300 target/debug/studio --dwg-demo benchmarks/output/dwg-demo.json
@@ -141,6 +144,7 @@ jobs:
             benchmarks/output/grove-*
             docs/SPRINT_01_GROVE.md
             assets/grove/LICENSE.md
+            assets/fonts/LICENSE-DejaVu.txt
             benchmarks/output/cad-demo.*
             benchmarks/output/spaces-demo.*
             benchmarks/output/studio-demo.*
@@ -190,6 +194,9 @@ jobs:
             docs/SPRINT_01_GROVE.md
             docs/GROVE_WEATHER_GRAPHICS.md
             docs/SPRINT_02.md
+            docs/PROJECT_GROVE.md
+            docs/licenses/
             docs/adr/002-spaces.md
             assets/grove/LICENSE.md
+            assets/fonts/LICENSE-DejaVu.txt
           if-no-files-found: error

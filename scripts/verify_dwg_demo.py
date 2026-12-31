@@ -9,7 +9,8 @@ assert layer['coordinates']['kind']=='cad' and layer['original_geojson']=='' and
 assert any(l['name']=='Граница' for l in dwg['layers']) and any(l['name']=='Скрытый' and l['off'] for l in dwg['layers'])
 assert any(p['source_layer']=='0' and p['effective_layer']=='Здания' and p['block_chain']==['Павильон'] for p in dwg['paths'])
 assert any(p['effective_layer']=='Скрытый' and p['hidden'] for p in dwg['paths'])
-assert dwg['report']['unsupported']['TEXT']>0 and any(x['kind']=='symbol' for _,x in data['records'])
+assert dwg['report']['unsupported']['TEXT']>0
+source_id=next(i for i,x in data['records'] if x['kind']=='symbol'); plant=next(x['plant'] for _,x in data['records'] if x['kind']=='plant');assert plant['source_concept']==source_id and plant['model_key']=='grove/birch/procedural'
 digests=set()
 for mode in ['source','concept','detail']:
  pixels,digest=decode_png(root/f'dwg-demo.{mode}.png',(1280,800),stride=2);digests.add(digest)

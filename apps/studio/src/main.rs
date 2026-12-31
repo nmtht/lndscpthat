@@ -15,6 +15,11 @@ use render_3d::{LabConfig, RenderLabPlugin};
 use std::time::Duration;
 fn main() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The executable opens the common project, not the unmanaged demo scene.
+    // The explicit --spaces/--cad path and --grove laboratory remain compatible.
+    if args.is_empty() {
+        return spaces::run("project.lndscp.json".into(), spaces::DemoMode::Native);
+    }
     if args.first().is_some_and(|arg| {
         matches!(
             arg.as_str(),
@@ -40,7 +45,7 @@ fn main() -> AppExit {
         );
         return spaces::run(path, mode);
     }
-    if args.is_empty() || matches!(args[0].as_str(), "--birch" | "--grove") {
+    if matches!(args[0].as_str(), "--birch" | "--grove") {
         return grove::run(None);
     }
     if matches!(

@@ -82,10 +82,11 @@ fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<CloudMaterial>>,
+    layer: Option<Res<project_scene::EnvironmentLayer>>,
 ) {
     let mut dome = Sphere::new(1.).mesh().uv(64, 32);
     dome.invert_winding().expect("cloud dome triangles");
-    commands.spawn((
+    let mut entity = commands.spawn((
         Name::new("Animated cloud sky dome"),
         CloudDome,
         Mesh3d(meshes.add(dome)),
@@ -100,6 +101,9 @@ fn setup(
         Visibility::Hidden,
         NotShadowCaster,
     ));
+    if let Some(layer) = layer {
+        entity.insert(bevy::camera::visibility::RenderLayers::layer(layer.0));
+    }
 }
 #[allow(clippy::type_complexity)]
 pub(super) fn clouds(
@@ -116,6 +120,7 @@ pub(super) fn clouds(
         With<CloudDome>,
     >,
     mut materials: ResMut<Assets<CloudMaterial>>,
+    project_layer: Option<Res<project_scene::EnvironmentLayer>>,
 ) {
     let active = quality.clouds != 0 && matches!(camera.2, Projection::Perspective(_));
     *dome.1 = if active {
@@ -129,7 +134,17 @@ pub(super) fn clouds(
     // The sky dome is always behind in-range scene objects and inside the
     // perspective far clip. The static skybox remains a low-cost fallback.
     dome.0.translation = camera.0.translation;
-    dome.0.scale = Vec3::splat(quality.draw_distance() * 0.985);
+    let distance = if project_layer.is_some() {
+        // Project geometry can extend beyond the demonstration's draw distance;
+        // never put a nearer opaque cloud dome in front of authored objects.
+        match camera.2 {
+            Projection::Perspective(p) => p.far,
+            _ => quality.draw_distance(),
+        }
+    } else {
+        quality.draw_distance()
+    };
+    dome.0.scale = Vec3::splat(distance * 0.985);
     let direction = solar(weather.minutes, weather.season);
     let twilight = smooth(-0.15, 0.07, direction.y);
     let warm = (1. - smooth(0., 0.55, direction.y)) * twilight;

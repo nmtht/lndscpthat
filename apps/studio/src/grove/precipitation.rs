@@ -160,6 +160,15 @@ pub(super) fn spawn(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
+    spawn_for_scene(commands, meshes, materials, None);
+}
+
+pub(super) fn spawn_for_scene(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    project_layer: Option<usize>,
+) {
     let rain = materials.add(StandardMaterial {
         base_color: Color::srgba(0.68, 0.78, 0.91, 0.48),
         double_sided: true,
@@ -181,7 +190,7 @@ pub(super) fn spawn(
             let (span, height) = if near { (14., 8.) } else { (42., 15.) };
             let handle = meshes.add(streaks(kind, near, span, height));
             for layer in 0..2 {
-                commands.spawn((
+                let mut entity = commands.spawn((
                     Name::new(if near {
                         "Near precipitation"
                     } else {
@@ -210,6 +219,9 @@ pub(super) fn spawn(
                     NotShadowCaster,
                     Transform::default(),
                 ));
+                if let Some(layer) = project_layer {
+                    entity.insert(bevy::camera::visibility::RenderLayers::layer(layer));
+                }
             }
         }
     }
@@ -225,17 +237,20 @@ pub(super) fn spawn(
     });
     let mut patches = Vec::new();
     let mut seed = 73291;
-    for z in [-11.2, -8.7, -6.2, -3.7, -0.8, 2.1, 4.6, 7.3, 9.7, 12.1] {
-        let (mesh, patch) = puddle_mesh(z, &mut seed);
-        patches.push(patch);
-        commands.spawn((
-            Name::new("Rainwater puddle on existing path"),
-            Puddle,
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(puddle.clone()),
-            Visibility::Hidden,
-            NotShadowCaster,
-        ));
+    // The demo path and its puddles are not part of a project document.
+    if project_layer.is_none() {
+        for z in [-11.2, -8.7, -6.2, -3.7, -0.8, 2.1, 4.6, 7.3, 9.7, 12.1] {
+            let (mesh, patch) = puddle_mesh(z, &mut seed);
+            patches.push(patch);
+            commands.spawn((
+                Name::new("Rainwater puddle on existing path"),
+                Puddle,
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(puddle.clone()),
+                Visibility::Hidden,
+                NotShadowCaster,
+            ));
+        }
     }
     let rings = (0..6)
         .map(|i| {
@@ -250,16 +265,18 @@ pub(super) fn spawn(
         })
         .collect::<Vec<_>>();
     let ring = meshes.add(ring_mesh());
-    for i in 0..90 {
-        commands.spawn((
-            Name::new("Rain ripple"),
-            Ripple { i },
-            Mesh3d(ring.clone()),
-            MeshMaterial3d(rings[0].clone()),
-            Visibility::Hidden,
-            NotShadowCaster,
-            Transform::default(),
-        ));
+    if project_layer.is_none() {
+        for i in 0..90 {
+            commands.spawn((
+                Name::new("Rain ripple"),
+                Ripple { i },
+                Mesh3d(ring.clone()),
+                MeshMaterial3d(rings[0].clone()),
+                Visibility::Hidden,
+                NotShadowCaster,
+                Transform::default(),
+            ));
+        }
     }
     commands.insert_resource(RainFx {
         rain,

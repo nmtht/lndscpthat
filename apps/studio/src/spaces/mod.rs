@@ -90,13 +90,20 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
             ..default()
         }));
     }
+    crate::grove::install_project_environment(&mut app, detail_scene::LAYER, demo);
+    if mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1") {
+        app.add_systems(
+            Update,
+            detail_scene::verify_project_render.after(crate::grove::EnvironmentStage),
+        );
+    }
     app.add_systems(Startup, (setup, detail_scene::setup))
         .add_systems(
             Update,
             (
                 visual::input,
                 demo_tick,
-                detail_scene::update,
+                detail_scene::update.before(crate::grove::EnvironmentStage),
                 visual_ui::draw,
             )
                 .chain(),
@@ -173,7 +180,15 @@ fn demo_tick(
         }
         cap.seeded = true;
     }
-    let phases = if *mode == DemoMode::Visual { 6 } else { 3 };
+    let qa_weather =
+        *mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1");
+    let phases = if qa_weather {
+        8
+    } else if *mode == DemoMode::Visual {
+        6
+    } else {
+        3
+    };
     if cap.phase >= phases {
         println!("Сохранено проверенных кадров: {phases}");
         exit.write(AppExit::Success);
@@ -207,6 +222,8 @@ fn demo_tick(
             (KeyCode::F3, "detail3d-young"),
             (KeyCode::F3, "detail3d-mature"),
             (KeyCode::F3, "detail-return"),
+            (KeyCode::F3, "detail3d-winter"),
+            (KeyCode::F3, "detail3d-rain"),
         ][cap.phase]
     };
     if cap.ticks == 0 {
@@ -237,12 +254,31 @@ fn demo_tick(
             }
             editor.status = "Исходные данные · экспорт без изменений проверен".into();
         }
-        state.detail_3d = *mode == DemoMode::Visual && matches!(cap.phase, 3 | 4);
-        if cap.phase == 3 {
-            state.detail_focus = state.choice_record(Space::Detail);
+        state.detail_3d = *mode == DemoMode::Visual && matches!(cap.phase, 3 | 4 | 6 | 7);
+        if matches!(cap.phase, 3 | 6 | 7) {
+            state.detail_focus = if cap.phase == 3 {
+                state.choice_record(Space::Detail)
+            } else {
+                None
+            };
             state.detail_focus_epoch = state.detail_focus_epoch.wrapping_add(1);
         }
         state.detail_age = if cap.phase == 3 { 0. } else { 1. };
+        state.detail_environment = match cap.phase {
+            6 => crate::grove::Environment {
+                season: 18,
+                minutes: 720,
+                weather: 4,
+                ..default()
+            },
+            7 => crate::grove::Environment {
+                season: 175,
+                minutes: 840,
+                weather: 3,
+                ..default()
+            },
+            _ => default(),
+        };
         if !matches!(*mode, DemoMode::Sources | DemoMode::Dwg) {
             editor.status = "Общий проект · сохранение и чтение проверены".into();
         }
