@@ -398,6 +398,7 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ("Эскиз", Action::Tool(Tool::Sketch), s.tool == Tool::Sketch),
             ("Дорожка", Action::Tool(Tool::Path), s.tool == Tool::Path),
             ("Контур", Action::Tool(Tool::Area), s.tool == Tool::Area),
+            ("Маска", Action::Tool(Tool::Mask), s.tool == Tool::Mask),
             ("Готово", Action::Finish, false),
             ("Вписать", Action::Fit, false),
         ],
@@ -1509,7 +1510,7 @@ fn draw_plan(
             .iter()
             .map(|p| s.local_position(model, space, *p))
             .collect::<Vec<_>>();
-        if matches!(s.tool, Tool::Area | Tool::Path)
+        if matches!(s.tool, Tool::Area | Tool::Mask | Tool::Path)
             && let Some(cursor) = s.cursor
         {
             points.push(cursor);
@@ -1517,7 +1518,7 @@ fn draw_plan(
         p.outline(
             parent,
             &points,
-            s.tool == Tool::Area && points.len() > 2,
+            matches!(s.tool, Tool::Area | Tool::Mask) && points.len() > 2,
             2.5,
             AMBER,
         );

@@ -34,6 +34,7 @@ pub(super) enum Tool {
     Sketch,
     Path,
     Area,
+    Mask,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TextKind {
@@ -796,15 +797,20 @@ impl State {
                 .id;
             self.choose(Space::Concept, Some(Selection::Geometry(id)));
             id
-        } else if self.tool == Tool::Area {
+        } else if matches!(self.tool, Tool::Area | Tool::Mask) {
+            let mask = self.tool == Tool::Mask;
             let note = self.note(&e.doc.model);
             self.change(
                 e,
                 Command::CreateConceptSurface(SurfaceDraft {
                     vertices: points,
-                    label: "Эскиз покрытия".into(),
+                    label: if mask {
+                        "Посадочная область".into()
+                    } else {
+                        "Эскиз покрытия".into()
+                    },
                     note,
-                    tint: [165, 150, 115],
+                    tint: if mask { [80, 135, 86] } else { [165, 150, 115] },
                     texture_ref: None,
                 }),
             )?;
@@ -816,6 +822,10 @@ impl State {
                 .ok_or("Контур покрытия не найден")?
                 .0;
             self.choose(Space::Concept, Some(Selection::Record(id)));
+            if mask {
+                self.planting_open = e.doc.model.site().is_some();
+                self.tool = Tool::Pick;
+            }
             id
         } else {
             let id = self.change(e, Command::Add(Shape::Polyline { vertices: points }))?;
@@ -1062,6 +1072,7 @@ impl State {
                     Tool::Sketch => "Нажмите и рисуйте свободную линию",
                     Tool::Path => "Клик: вершины оси дорожки · Готово: ширина и рельеф",
                     Tool::Area => "Задайте вершины контура и нажмите «Готово»",
+                    Tool::Mask => "Задайте область посадки на плане и нажмите «Готово»",
                 }
                 .into();
             }
@@ -1671,7 +1682,7 @@ impl State {
                     self.draft.push(world);
                     self.cursor = Some(at);
                 }
-                Tool::Area => {
+                Tool::Area | Tool::Mask => {
                     self.draft.push(world);
                     self.cursor = Some(at);
                 }
@@ -1699,7 +1710,7 @@ impl State {
         if let Some(d) = &mut self.drag {
             d.delta = at - d.start;
         }
-        if self.wire.is_some() || matches!(self.tool, Tool::Area | Tool::Path) {
+        if self.wire.is_some() || matches!(self.tool, Tool::Area | Tool::Mask | Tool::Path) {
             self.cursor = Some(at);
         }
         if self.drawing {
@@ -1884,7 +1895,7 @@ impl State {
                 }),
                 KeyCode::KeyN if e.doc.active == Space::Vision => Some(Action::NewNote),
                 KeyCode::KeyE if e.doc.active == Space::Vision => Some(Action::EditText),
-                KeyCode::Enter if matches!(self.tool, Tool::Area | Tool::Path) => {
+                KeyCode::Enter if matches!(self.tool, Tool::Area | Tool::Mask | Tool::Path) => {
                     Some(Action::Finish)
                 }
                 KeyCode::Escape => {
@@ -2438,7 +2449,7 @@ pub(super) fn seed_site(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(),
         s.press(e, q)?;
     }
     s.apply(e, Action::Finish, size)?;
-    s.apply(e, Action::Tool(Tool::Area), size)?;
+    s.apply(e, Action::Tool(Tool::Mask), size)?;
     for (x, y) in [(2., 19.), (15., 19.), (15., 28.), (2., 28.)] {
         let q = s.local_position(&e.doc.model, Space::Concept, at(x, y));
         s.press(e, q)?;
