@@ -250,9 +250,23 @@ impl Survey {
             samples,
             breaklines,
         };
-        let tin = original
-            .build()
-            .map_err(|e| format!("Невозможно построить рельеф из выбранных данных: {e}"))?;
+        let tin = original.build().map_err(|e| {
+            use terrain::TerrainError::*;
+            let reason = match e {
+                TooFewSamples => "недостаточно отметок",
+                NonFinite => "недопустимые координаты",
+                Duplicate => "повторяющиеся точки",
+                InvalidBreakline => "неверная структурная линия",
+                CrossingBreakline => "пересекающиеся структурные линии",
+                Triangulation => "не удалось построить триангуляцию",
+                Degenerate => "отметки не образуют поверхность",
+                InvalidSample => "неверная отметка",
+                InvalidPath => "неверная линия",
+                OutsideSurface => "за пределами поверхности",
+                TooManySections => "слишком много участков линии",
+            };
+            format!("Невозможно построить рельеф: {reason}")
+        })?;
         if original_boundary.iter().any(|&p| tin.sample(p).is_none()) {
             return Err("Отметки не покрывают выбранную границу участка".into());
         }

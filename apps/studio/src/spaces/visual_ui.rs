@@ -1178,7 +1178,11 @@ fn source_inspector(
                 .get(id)
                 .is_some_and(|v| source_workspace::overlay_safe(layer, &e.doc.model, v))
             {
-                "CRS проекта · совмещено, без трансформации"
+                if layer.dwg_setup.is_some() {
+                    "Ручное совмещение · без геопроекции"
+                } else {
+                    "CRS проекта · совпадает"
+                }
             } else {
                 "CRS проекта, но далеко от локального начала · отдельно"
             }

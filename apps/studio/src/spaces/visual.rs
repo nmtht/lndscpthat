@@ -239,6 +239,23 @@ pub(super) enum PlantField {
     Growth,
 }
 
+fn operation_error(context: &str, error: project::ProjectError) -> String {
+    if let project::ProjectError::InvalidSite(reason) = &error
+        && reason.chars().any(|c| ('А'..='я').contains(&c))
+    {
+        return format!("{context}: {reason}");
+    }
+    eprintln!("{context}: {error}");
+    format!("{context}. Проверьте геометрию и значения.")
+}
+fn proposal_error(reason: String) -> String {
+    if reason.chars().any(|c| ('А'..='я').contains(&c)) {
+        reason
+    } else {
+        eprintln!("Plant proposal: {reason}");
+        "Не удалось построить предложение. Проверьте рельеф, область и параметры.".into()
+    }
+}
 fn cycle_setting(current: i32, choices: &[i32]) -> i32 {
     let next = choices
         .iter()
@@ -793,7 +810,7 @@ impl State {
                 .doc
                 .model
                 .add_site_path(points, self.path_width)
-                .map_err(|x| format!("Дорожка не создана: {x}"))?
+                .map_err(|x| operation_error("Дорожка не создана", x))?
                 .id;
             self.choose(Space::Concept, Some(Selection::Geometry(id)));
             id
@@ -1246,7 +1263,7 @@ impl State {
                     .doc
                     .model
                     .source_album(id)
-                    .map_err(|x| format!("Не удалось связать источник: {x}"))?;
+                    .map_err(|x| operation_error("Не удалось связать источник", x))?;
                 self.source.open = false;
                 self.jump_note(e, note, size);
                 e.status = "Создан лист альбома со ссылкой на сохранённый источник".into();
@@ -1299,7 +1316,11 @@ impl State {
                 let id = self
                     .choice_record(Space::Concept)
                     .ok_or("Выберите область посадки")?;
-                let proposal = e.doc.model.propose_planting(id, self.planting)?;
+                let proposal = e
+                    .doc
+                    .model
+                    .propose_planting(id, self.planting)
+                    .map_err(proposal_error)?;
                 e.status = format!(
                     "Предложение: {} растений. Пока это только предпросмотр.",
                     proposal.plants.len()
@@ -1315,7 +1336,7 @@ impl State {
                 e.doc
                     .model
                     .bake_planting(proposal)
-                    .map_err(|x| format!("Не удалось применить: {x}"))?;
+                    .map_err(|x| operation_error("Не удалось применить", x))?;
                 self.proposal = None;
                 self.planting_open = false;
                 self.confirm_reload = false;
@@ -1335,7 +1356,7 @@ impl State {
                     e.doc
                         .model
                         .set_site_path_width(id, (width + delta).clamp(0.5, 20.))
-                        .map_err(|x| format!("Ширина не изменена: {x}"))?;
+                        .map_err(|x| operation_error("Ширина не изменена", x))?;
                     self.confirm_reload = false;
                 } else {
                     self.path_width = (self.path_width + delta).clamp(0.5, 20.);
@@ -1345,7 +1366,7 @@ impl State {
                 e.doc
                     .model
                     .offset_design_height(delta, false)
-                    .map_err(|x| format!("Рельеф не изменён: {x}"))?;
+                    .map_err(|x| operation_error("Рельеф не изменён", x))?;
                 self.confirm_reload = false;
                 e.status = "Проектный рельеф изменён; исходные отметки сохранены".into();
             }
@@ -1353,7 +1374,7 @@ impl State {
                 e.doc
                     .model
                     .offset_design_height(0., true)
-                    .map_err(|x| format!("Рельеф не изменён: {x}"))?;
+                    .map_err(|x| operation_error("Рельеф не изменён", x))?;
                 self.confirm_reload = false;
                 e.status = "Проектный рельеф возвращён к исходным отметкам".into();
             }
