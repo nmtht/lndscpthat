@@ -101,6 +101,7 @@ fn setup(
         NotShadowCaster,
     ));
 }
+#[allow(clippy::type_complexity)]
 pub(super) fn clouds(
     weather: Res<Weather>,
     quality: Res<graphics::GraphicsSettings>,
@@ -153,8 +154,10 @@ mod tests {
     #[test]
     fn integrated_cloud_motion_respects_wind_and_time() {
         let mut s = Simulation::default();
-        let mut w = Weather::default();
-        w.wind = 5;
+        let mut w = Weather {
+            wind: 5,
+            ..default()
+        };
         s.advance(1., &w);
         let first = s.cloud_offset;
         s.advance(2., &w);
@@ -167,9 +170,11 @@ mod tests {
     #[test]
     fn wetness_accumulates_and_drains_gradually() {
         let mut s = Simulation::default();
-        let mut w = Weather::default();
-        w.precipitation = 1;
-        w.intensity = 8;
+        let mut w = Weather {
+            precipitation: 1,
+            intensity: 8,
+            ..default()
+        };
         s.advance(0.5, &w);
         assert!(s.wetness > 0. && s.wetness < 0.8);
         s.advance(2., &w);

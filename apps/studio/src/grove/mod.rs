@@ -427,7 +427,7 @@ struct SkyState {
     applied: Option<(i32, i32, i32)>,
     pending: Option<((i32, i32, i32), f64)>,
 }
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn lighting(
     mut commands: Commands,
     w: Res<Weather>,
@@ -544,6 +544,7 @@ fn lighting(
             },
         ));
 }
+#[allow(clippy::too_many_arguments)]
 fn capture(
     mut cmd: Commands,
     target: Res<Shot>,
