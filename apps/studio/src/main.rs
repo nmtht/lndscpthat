@@ -14,10 +14,23 @@ use render_3d::{LabConfig, RenderLabPlugin};
 use std::time::Duration;
 fn main() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "--spaces") {
+    if args
+        .first()
+        .is_some_and(|arg| matches!(arg.as_str(), "--spaces" | "--spaces-demo"))
+    {
+        let demo = args[0] == "--spaces-demo";
         return spaces::run(
-            args.get(1)
-                .map_or_else(|| "project.lndscp.json".into(), std::path::PathBuf::from),
+            args.get(1).map_or_else(
+                || {
+                    if demo {
+                        "benchmarks/output/spaces-demo.json".into()
+                    } else {
+                        "project.lndscp.json".into()
+                    }
+                },
+                std::path::PathBuf::from,
+            ),
+            demo,
         );
     }
     if args.is_empty() || matches!(args[0].as_str(), "--birch" | "--grove") {

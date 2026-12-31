@@ -1,24 +1,33 @@
-//! Sprint 2 desktop CAD lab. Model commands own edits; shared meshes feed both viewports.
+//! Sprint 2 CAD workspace. All committed edits go through the shared project model.
+pub(crate) mod precision;
+mod ui;
 use bevy::{
     app::ScheduleRunnerPlugin,
     asset::RenderAssetUsages,
-    camera::{RenderTarget, ScalingMode, Viewport},
+    camera::{
+        CameraOutputMode, ClearColorConfig, RenderTarget, ScalingMode, Viewport,
+        visibility::RenderLayers,
+    },
     core_pipeline::tonemapping::Tonemapping,
     ecs::system::SystemParam,
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    input::{
+        keyboard::KeyboardInput,
+        mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    },
     mesh::Indices,
     prelude::*,
     render::{
         RenderPlugin,
-        render_resource::{PrimitiveTopology, TextureFormat},
+        render_resource::{BlendState, PrimitiveTopology, TextureFormat},
         view::screenshot::{Screenshot, ScreenshotCaptured},
     },
     window::{ExitCondition, PrimaryWindow, WindowResolution},
     winit::WinitPlugin,
 };
 use geometry::{Point2, Shape, Similarity2, TOLERANCE_M, triangulate};
+use precision::{Candidate, Kind, SnapSettings};
 use project::{Command, Crs, Delta, EntityId, Project, dxf};
-use spatial::{LocalFrame, Snap};
+use spatial::LocalFrame;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -36,7 +45,7 @@ enum View {
     Perspective,
 }
 #[derive(Component)]
-struct Hud;
+struct OrbitCenter(Vec3);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
     Select,
@@ -52,13 +61,22 @@ struct CadState {
     draft: Vec<Point2>,
     selected: Option<EntityId>,
     cursor: Option<Point2>,
-    snap: Option<Snap>,
+    snap: Option<Candidate>,
+    snap_options: SnapSettings,
+    ortho: bool,
+    entry: String,
+    focused: bool,
+    grip: Option<(EntityId, usize)>,
+    saved_revision: u64,
+    confirm_reopen: bool,
+    fit_pending: bool,
     pending: Vec<Delta>,
     rebuild: bool,
     status: String,
 }
 impl CadState {
     fn new(model: Project) -> Self {
+        let saved_revision = model.revision();
         Self {
             model,
             tool: Tool::Select,
@@ -66,6 +84,14 @@ impl CadState {
             selected: None,
             cursor: None,
             snap: None,
+            snap_options: default(),
+            ortho: false,
+            entry: String::new(),
+            focused: false,
+            grip: None,
+            saved_revision,
+            confirm_reopen: false,
+            fit_pending: true,
             pending: vec![],
             rebuild: true,
             status: "Ready".into(),
@@ -77,6 +103,7 @@ impl CadState {
                 self.selected = d.entity.as_ref().map(|_| d.id);
                 self.status = format!("Revision {} | entity {}", d.revision, d.id);
                 self.pending.push(d);
+                self.confirm_reopen = false;
             }
             Err(e) => self.status = format!("Rejected: {e}"),
         }
@@ -96,14 +123,22 @@ impl CadState {
                     d.revision
                 );
                 self.pending.push(d);
+                self.confirm_reopen = false;
             }
             Ok(None) => self.status = "Nothing to change".into(),
             Err(e) => self.status = e.to_string(),
         }
     }
-    fn commit_draft(&mut self) {
-        let v = self.draft.clone();
-        let shape = match self.tool {
+    fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.draft.clear();
+        self.grip = None;
+        self.focused = false;
+        self.entry.clear();
+        self.status = format!("{:?}: choose or type a point", tool);
+    }
+    fn current_shape(&self, v: Vec<Point2>) -> Option<Shape> {
+        match self.tool {
             Tool::Polyline => Some(Shape::Polyline { vertices: v }),
             Tool::Polygon => Some(Shape::Polygon { vertices: v }),
             Tool::Arc if v.len() == 3 => {
@@ -118,8 +153,10 @@ impl CadState {
                 })
             }
             _ => None,
-        };
-        if let Some(shape) = shape {
+        }
+    }
+    fn commit_draft(&mut self) {
+        if let Some(shape) = self.current_shape(self.draft.clone()) {
             let rev = self.model.revision();
             self.execute(Command::Add(shape));
             if self.model.revision() != rev {
@@ -129,15 +166,16 @@ impl CadState {
     }
     fn click(&mut self, p: Point2) {
         match self.tool {
-            Tool::Select => {
-                self.selected = spatial::pick(self.model.shapes(), p, 0.8);
-                self.status = self
-                    .selected
-                    .map(|id| format!("Selected {id}"))
-                    .unwrap_or("Selection cleared".into());
-            }
+            Tool::Select => {} // Selection is ranked in screen pixels by the view, not snapped first.
             Tool::Point => self.execute(Command::Add(Shape::Point { at: p })),
             Tool::Polyline | Tool::Polygon | Tool::Arc => {
+                if self.tool == Tool::Polygon
+                    && self.draft.len() >= 3
+                    && self.draft[0].distance(p) < TOLERANCE_M
+                {
+                    self.commit_draft();
+                    return;
+                }
                 self.draft.push(p);
                 if self.tool == Tool::Arc && self.draft.len() == 3 {
                     self.commit_draft();
@@ -146,6 +184,120 @@ impl CadState {
                     }
                 }
             }
+        }
+    }
+    fn select(&mut self, id: Option<EntityId>) {
+        self.selected = id;
+        self.grip = None;
+        self.status = id
+            .map(|n| format!("Selected #{n} | click a grip to move it"))
+            .unwrap_or("Selection cleared".into());
+    }
+    fn grip_anchor(&self) -> Option<Point2> {
+        let (id, index) = self.grip?;
+        precision::grips(&self.model.get(id)?.shape)
+            .get(index)
+            .copied()
+    }
+    fn move_grip(&mut self, point: Point2) -> Result<(), String> {
+        let (id, index) = self.grip.ok_or("Select a grip first")?;
+        let e = self.model.get(id).ok_or("Missing selected entity")?;
+        let shape = precision::replace_grip(&e.shape, index, point)?;
+        if shape == e.shape {
+            self.grip = None;
+            return Ok(());
+        }
+        let revision = self.model.revision();
+        self.execute(Command::Replace { id, shape });
+        if self.model.revision() != revision {
+            self.grip = None;
+            Ok(())
+        } else {
+            Err(self.status.clone())
+        }
+    }
+    fn base(&self) -> Point2 {
+        self.grip_anchor()
+            .or_else(|| self.draft.last().copied())
+            .unwrap_or(self.model.frame().origin)
+    }
+    fn submit_entry(&mut self) -> Result<(), String> {
+        if self.entry.trim().is_empty() {
+            self.commit_draft();
+            self.focused = false;
+            return Ok(());
+        }
+        let at = precision::coordinate(&self.entry, self.base())?;
+        self.status.clear();
+        if self.grip.is_some() {
+            self.move_grip(at)?;
+        } else if self.tool == Tool::Select {
+            return Err("Choose a drawing tool or a selected grip before typing".into());
+        } else {
+            self.click(at);
+        }
+        if self.status.starts_with("Rejected:") {
+            return Err(self.status.clone());
+        }
+        self.entry.clear();
+        if self.draft.is_empty() {
+            self.focused = false;
+        } else {
+            self.status = format!("Vertex {} | Enter next coordinate", self.draft.len());
+        }
+        Ok(())
+    }
+    fn entry_key(&mut self, key: KeyCode, ctrl: bool, text: Option<&str>) {
+        match key {
+            KeyCode::Escape => {
+                self.entry.clear();
+                self.focused = false;
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if let Err(e) = self.submit_entry() {
+                    self.status = e;
+                }
+            }
+            KeyCode::Backspace => {
+                self.entry.pop();
+            }
+            _ if !ctrl => {
+                if let Some(t) = text {
+                    self.entry.extend(
+                        t.chars()
+                            .filter(|c| !c.is_control())
+                            .take(128usize.saturating_sub(self.entry.len())),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    fn save(&mut self, path: &Path) {
+        self.status = match save_project(&self.model, path) {
+            Ok(()) => {
+                self.saved_revision = self.model.revision();
+                self.confirm_reopen = false;
+                format!("Saved {}", path.display())
+            }
+            Err(e) => format!("Save error: {e}"),
+        };
+    }
+    fn open(&mut self, path: &Path) {
+        if self.model.revision() != self.saved_revision && !self.confirm_reopen {
+            self.confirm_reopen = true;
+            self.status = "Unsaved edits. Repeat Open to discard them, or Save first.".into();
+            return;
+        }
+        match std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| Project::from_json(&s).map_err(|e| e.to_string()))
+        {
+            Ok(m) => {
+                *self = Self::new(m);
+                self.status = "Project reopened".into();
+            }
+            Err(e) => self.status = format!("Open error: {e}"),
         }
     }
 }
@@ -180,16 +332,20 @@ fn material(color: Color) -> StandardMaterial {
         ..default()
     }
 }
-fn viewport(view: View, size: UVec2) -> Viewport {
+fn viewport(view: View, size: UVec2, scale: f32) -> Viewport {
     let half = size.x.max(2) / 2;
     let (left, width) = if view == View::Top {
         (0, half)
     } else {
         (half, size.x.max(2) - half)
     };
+    let top = (ui::TOP * scale).round() as u32;
+    let bottom = (ui::BOTTOM * scale).round() as u32;
+    let y = top.min(size.y.saturating_sub(1));
+    let height = size.y.saturating_sub(y).saturating_sub(bottom).max(1);
     Viewport {
-        physical_position: UVec2::new(left, 0),
-        physical_size: UVec2::new(width, size.y.max(1)),
+        physical_position: UVec2::new(left, y),
+        physical_size: UVec2::new(width, height),
         ..default()
     }
 }
@@ -206,6 +362,15 @@ pub fn run(config: CadConfig) -> AppExit {
                 return AppExit::error();
             }
         }
+    } else if config.demo {
+        Project::new(
+            Crs::Projected {
+                authority: "EPSG".into(),
+                code: "32638".into(),
+            },
+            Point2::new(500_000., 6_000_000.),
+        )
+        .expect("valid demo origin")
     } else {
         new_project()
     };
@@ -228,7 +393,7 @@ pub fn run(config: CadConfig) -> AppExit {
     } else {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "LNDSCPTHAT | CAD Lab 02".into(),
+                title: "landscapethat!  /  Concept | CAD".into(),
                 resolution: WindowResolution::new(1920, 1080),
                 ..default()
             }),
@@ -247,7 +412,8 @@ pub fn run(config: CadConfig) -> AppExit {
                 handle_input,
                 render_deltas,
                 preview,
-                update_hud,
+                ui::update,
+                ui::markers,
                 demo_capture,
             )
                 .chain(),
@@ -296,10 +462,11 @@ fn setup(
         };
         let mut cam = commands.spawn((
             view,
+            OrbitCenter(Vec3::ZERO),
             Camera3d::default(),
             Camera {
                 order: if view == View::Top { 0 } else { 1 },
-                viewport: Some(viewport(view, UVec2::new(1920, 1080))),
+                viewport: Some(viewport(view, UVec2::new(1920, 1080), 1.0)),
                 ..default()
             },
             proj,
@@ -309,56 +476,45 @@ fn setup(
         if let Some(t) = &target {
             cam.insert(RenderTarget::Image(t.clone().into()));
         }
-        let id = cam.id();
-        if !config.demo {
-            commands.spawn((
-                UiTargetCamera(id),
-                Text::new(if view == View::Top {
-                    "TOP | Plan, metres"
-                } else {
-                    "3D | Shared model"
-                }),
-                TextFont {
-                    font_size: FontSize::Px(19.0),
-                    ..default()
-                },
-                TextColor(Color::WHITE),
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: px(14),
-                    left: px(14),
-                    padding: UiRect::all(px(8)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.03, 0.06, 0.08, 0.8)),
-            ));
-        }
-        if view == View::Top && !config.demo {
-            commands.spawn((
-                UiTargetCamera(id),
-                Hud,
-                Text::new("CAD LAB"),
-                TextFont {
-                    font_size: FontSize::Px(15.0),
-                    ..default()
-                },
-                TextColor(Color::WHITE),
-                Node {
-                    position_type: PositionType::Absolute,
-                    bottom: px(14),
-                    left: px(14),
-                    padding: UiRect::all(px(10)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.03, 0.06, 0.08, 0.85)),
-            ));
-        }
     }
+    // The full-window UI has its own single-sample transparent buffer.
+    // Blend it over both completed 3D viewports; reusing the last 3D buffer loses the plan.
+    let mut overlay = commands.spawn((
+        Camera2d,
+        Camera {
+            order: 2,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            output_mode: CameraOutputMode::Write {
+                blend_state: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                clear_color: ClearColorConfig::None,
+            },
+            ..default()
+        },
+        IsDefaultUiCamera,
+        RenderLayers::layer(2),
+        Msaa::Off,
+    ));
+    if let Some(t) = &target {
+        overlay.insert(RenderTarget::Image(t.clone().into()));
+    }
+    ui::setup(&mut commands);
     commands.spawn((
         Name::new("Grid plane"),
         Mesh3d(meshes.add(Plane3d::default().mesh().size(110.0, 110.0))),
         MeshMaterial3d(mats.add(material(Color::srgb(0.17, 0.21, 0.23)))),
         Transform::from_xyz(0.0, -0.05, 0.0),
+    ));
+    let mut minor = MeshParts::default();
+    for i in -50..=50 {
+        if i % 5 != 0 {
+            let x = i as f32;
+            minor.segment([x, 0.001, -50.], [x, 0.001, 50.], 0.009);
+            minor.segment([-50., 0.001, x], [50., 0.001, x], 0.009);
+        }
+    }
+    commands.spawn((
+        Mesh3d(meshes.add(minor.into_mesh())),
+        MeshMaterial3d(mats.add(material(Color::srgb(0.21, 0.26, 0.27)))),
     ));
     let mut grid = MeshParts::default();
     for i in -10..=10 {
@@ -377,68 +533,73 @@ fn setup(
     }
 }
 fn seed_demo(s: &mut CadState, path: &Path) -> Result<(), String> {
-    let p = Point2::new;
-    let boundary = Shape::Polygon {
-        vertices: vec![
-            p(-42.0, -40.0),
-            p(42.0, -40.0),
-            p(42.0, 40.0),
-            p(8.0, 40.0),
-            p(-12.0, 27.0),
-            p(-42.0, 40.0),
-        ],
+    // Use the same numerical command path that the native entry field uses.
+    let type_point = |s: &mut CadState, text: &str| {
+        s.entry = text.into();
+        s.submit_entry()
     };
-    s.execute(Command::Add(boundary));
-    let id = s
-        .model
-        .execute(Command::Add(Shape::Polyline {
-            vertices: vec![
-                p(-34.0, -25.0),
-                p(-10.0, -7.0),
-                p(10.0, 10.0),
-                p(31.0, 30.0),
-            ],
-        }))
-        .map_err(|e| e.to_string())?
-        .id;
-    s.model
-        .execute(Command::Transform {
-            id,
-            transform: Similarity2::translation(2.0, 0.0),
-        })
-        .map_err(|e| e.to_string())?;
-    let moved = s.model.get(id).cloned();
-    s.model.undo().map_err(|e| e.to_string())?;
-    s.model.redo().map_err(|e| e.to_string())?;
-    if moved != s.model.get(id).cloned() {
-        return Err("history mismatch".into());
+    s.set_tool(Tool::Polygon);
+    for input in [
+        "500000;6000000",
+        "@30m;0",
+        "@0;30000mm",
+        "@-30;0",
+        "500000;6000000",
+    ] {
+        type_point(s, input)?;
     }
-    s.model
-        .execute(Command::Add(Shape::Arc {
-            center: p(17.0, -15.0),
-            radius: 12.0,
-            start: 0.0,
-            sweep: 2.7,
-        }))
-        .map_err(|e| e.to_string())?;
-    s.model
-        .execute(Command::Add(Shape::Point { at: p(-23.0, 15.0) }))
-        .map_err(|e| e.to_string())?;
+    let boundary = s.selected.ok_or("No boundary")?;
+    if s.model.get(boundary).and_then(|e| e.shape.area()) != Some(900.) {
+        return Err("Area is not 900 m²".into());
+    }
+    s.set_tool(Tool::Polyline);
+    for input in ["500000;6000015", "@15;0", "@15;2.5"] {
+        type_point(s, input)?;
+    }
+    s.commit_draft();
+    let path_id = s.selected.ok_or("No path")?;
+    let old = s.model.get(path_id).cloned();
+    s.set_tool(Tool::Select);
+    s.select(Some(path_id));
+    s.grip = Some((path_id, 1));
+    type_point(s, "@0;2500mm")?;
+    let moved = s.model.get(path_id).cloned();
+    if old == moved {
+        return Err("Grip edit did not change model".into());
+    }
+    s.history(false);
+    if s.model.get(path_id).cloned() != old {
+        return Err("Undo mismatch".into());
+    }
+    s.history(true);
+    if s.model.get(path_id).cloned() != moved {
+        return Err("Redo mismatch".into());
+    }
+    s.set_tool(Tool::Arc);
+    for input in ["500022;6000008", "@4;0", "500022;6000012"] {
+        type_point(s, input)?;
+    }
+    s.set_tool(Tool::Point);
+    type_point(s, "500005.001;6000006.002")?;
     save_project(&s.model, path)?;
-    let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let reopened = Project::from_json(&json).map_err(|e| e.to_string())?;
+    let reopened = Project::from_json(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
     if reopened.to_json().map_err(|e| e.to_string())?
         != s.model.to_json().map_err(|e| e.to_string())?
     {
-        return Err("save/reopen mismatch".into());
+        return Err("Save/reopen mismatch".into());
     }
-    s.model = reopened;
-    s.rebuild = true;
-    s.pending.clear();
-    s.selected = Some(id);
-    s.status = "Demo round-trip verified".into();
+    let dxf = dxf::export_ascii(&reopened)?;
+    let imported = dxf::import_ascii(&dxf, None)?;
+    if imported.shapes.len() != 4 {
+        return Err("DXF round-trip mismatch".into());
+    }
+    *s = CadState::new(reopened);
+    s.select(Some(path_id));
+    s.status = "Verified: 30 x 30 m = 900 m2 | grip +2.500 m | undo/redo | JSON & DXF".into();
     Ok(())
 }
+
 pub(crate) fn save_project(p: &Project, path: &Path) -> Result<(), String> {
     use std::{fs::OpenOptions, io::Write};
     let parent = path
@@ -470,7 +631,7 @@ fn resize_views(
 ) {
     if let Some(w) = window {
         for (view, mut camera) in &mut cameras {
-            let new = viewport(*view, w.physical_size());
+            let new = viewport(*view, w.physical_size(), w.scale_factor());
             if camera.viewport.as_ref().is_none_or(|v| {
                 v.physical_size != new.physical_size || v.physical_position != new.physical_position
             }) {
@@ -486,6 +647,65 @@ struct Input<'w> {
     motion: Res<'w, AccumulatedMouseMotion>,
     scroll: Res<'w, AccumulatedMouseScroll>,
 }
+#[allow(clippy::type_complexity)]
+fn fit_views(
+    state: &mut CadState,
+    cameras: &mut Query<(
+        &View,
+        &Camera,
+        &GlobalTransform,
+        &mut Transform,
+        &mut Projection,
+        &mut OrbitCenter,
+    )>,
+) {
+    if !state.fit_pending {
+        return;
+    }
+    state.fit_pending = false;
+    let frame = state.model.frame();
+    let points = state
+        .model
+        .shapes()
+        .flat_map(|(_, s)| s.contour(0.1).unwrap_or_else(|_| s.snap_points()))
+        .filter_map(|p| frame.to_render(p, 0.))
+        .map(Vec3::from_array)
+        .collect::<Vec<_>>();
+    let (low, high) = if points.is_empty() {
+        (Vec3::new(-15., 0., -15.), Vec3::new(15., 0., 15.))
+    } else {
+        points.into_iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), p| (lo.min(p), hi.max(p)),
+        )
+    };
+    let center = (low + high) * 0.5;
+    let size = (high - low).x.max((high - low).z).max(6.) * 1.4;
+    for (view, cam, _, mut t, mut p, mut orbit) in cameras {
+        orbit.0 = center;
+        let aspect = cam
+            .logical_viewport_size()
+            .map(|s| s.x / s.y.max(1.))
+            .unwrap_or(1.)
+            .max(0.25);
+        if *view == View::Top {
+            *t = Transform::from_translation(center + Vec3::Y * 130.)
+                .looking_at(center, Vec3::NEG_Z);
+            if let Projection::Orthographic(o) = &mut *p {
+                o.scaling_mode = ScalingMode::FixedVertical {
+                    viewport_height: size / aspect.min(1.),
+                };
+                o.scale = 1.;
+            }
+        } else {
+            *t = Transform::from_translation(
+                center + Vec3::new(1., 1.1, 1.).normalize() * (size / aspect.min(1.) * 1.35),
+            )
+            .looking_at(center, Vec3::Y);
+        }
+    }
+}
+#[allow(clippy::type_complexity)]
 fn handle_input(
     input: Input,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -496,37 +716,62 @@ fn handle_input(
         &GlobalTransform,
         &mut Transform,
         &mut Projection,
+        &mut OrbitCenter,
     )>,
     config: Res<CadConfig>,
+    buttons: Query<(&ui::Action, &ComputedNode, &UiGlobalTransform)>,
+    mut events: MessageReader<KeyboardInput>,
 ) {
+    fit_views(&mut state, &mut cameras);
+    let key_events = events
+        .read()
+        .filter(|e| e.state.is_pressed())
+        .collect::<Vec<_>>();
     let Some(w) = window else {
         return;
     };
     let k = &input.keys;
     let p = w.cursor_position();
-    let ctrl = k.pressed(KeyCode::ControlLeft) || k.pressed(KeyCode::SuperLeft);
+    let ctrl = k.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+    ]);
+    let shift = k.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if input.mouse.just_pressed(MouseButton::Left) {
+        if let Some(physical) = w.physical_cursor_position()
+            && let Some((action, _, _)) = buttons
+                .iter()
+                .find(|(_, n, t)| n.contains_point(**t, physical))
+        {
+            ui::apply(*action, &mut state, &config.path);
+            return;
+        }
+        if p.is_some_and(|p| p.y >= ui::TOP && p.y < w.height() - ui::BOTTOM) {
+            state.focused = false;
+        }
+    }
+    if state.focused {
+        for e in key_events {
+            if state.focused {
+                state.entry_key(e.key_code, ctrl, e.text.as_deref());
+            }
+        }
+        return;
+    }
     if ctrl && k.just_pressed(KeyCode::KeyZ) {
-        state.history(k.pressed(KeyCode::ShiftLeft));
+        state.grip = None;
+        state.history(shift);
     } else if ctrl && k.just_pressed(KeyCode::KeyY) {
+        state.grip = None;
         state.history(true);
     }
     if ctrl && k.just_pressed(KeyCode::KeyS) {
-        state.status = match save_project(&state.model, &config.path) {
-            Ok(()) => format!("Saved {}", config.path.display()),
-            Err(e) => format!("Save error: {e}"),
-        };
+        state.save(&config.path);
     }
     if ctrl && k.just_pressed(KeyCode::KeyO) {
-        match std::fs::read_to_string(&config.path)
-            .map_err(|e| e.to_string())
-            .and_then(|s| Project::from_json(&s).map_err(|e| e.to_string()))
-        {
-            Ok(m) => {
-                *state = CadState::new(m);
-                state.status = "Project reopened".into();
-            }
-            Err(e) => state.status = format!("Open error: {e}"),
-        }
+        state.open(&config.path);
     }
     if ctrl && k.just_pressed(KeyCode::KeyE) {
         let path = config.path.with_extension("dxf");
@@ -549,47 +794,59 @@ fn handle_input(
                     state.execute(Command::Add(s));
                 }
                 state.status = format!("DXF imported {n}, warnings {}", i.warnings.len());
+                state.fit_pending = true;
             }
             Err(e) => state.status = e,
         }
     }
-    if let Some((_, tool)) = [
-        (KeyCode::Digit1, Tool::Select),
-        (KeyCode::Digit2, Tool::Point),
-        (KeyCode::Digit3, Tool::Polyline),
-        (KeyCode::Digit4, Tool::Arc),
-        (KeyCode::Digit5, Tool::Polygon),
-    ]
-    .into_iter()
-    .find(|(key, _)| k.just_pressed(*key))
+    if !ctrl
+        && let Some((_, tool)) = [
+            (KeyCode::Digit1, Tool::Select),
+            (KeyCode::Digit2, Tool::Point),
+            (KeyCode::Digit3, Tool::Polyline),
+            (KeyCode::Digit4, Tool::Arc),
+            (KeyCode::Digit5, Tool::Polygon),
+        ]
+        .into_iter()
+        .find(|(key, _)| k.just_pressed(*key))
     {
-        state.tool = tool;
-        state.draft.clear();
+        state.set_tool(tool);
     }
     if k.just_pressed(KeyCode::Escape) {
+        state.grip = None;
         state.draft.clear();
         state.selected = None;
+        state.entry.clear();
+    }
+    if k.just_pressed(KeyCode::F2) || k.just_pressed(KeyCode::Space) {
+        state.focused = true;
+        state.entry.clear();
+        return;
+    }
+    if k.just_pressed(KeyCode::KeyF) && !ctrl {
+        state.fit_pending = true;
     }
     if k.just_pressed(KeyCode::Enter) {
         state.commit_draft();
     }
-    if let Some(id) = state.selected {
+    if state.tool != Tool::Select && k.just_pressed(KeyCode::Backspace) {
+        state.draft.pop();
+    }
+    if state.tool == Tool::Select
+        && state.grip.is_none()
+        && let Some(id) = state.selected
+    {
         if k.just_pressed(KeyCode::Delete) || k.just_pressed(KeyCode::Backspace) {
             state.execute(Command::Delete(id));
-            state.selected = None;
         }
-        let step = if k.pressed(KeyCode::ShiftLeft) {
-            1.0
-        } else {
-            0.25
-        };
+        let step = if shift { 1. } else { 0.25 };
         let dx = step
             * (f64::from(k.just_pressed(KeyCode::ArrowRight))
                 - f64::from(k.just_pressed(KeyCode::ArrowLeft)));
         let dy = step
             * (f64::from(k.just_pressed(KeyCode::ArrowUp))
                 - f64::from(k.just_pressed(KeyCode::ArrowDown)));
-        if dx != 0.0 || dy != 0.0 {
+        if dx != 0. || dy != 0. {
             state.execute(Command::Transform {
                 id,
                 transform: Similarity2::translation(dx, dy),
@@ -604,9 +861,9 @@ fn handle_input(
             } else if k.just_pressed(KeyCode::BracketRight) {
                 1.1
             } else {
-                1.0
+                1.
             };
-            if (rotation != 0.0 || scale != 1.0)
+            if (rotation != 0. || scale != 1.)
                 && let Some(e) = state.model.get(id)
             {
                 let points = e.shape.snap_points();
@@ -633,62 +890,167 @@ fn handle_input(
     }
     state.cursor = None;
     state.snap = None;
-    for (view, camera, global, mut transform, mut projection) in &mut cameras {
+    for (view, camera, global, mut transform, mut projection, orbit) in &mut cameras {
         let Some(cursor) = p else {
             continue;
         };
         let Some(rect) = camera.logical_viewport_rect() else {
             continue;
         };
-        if cursor.x < rect.min.x
-            || cursor.x >= rect.max.x
-            || cursor.y < rect.min.y
-            || cursor.y >= rect.max.y
-        {
+        if !rect.contains(cursor) {
             continue;
         }
+        let mut hit_local = None;
         if let Ok(ray) = camera.viewport_to_world(global, cursor) {
             let d = ray.direction.y;
             if d.abs() > 1e-5 {
                 let t = -ray.origin.y / d;
-                if t >= 0.0 {
+                if t >= 0. {
                     let hit = ray.get_point(t);
-                    if let Some(world) = state.model.frame().from_render(hit.to_array()) {
-                        state.cursor = Some(world);
-                        state.snap = spatial::snap(state.model.shapes(), world, 0.8);
+                    hit_local = Some(hit);
+                    let frame = state.model.frame();
+                    if let Some(world) = frame.from_render(hit.to_array()) {
+                        let project = |p: Point2| {
+                            frame
+                                .to_render(p, 0.)
+                                .and_then(|p| {
+                                    camera.world_to_viewport(global, Vec3::from_array(p)).ok()
+                                })
+                                .map(|p| [f64::from(p.x), f64::from(p.y)])
+                        };
+                        let pointer = [f64::from(cursor.x), f64::from(cursor.y)];
+                        let close = if state.tool == Tool::Polygon && state.draft.len() >= 3 {
+                            state.draft.first().copied()
+                        } else {
+                            None
+                        };
+                        state.cursor = Some(if state.ortho && state.tool != Tool::Select {
+                            if let Some(last) = state.draft.last() {
+                                if (world.x - last.x).abs() >= (world.y - last.y).abs() {
+                                    Point2::new(world.x, last.y)
+                                } else {
+                                    Point2::new(last.x, world.y)
+                                }
+                            } else {
+                                world
+                            }
+                        } else {
+                            world
+                        });
+                        if state.tool != Tool::Select || state.grip.is_some() {
+                            state.snap = precision::snap(
+                                state.model.shapes(),
+                                world,
+                                pointer,
+                                frame.origin,
+                                state.snap_options,
+                                state.grip.map(|g| g.0),
+                                close,
+                                project,
+                            );
+                        }
                         if input.mouse.just_pressed(MouseButton::Left) {
-                            let at = state.snap.map(|s| s.at).unwrap_or(world);
-                            state.click(at);
+                            let at = state.snap.map_or_else(
+                                || {
+                                    if state.ortho && state.tool != Tool::Select {
+                                        if let Some(last) = state.draft.last() {
+                                            let dx = world.x - last.x;
+                                            let dy = world.y - last.y;
+                                            if dx.abs() >= dy.abs() {
+                                                Point2::new(world.x, last.y)
+                                            } else {
+                                                Point2::new(last.x, world.y)
+                                            }
+                                        } else {
+                                            world
+                                        }
+                                    } else {
+                                        world
+                                    }
+                                },
+                                |s| s.at,
+                            );
+                            if state.grip.is_some() {
+                                if let Err(e) = state.move_grip(at) {
+                                    state.status = e;
+                                }
+                            } else if state.tool == Tool::Select {
+                                let grip = state.selected.and_then(|id| {
+                                    state.model.get(id).and_then(|e| {
+                                        precision::grips(&e.shape)
+                                            .into_iter()
+                                            .enumerate()
+                                            .filter_map(|(i, p)| {
+                                                precision::candidate(
+                                                    p,
+                                                    Some(id),
+                                                    Kind::Vertex,
+                                                    pointer,
+                                                    &project,
+                                                )
+                                                .map(|c| (i, c.pixels))
+                                            })
+                                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                                            .map(|(i, _)| (id, i))
+                                    })
+                                });
+                                if let Some(g) = grip {
+                                    state.grip = Some(g);
+                                    state.status="Grip active | click destination or F2 for exact input (Esc cancels)".into();
+                                } else {
+                                    let id = precision::pick(
+                                        state.model.shapes(),
+                                        world,
+                                        pointer,
+                                        project,
+                                    );
+                                    state.select(id);
+                                }
+                            } else {
+                                state.click(at);
+                            }
                         }
                     }
                 }
             }
         }
         let delta = input.motion.delta;
-        let zoom = (-input.scroll.delta.y * 0.12).exp().clamp(0.3, 3.0);
+        let zoom = (-input.scroll.delta.y * 0.12).exp().clamp(0.3, 3.);
         if *view == View::Top {
-            if let Projection::Orthographic(ortho) = &mut *projection {
-                ortho.scale = (ortho.scale * zoom).clamp(0.1, 10.0);
+            if let Projection::Orthographic(o) = &mut *projection {
+                let before = o.scale;
+                let ratio = o.area.height() / rect.height().max(1.);
+                if input.scroll.delta.y != 0. {
+                    o.scale = (before * zoom).clamp(0.01, 100.);
+                    if let Some(hit) = hit_local {
+                        let factor = 1. - o.scale / before;
+                        let dx = (hit.x - transform.translation.x) * factor;
+                        let dz = (hit.z - transform.translation.z) * factor;
+                        transform.translation.x += dx;
+                        transform.translation.z += dz;
+                    }
+                }
                 if input.mouse.pressed(MouseButton::Right) {
-                    transform.translation.x -= delta.x * 0.12 * ortho.scale;
-                    transform.translation.z -= delta.y * 0.12 * ortho.scale;
+                    transform.translation.x -= delta.x * ratio;
+                    transform.translation.z -= delta.y * ratio;
                 }
             }
-        } else {
+        } else if input.mouse.pressed(MouseButton::Right) || input.scroll.delta.y != 0. {
             let (yaw, pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
-            let distance = (transform.translation.length() * zoom).clamp(20.0, 350.0);
+            let distance = ((transform.translation - orbit.0).length() * zoom).clamp(2., 1000.);
             if input.mouse.pressed(MouseButton::Right) {
                 transform.rotation = Quat::from_euler(
                     EulerRot::YXZ,
                     yaw - delta.x * 0.004,
                     (pitch - delta.y * 0.004).clamp(-1.5, -0.1),
-                    0.0,
+                    0.,
                 );
             }
-            transform.translation = -transform.forward() * distance;
+            transform.translation = orbit.0 - transform.forward() * distance;
         }
     }
 }
+
 #[derive(Default)]
 struct MeshParts {
     positions: Vec<[f32; 3]>,
@@ -830,54 +1192,63 @@ fn render_deltas(
 }
 fn preview(state: Res<CadState>, mut gizmos: Gizmos) {
     let f = state.model.frame();
-    let gray = Color::srgb(0.9, 0.9, 0.7);
-    for pair in state.draft.windows(2) {
-        if let (Some(a), Some(b)) = (f.to_render(pair[0], 0.1), f.to_render(pair[1], 0.1)) {
-            gizmos.line(Vec3::from_array(a), Vec3::from_array(b), gray);
+    let amber = Color::srgb(1., 0.74, 0.35);
+    let mut draw = |points: &[Point2], closed: bool, color: Color| {
+        let segs = points.windows(2).map(|p| (p[0], p[1])).chain(if closed {
+            points.last().zip(points.first()).map(|(a, b)| (*a, *b))
+        } else {
+            None
+        });
+        for (a, b) in segs {
+            if let (Some(a), Some(b)) = (f.to_render(a, 0.12), f.to_render(b, 0.12)) {
+                gizmos.line(Vec3::from_array(a), Vec3::from_array(b), color);
+            }
+        }
+    };
+    for (id, s) in state.model.shapes() {
+        if let Shape::Polygon { vertices } = s {
+            draw(
+                vertices,
+                true,
+                if Some(id) == state.selected {
+                    amber
+                } else {
+                    Color::srgb(0.35, 0.78, 0.71)
+                },
+            );
         }
     }
-    if let Some(p) = state.snap.map(|s| s.at).or(state.cursor)
-        && let Some(a) = f.to_render(p, 0.11)
+    let target = if state.focused && !state.entry.is_empty() {
+        precision::coordinate(&state.entry, state.base()).ok()
+    } else {
+        state.snap.map(|s| s.at).or(state.cursor)
+    };
+    if let Some((id, index)) = state.grip
+        && let Some(e) = state.model.get(id)
+        && let Some(p) = target
     {
-        let v = Vec3::from_array(a);
-        if state.snap.is_some() {
-            gizmos.line(
-                v - Vec3::X * 0.45,
-                v + Vec3::X * 0.45,
-                Color::srgb(1.0, 0.5, 0.0),
-            );
-            gizmos.line(
-                v - Vec3::Z * 0.45,
-                v + Vec3::Z * 0.45,
-                Color::srgb(1.0, 0.5, 0.0),
-            );
+        if let Ok(candidate) = precision::replace_grip(&e.shape, index, p)
+            && let Ok(points) = candidate.contour(0.01)
+        {
+            draw(&points, false, amber);
         }
-        if let Some(last) = state.draft.last().and_then(|p| f.to_render(*p, 0.1)) {
-            gizmos.line(Vec3::from_array(last), v, gray);
+    } else if !state.draft.is_empty() {
+        let mut draft = state.draft.clone();
+        if let Some(p) = target {
+            draft.push(p);
+        }
+        if state.tool == Tool::Arc
+            && let Some(shape) = state.current_shape(draft.clone())
+            && let Ok(points) = shape.contour(0.01)
+        {
+            draw(&points, false, amber);
+        } else {
+            let closed = state.tool == Tool::Polygon && draft.len() >= 3;
+            draw(&draft, closed, amber);
         }
     }
 }
-fn update_hud(state: Res<CadState>, hud: Option<Single<&mut Text, With<Hud>>>) {
-    if let Some(mut text) = hud {
-        let area = state
-            .selected
-            .and_then(|id| state.model.get(id))
-            .and_then(|e| e.shape.area())
-            .map(|a| format!(" | area {a:.3} m²"))
-            .unwrap_or_default();
-        let cursor = state
-            .cursor
-            .map(|p| format!(" | X {:.3} Y {:.3}", p.x, p.y))
-            .unwrap_or_default();
-        **text = Text::new(format!(
-            "1 Select  2 Point  3 Polyline  4 Arc  5 Polygon\nEnter finish | Esc cancel | Arrows move, Q/E rotate, [ ] scale | Ctrl/Cmd+Z/Y undo/redo\nCtrl/Cmd+S/O save/open | I/E DXF | RMB/scroll camera\n{:?} | {} entities | snap {}{area}{cursor}\n{}",
-            state.tool,
-            state.model.entities().count(),
-            state.snap.is_some(),
-            state.status
-        ));
-    }
-}
+
 fn demo_capture(
     mut commands: Commands,
     config: Res<CadConfig>,
@@ -962,11 +1333,98 @@ mod tests {
     fn paired_viewports_cover_even_and_odd_sizes() {
         for x in [1920, 1921] {
             let size = UVec2::new(x, 1080);
-            let l = viewport(View::Top, size);
-            let r = viewport(View::Perspective, size);
+            let l = viewport(View::Top, size, 1.);
+            let r = viewport(View::Perspective, size, 1.);
             assert_eq!(l.physical_position.x, 0);
             assert_eq!(l.physical_size.x, r.physical_position.x);
             assert_eq!(l.physical_size.x + r.physical_size.x, x);
         }
+    }
+    #[test]
+    fn exact_linked_cad_edit_history_and_save() {
+        use project::Artifact;
+        let origin = Point2::new(500_000., 6_000_000.);
+        let mut state = CadState::new(
+            Project::new(
+                Crs::Projected {
+                    authority: "EPSG".into(),
+                    code: "32638".into(),
+                },
+                origin,
+            )
+            .unwrap(),
+        );
+        let note = state
+            .model
+            .execute(Command::Append(Artifact::Note {
+                text: "Garden".into(),
+            }))
+            .unwrap()
+            .id;
+        state.set_tool(Tool::Polygon);
+        state.focused = true;
+        // Digit keys inside the entry are text, not tool shortcuts. Same dispatch as native keyboard events.
+        state.entry_key(KeyCode::Digit5, false, Some("500000;6000000"));
+        state.entry_key(KeyCode::Enter, false, None);
+        for p in ["@30000mm;0", "@0;30m", "@-30;0", "500000;6000000"] {
+            state.entry = p.into();
+            state.submit_entry().unwrap();
+        }
+        let polygon = state.selected.unwrap();
+        assert_eq!(state.model.get(polygon).unwrap().shape.area(), Some(900.));
+        let linked = state
+            .model
+            .execute(Command::Append(Artifact::Concept {
+                note,
+                geometry: polygon,
+            }))
+            .unwrap()
+            .id;
+        state
+            .model
+            .execute(Command::Append(Artifact::Detail {
+                concept: linked,
+                material: "stone".into(),
+            }))
+            .unwrap();
+        let records = state.model.records().to_vec();
+        state.set_tool(Tool::Select);
+        state.select(Some(polygon));
+        state.grip = Some((polygon, 1));
+        let rev = state.model.revision();
+        state.entry = "500000;6000030".into();
+        assert!(state.submit_entry().is_err());
+        assert_eq!(state.model.revision(), rev);
+        state.entry = "@2500mm;0".into();
+        state.submit_entry().unwrap();
+        assert_eq!(state.model.get(polygon).unwrap().shape.area(), Some(937.5));
+        assert_eq!(state.model.records(), records);
+        state.history(false);
+        assert_eq!(state.model.get(polygon).unwrap().shape.area(), Some(900.));
+        state.history(true);
+        let path = std::env::temp_dir().join(format!(
+            "cad-linked-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        state.save(&path);
+        let saved = state.model.to_json().unwrap();
+        state.execute(Command::Transform {
+            id: polygon,
+            transform: Similarity2::translation(0.001, 0.),
+        });
+        let changed = state.model.to_json().unwrap();
+        assert_ne!(saved, changed);
+        state.open(&path);
+        assert_eq!(state.model.to_json().unwrap(), changed);
+        state.open(&path);
+        assert_eq!(state.model.to_json().unwrap(), saved);
+        let data = dxf::export_ascii(&state.model).unwrap();
+        let decoded = dxf::import_ascii(&data, None).unwrap();
+        assert_eq!(decoded.shapes[0].area(), Some(937.5));
+        std::fs::remove_file(path).unwrap();
     }
 }

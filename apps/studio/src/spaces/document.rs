@@ -14,16 +14,23 @@ pub struct Document {
     pub drafts: [String; 3],
 }
 impl Document {
-    pub fn open(path: &Path) -> Result<Self, String> {
-        let model = match std::fs::read_to_string(path) {
-            Ok(data) => Project::from_json(&data).map_err(|e| e.to_string())?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Project::new(
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            model: Project::new(
                 Crs::Local {
                     name: "Local metres".into(),
                 },
                 Point2::default(),
             )
             .map_err(|e| e.to_string())?,
+            active: Space::Vision,
+            drafts: Default::default(),
+        })
+    }
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let model = match std::fs::read_to_string(path) {
+            Ok(data) => Project::from_json(&data).map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::new(),
             Err(e) => return Err(e.to_string()),
         };
         Ok(Self {
@@ -60,12 +67,12 @@ impl Document {
             Space::Concept => {
                 let first = parts.next();
                 let c = if first == Some("point") {
-                    Command::Add(Shape::Point {
-                        at: Point2 {
-                            x: meters(parts.next())?,
-                            y: meters(parts.next())?,
-                        },
-                    })
+                    let at = crate::cad::precision::coordinate(
+                        line.strip_prefix("point").unwrap_or_default(),
+                        self.model.frame().origin,
+                    )?;
+                    parts.by_ref().for_each(drop);
+                    Command::Add(Shape::Point { at })
                 } else {
                     Command::Append(Artifact::Concept {
                         note: number(first)?,

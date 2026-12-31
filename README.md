@@ -45,6 +45,8 @@ Rust, native desktop, local-first. Основная геометрия CPU/f64, 
 
 [CAD Lab / Sprint 2](docs/SPRINT_02.md): `cargo run --locked -p studio -- --cad project.lndscp.json`.
 
+[Три рабочих пространства](docs/SPRINT_02.md): `cargo run --locked -p studio -- --spaces project.lndscp.json`. Оба режима сохраняют единый формат проекта; для перехода закройте текущий режим после сохранения.
+
 Прежний [Render Lab](benchmarks/README.md) доступен через параметры бенчмарка.
 
 Лицензия продукта пока не определена.
