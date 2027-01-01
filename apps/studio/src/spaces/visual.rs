@@ -3,6 +3,7 @@
 use super::{
     Editor, Space,
     catalog_editor::{self, Edit as CatalogEdit, Field as CatalogField, Kind as CatalogKind},
+    command_palette,
     concept_pattern::Pattern,
     detail_scene::DetailProjection,
     graph_editor::{self, Edit as DesignEdit, Param as DesignParam},
@@ -12,6 +13,7 @@ use super::{
 use bevy::{
     input::mouse::MouseScrollUnit,
     prelude::*,
+    ui::{CalculatedClip, ComputedStackIndex},
     window::{PrimaryWindow, WindowEvent},
 };
 use geometry::{Point2, Shape, Similarity2};
@@ -84,15 +86,28 @@ pub(super) struct Layout {
 }
 impl Layout {
     pub fn new(size: Vec2) -> Self {
-        let right = (size.x * 0.275).clamp(270., 340.);
+        Self::with_inspector(size, false)
+    }
+    pub fn with_inspector(size: Vec2, collapsed: bool) -> Self {
+        let right = (size.x * 0.28).clamp(292., 340.);
+        let max_x = if collapsed {
+            size.x - 12.
+        } else {
+            size.x - right - 24.
+        };
         let canvas = Rect::from_corners(
-            Vec2::new(16., 92.),
-            Vec2::new((size.x - right - 26.).max(330.), (size.y - 46.).max(290.)),
+            Vec2::new(12., 124.),
+            Vec2::new(max_x.max(200.), (size.y - 36.).max(200.)),
         );
-        let inspector = Rect::from_corners(
-            Vec2::new(canvas.max.x + 12., 92.),
-            Vec2::new(size.x - 16., canvas.max.y),
-        );
+        let inspector = if collapsed {
+            let at = Vec2::new(size.x - 12., 124.);
+            Rect::from_corners(at, at)
+        } else {
+            Rect::from_corners(
+                Vec2::new(canvas.max.x + 12., 124.),
+                Vec2::new(size.x - 12., canvas.max.y),
+            )
+        };
         Self {
             canvas,
             inspector,
@@ -146,6 +161,10 @@ pub(super) struct State {
     pub brush_spacing: f64,
     pub brush_revision: Option<u64>,
     pub brush_preview: Vec<Point2>,
+    pub palette: command_palette::State,
+    pub inspector_collapsed: bool,
+    pub inspector_scroll: f32,
+    pub inspector_scroll_max: f32,
 }
 impl Default for State {
     fn default() -> Self {
@@ -190,11 +209,19 @@ impl Default for State {
             brush_spacing: 5.,
             brush_revision: None,
             brush_preview: vec![],
+            palette: Default::default(),
+            inspector_collapsed: false,
+            inspector_scroll: 0.,
+            inspector_scroll_max: 0.,
         }
     }
 }
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
+    PaletteOpen,
+    PaletteClose,
+    PaletteChoose(usize),
+    ToggleInspector,
     Tab(Space),
     Tool(Tool),
     Save,
@@ -378,6 +405,9 @@ impl State {
         self.views[space as usize]
     }
     fn choose(&mut self, space: Space, s: Option<Selection>) {
+        if self.selections[space as usize] != s {
+            self.inspector_scroll = 0.;
+        }
         if space == Space::Concept && self.selections[space as usize] != s {
             self.planting_open = false;
             self.proposal = None;
@@ -614,6 +644,9 @@ impl State {
         self.jump_note(e, ids[i], size);
     }
     pub fn switch(&mut self, e: &mut Editor, space: Space, size: Vec2) {
+        if e.doc.active != space {
+            self.inspector_scroll = 0.;
+        }
         if self.editing.is_some() {
             e.status = "Сначала примените или отмените редактирование".into();
             return;
@@ -734,6 +767,8 @@ impl State {
             e.status = "Сначала примените или отмените редактирование".into();
             return;
         }
+        self.inspector_collapsed = false;
+        self.inspector_scroll = 0.;
         let buffer = match kind {
             TextKind::NewNote => String::new(),
             TextKind::NewSheet(id) => note_title(&e.doc.model, id),
@@ -1190,7 +1225,7 @@ impl State {
         }
         Ok(())
     }
-    fn source(&self, e: &Editor) -> Option<EntityId> {
+    pub(super) fn source(&self, e: &Editor) -> Option<EntityId> {
         let record = self
             .choice_record(e.doc.active)
             .or_else(|| self.choice_record(Space::Concept))?;
@@ -1353,6 +1388,8 @@ impl State {
                     self.catalog.open = false;
                     self.design.prune(&e.doc.model);
                     self.design.open = true;
+                    self.inspector_collapsed = false;
+                    self.inspector_scroll = 0.;
                     self.design.plan = false;
                     self.design.fit(e.doc.model.design_graph(), size);
                     e.status = "Граф проекта · выход → вход, перетаскивайте карточки".into();
@@ -1754,6 +1791,8 @@ impl State {
                 self.group_mode = false;
                 self.drag = None;
                 self.catalog.open = true;
+                self.inspector_collapsed = false;
+                self.inspector_scroll = 0.;
                 self.catalog.kind = kind;
                 self.catalog.selected = None;
                 self.catalog.snapshot_object = None;
@@ -2000,6 +2039,53 @@ impl State {
         }
     }
     fn apply(&mut self, e: &mut Editor, a: Action, size: Vec2) -> Result<(), String> {
+        // One modal input scope. No background commands may be dispatched
+        // while search is open, even if their old UI nodes still exist.
+        match a {
+            Action::PaletteOpen => {
+                if self.editing.is_some() {
+                    return Err("Сначала завершите или отмените ввод".into());
+                }
+                if self.palette.open {
+                    self.palette.close();
+                } else {
+                    self.drag = None;
+                    self.design.drag = None;
+                    self.detail_preview_world = None;
+                    if self.drawing {
+                        self.drawing = false;
+                        self.draft.clear();
+                        self.brush_preview.clear();
+                        self.brush_revision = None;
+                    }
+                    self.palette.show();
+                    let results = command_palette::entries(self, e);
+                    self.palette.normalize(&results);
+                }
+                return Ok(());
+            }
+            Action::PaletteClose => {
+                self.palette.close();
+                return Ok(());
+            }
+            Action::PaletteChoose(index) => {
+                if !self.palette.open {
+                    return Ok(());
+                }
+                let results = command_palette::entries(self, e);
+                let Some(entry) = results.get(index) else {
+                    return Ok(());
+                };
+                if !entry.enabled {
+                    return Ok(());
+                }
+                let command = entry.action;
+                self.palette.close();
+                return self.apply(e, command, size);
+            }
+            _ if self.palette.open => return Ok(()),
+            _ => {}
+        }
         let space = e.doc.active;
         self.detail_preview_world = None;
         if self.editing.is_some()
@@ -2014,6 +2100,18 @@ impl State {
             return Err("Сначала примените или отмените ввод".into());
         }
         match a {
+            Action::PaletteOpen | Action::PaletteClose | Action::PaletteChoose(_) => unreachable!(),
+            Action::ToggleInspector => {
+                self.inspector_collapsed = !self.inspector_collapsed;
+                self.drag = None;
+                self.design.drag = None;
+                e.status = if self.inspector_collapsed {
+                    "Рабочее поле · инспектор скрыт"
+                } else {
+                    "Инспектор открыт"
+                }
+                .into();
+            }
             Action::Tab(s) => self.switch(e, s, size),
             Action::Tool(t) => {
                 if space == Space::Detail {
@@ -3199,6 +3297,61 @@ impl State {
         text: Option<&str>,
         size: Vec2,
     ) {
+        if ctrl && key == KeyCode::KeyK {
+            self.action(e, Action::PaletteOpen, size);
+            return;
+        }
+        if self.palette.open {
+            if key == KeyCode::Escape {
+                self.palette.close();
+                return;
+            }
+            if ctrl && key == KeyCode::KeyA {
+                self.palette.select_all = true;
+                return;
+            }
+            if key == KeyCode::Backspace {
+                self.palette.backspace();
+            } else if !ctrl
+                && !matches!(
+                    key,
+                    KeyCode::Enter
+                        | KeyCode::NumpadEnter
+                        | KeyCode::ArrowUp
+                        | KeyCode::ArrowDown
+                        | KeyCode::Tab
+                        | KeyCode::Home
+                        | KeyCode::End
+                )
+                && let Some(t) = text
+            {
+                self.palette.push(t);
+            }
+            let results = command_palette::entries(self, e);
+            self.palette.normalize(&results);
+            match key {
+                KeyCode::ArrowUp => self.palette.step(&results, -1),
+                KeyCode::ArrowDown => self.palette.step(&results, 1),
+                KeyCode::Tab => self.palette.step(&results, if shift { -1 } else { 1 }),
+                KeyCode::Home => {
+                    if let Some(i) = results.iter().position(|r| r.enabled) {
+                        self.palette.selected = i;
+                        self.palette.reveal(results.len());
+                    }
+                }
+                KeyCode::End => {
+                    if let Some(i) = results.iter().rposition(|r| r.enabled) {
+                        self.palette.selected = i;
+                        self.palette.reveal(results.len());
+                    }
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    self.action(e, Action::PaletteChoose(self.palette.selected), size)
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some(edit) = &mut self.editing {
             if key == KeyCode::Escape {
                 self.action(e, Action::CancelText, size);
@@ -3244,6 +3397,32 @@ impl State {
             }
             return;
         }
+        if ctrl && key == KeyCode::Period {
+            self.action(e, Action::ToggleInspector, size);
+            return;
+        }
+        if key == KeyCode::Escape {
+            if self.catalog.open {
+                let action = if self.catalog.material_pick.is_some() {
+                    CatalogEdit::PickBack
+                } else if self.catalog.selected.is_some() || self.catalog.snapshot_object.is_some()
+                {
+                    CatalogEdit::Back
+                } else {
+                    CatalogEdit::Close
+                };
+                self.action(e, Action::Catalog(action), size);
+                return;
+            }
+            if e.doc.active == Space::Vision && self.source.open {
+                if self.source.setup_open {
+                    self.action(e, Action::SourceSetup(false), size);
+                } else {
+                    self.action(e, Action::VisionSources(false), size);
+                }
+                return;
+            }
+        }
         if self.design.open
             && e.doc.active == Space::Concept
             && !ctrl
@@ -3254,12 +3433,25 @@ impl State {
                 KeyCode::KeyN if !self.design.plan => Some(DesignEdit::AddPalette(true)),
                 KeyCode::KeyF => Some(DesignEdit::Fit),
                 KeyCode::Escape => {
+                    let transient = self.design.pending.is_some()
+                        || self.design.drag.is_some()
+                        || self.design.picker.is_some()
+                        || self.design.pattern_gallery
+                        || self.design.adding;
                     self.design.pending = None;
                     self.design.drag = None;
                     self.design.picker = None;
                     self.design.pattern_gallery = false;
                     self.design.adding = false;
-                    None
+                    if transient {
+                        None
+                    } else if self.design.preview.is_some() {
+                        Some(DesignEdit::ClearPreview)
+                    } else if self.design.plan {
+                        Some(DesignEdit::Plan(false))
+                    } else {
+                        Some(DesignEdit::Toggle)
+                    }
                 }
                 _ => None,
             };
@@ -3300,6 +3492,13 @@ impl State {
                     Some(Action::Finish)
                 }
                 KeyCode::Escape => {
+                    let active = self.drag.is_some()
+                        || self.wire.is_some()
+                        || !self.draft.is_empty()
+                        || self.drawing
+                        || self.tool != Tool::Pick
+                        || self.group_mode
+                        || !self.group[e.doc.active as usize].is_empty();
                     self.drag = None;
                     self.wire = None;
                     self.draft.clear();
@@ -3309,6 +3508,13 @@ impl State {
                     self.brush_preview.clear();
                     self.group_mode = false;
                     self.group[e.doc.active as usize].clear();
+                    if !active {
+                        if self.selected(e.doc.active).is_some() {
+                            self.choose(e.doc.active, None);
+                        } else if self.inspector_collapsed {
+                            self.inspector_collapsed = false;
+                        }
+                    }
                     None
                 }
                 _ => None,
@@ -3384,6 +3590,65 @@ impl SceneDrag {
         (delta.finite() && delta.x.hypot(delta.y) <= 10000.).then_some(delta)
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+struct InspectorContext {
+    space: Space,
+    selected: Option<Selection>,
+    tool: Tool,
+    editing: Option<TextKind>,
+    graph: (
+        bool,
+        bool,
+        Option<project::design_graph::NodeId>,
+        bool,
+        bool,
+        bool,
+        bool,
+    ),
+    catalog: (
+        bool,
+        CatalogKind,
+        Option<EntityId>,
+        Option<EntityId>,
+        bool,
+        u8,
+    ),
+    source: (bool, Option<EntityId>, bool),
+    paving_page: PavingPage,
+    planting: bool,
+    detail_3d: bool,
+}
+impl InspectorContext {
+    fn of(s: &State, e: &Editor) -> Self {
+        Self {
+            space: e.doc.active,
+            selected: s.selected(e.doc.active),
+            tool: s.tool,
+            editing: s.editing.as_ref().map(|v| v.kind),
+            graph: (
+                s.design.open,
+                s.design.plan,
+                s.design.selected,
+                s.design.adding,
+                s.design.picker.is_some(),
+                s.design.pattern_gallery,
+                s.design.preview.is_some(),
+            ),
+            catalog: (
+                s.catalog.open,
+                s.catalog.kind,
+                s.catalog.selected,
+                s.catalog.snapshot_object,
+                s.catalog.material_pick.is_some(),
+                s.catalog.page,
+            ),
+            source: (s.source.open, s.source.selected, s.source.setup_open),
+            paving_page: s.paving_page,
+            planting: s.planting_open,
+            detail_3d: s.detail_3d,
+        }
+    }
+}
 /// Retain the pointer at each event, not the last cursor position of a slow frame.
 #[derive(Default)]
 pub(super) struct PointerState {
@@ -3392,15 +3657,73 @@ pub(super) struct PointerState {
     canvas_press: bool,
     scene_drag: Option<SceneDrag>,
     mods: [bool; 6],
+    layout: Option<Layout>,
+    inspector_context: Option<InspectorContext>,
     source_worker: source_workspace::Worker,
 }
+fn sync_layout(s: &mut State, pointer: &mut PointerState, size: Vec2) -> (Layout, bool) {
+    let next = Layout::with_inspector(size, s.inspector_collapsed);
+    let changed = pointer.layout.is_some_and(|old| old != next);
+    if let Some(old) = pointer.layout.filter(|old| *old != next) {
+        // All camera/pan coordinates are local to the canvas. Moving its
+        // centre must not move the world point previously under the centre.
+        let shift = (next.canvas.size() - old.canvas.size()) * 0.5;
+        for view in &mut s.views {
+            if view.initialized {
+                view.pan += shift;
+            }
+        }
+        s.design.pan += shift;
+        if s.source.data_ready {
+            s.source.pan += shift;
+        }
+        pointer.pan = false;
+        pointer.canvas_press = false;
+        pointer.scene_drag = None;
+        s.drag = None;
+        s.design.drag = None;
+        s.detail_preview_world = None;
+        if s.drawing {
+            s.drawing = false;
+            s.draft.clear();
+            s.brush_preview.clear();
+            s.brush_revision = None;
+        }
+    }
+    pointer.layout = Some(next);
+    (next, changed)
+}
+fn sync_inspector(s: &mut State, e: &Editor, pointer: &mut PointerState) {
+    let context = InspectorContext::of(s, e);
+    if pointer.inspector_context.is_some_and(|old| old != context) {
+        s.inspector_scroll = 0.;
+        s.inspector_scroll_max = 0.;
+    }
+    pointer.inspector_context = Some(context);
+}
+fn palette_action(a: Action) -> bool {
+    matches!(a, Action::PaletteClose | Action::PaletteChoose(_))
+}
+fn text_action(a: Action) -> bool {
+    matches!(
+        a,
+        Action::ApplyText | Action::CancelText | Action::SourceBrowse | Action::SourceCancelJob
+    )
+}
+type ActionHit<'a> = (
+    &'a Action,
+    &'a ComputedNode,
+    &'a UiGlobalTransform,
+    Option<&'a CalculatedClip>,
+    Option<&'a ComputedStackIndex>,
+);
 #[allow(clippy::too_many_arguments)]
 pub(super) fn input(
     mut e: ResMut<Editor>,
     mut state: ResMut<State>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     mut events: MessageReader<WindowEvent>,
-    actions: Query<(&Action, &ComputedNode, &UiGlobalTransform)>,
+    actions: Query<ActionHit<'_>>,
     projection: Res<DetailProjection>,
     mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
     mut pointer: Local<PointerState>,
@@ -3410,12 +3733,12 @@ pub(super) fn input(
         events.read().for_each(drop);
         return;
     };
-    let layout = Layout::new(Vec2::new(w.width(), w.height()));
-    let size = layout.canvas.size();
-    let viewport = detail_image_rect(size);
+    let window_size = Vec2::new(w.width(), w.height());
+    let (layout, mut stale_actions) = sync_layout(&mut state, &mut pointer, window_size);
+    sync_inspector(&mut state, &e, &mut pointer);
     let space = e.doc.active;
     if !state.views[space as usize].initialized {
-        state.fit(&e.doc.model, space, size);
+        state.fit(&e.doc.model, space, layout.canvas.size());
     }
     const MODS: [KeyCode; 6] = [
         KeyCode::ControlLeft,
@@ -3428,6 +3751,11 @@ pub(super) fn input(
     // Bevy forwards the combined WindowEvent stream in OS event order. This matters when
     // several real mouse/keyboard events arrive during one slow software-rendered frame.
     for ev in events.read() {
+        let (layout, changed) = sync_layout(&mut state, &mut pointer, window_size);
+        stale_actions |= changed;
+        sync_inspector(&mut state, &e, &mut pointer);
+        let size = layout.canvas.size();
+        let viewport = detail_image_rect(size);
         match ev {
             WindowEvent::KeyboardInput(ev) => {
                 if let Some(i) = MODS.iter().position(|k| *k == ev.key_code) {
@@ -3437,14 +3765,19 @@ pub(super) fn input(
                 if ev.state.is_pressed() {
                     if ev.key_code == KeyCode::KeyV
                         && pointer.mods[..4].iter().any(|b| *b)
-                        && state.editing.is_some()
+                        && (state.editing.is_some() || state.palette.open)
                     {
                         if let Some(value) = clipboard
                             .as_mut()
                             .and_then(|clip| clip.fetch_text().poll_result())
                             .and_then(Result::ok)
                         {
-                            if let Some(edit) = &mut state.editing {
+                            if state.palette.open {
+                                state.palette.push(&value);
+                                let results = command_palette::entries(&state, &e);
+                                state.palette.normalize(&results);
+                                stale_actions = true;
+                            } else if let Some(edit) = &mut state.editing {
                                 if edit.select_all {
                                     edit.buffer.clear();
                                     edit.select_all = false;
@@ -3474,6 +3807,7 @@ pub(super) fn input(
                         state.detail_preview_world = None;
                         pointer.canvas_press = false;
                     }
+                    let palette_before = state.palette.clone();
                     state.key(
                         &mut e,
                         ev.key_code,
@@ -3482,11 +3816,24 @@ pub(super) fn input(
                         ev.text.as_deref(),
                         size,
                     );
+                    if state.palette != palette_before {
+                        stale_actions = true;
+                        pointer.pan = false;
+                        pointer.canvas_press = false;
+                        pointer.scene_drag = None;
+                    } else if ev.key_code == KeyCode::Escape {
+                        pointer.pan = false;
+                        pointer.canvas_press = false;
+                        pointer.scene_drag = None;
+                    }
                 }
             }
             WindowEvent::CursorMoved(ev) => {
                 let prev = pointer.cursor.replace(ev.position);
                 let local = ev.position - layout.canvas.min;
+                if state.palette.open || state.editing.is_some() {
+                    continue;
+                }
                 if e.doc.active == Space::Concept && state.design.open && !state.design.plan {
                     if pointer.pan
                         && let Some(prev) = prev
@@ -3539,8 +3886,34 @@ pub(super) fn input(
                     continue;
                 };
                 let local = cursor - layout.canvas.min;
+                if state.palette.open {
+                    // Modal owns *all* mouse events. Stale nodes from an
+                    // earlier search/layout cannot trigger a different result.
+                    pointer.pan = false;
+                    pointer.canvas_press = false;
+                    pointer.scene_drag = None;
+                    if !stale_actions && ev.button == MouseButton::Left && ev.state.is_pressed() {
+                        let physical = cursor * w.scale_factor();
+                        if let Some((a, _, _, _, _)) = actions
+                            .iter()
+                            .filter(|(a, n, t, clip, _)| {
+                                palette_action(**a)
+                                    && n.contains_point(**t, physical)
+                                    && clip.is_none_or(|c| c.contains_point(physical))
+                            })
+                            .max_by_key(|(_, _, _, _, stack)| stack.map_or(0, |s| s.0))
+                        {
+                            state.action(&mut e, *a, size);
+                            stale_actions = true;
+                        }
+                    }
+                    continue;
+                }
+                if stale_actions && ev.state.is_pressed() {
+                    continue;
+                }
                 if matches!(ev.button, MouseButton::Right | MouseButton::Middle) {
-                    if pointer.scene_drag.is_none() {
+                    if pointer.scene_drag.is_none() && state.editing.is_none() {
                         pointer.pan = ev.state.is_pressed()
                             && if e.doc.active == Space::Detail && state.detail_3d {
                                 viewport.contains(local)
@@ -3555,14 +3928,27 @@ pub(super) fn input(
                 }
                 if ev.state.is_pressed() {
                     let physical = cursor * w.scale_factor();
-                    if let Some((a, _, _)) = actions
+                    if let Some((a, _, _, _, _)) = actions
                         .iter()
-                        .find(|(_, n, t)| n.contains_point(**t, physical))
+                        .filter(|(a, n, t, clip, _)| {
+                            !matches!(**a, Action::PaletteClose | Action::PaletteChoose(_))
+                                && (state.editing.is_none() || text_action(**a))
+                                && n.contains_point(**t, physical)
+                                && clip.is_none_or(|c| c.contains_point(physical))
+                        })
+                        .max_by_key(|(_, _, _, _, stack)| stack.map_or(0, |s| s.0))
                     {
                         pointer.canvas_press = false;
                         pointer.scene_drag = None;
                         state.detail_preview_world = None;
                         state.action(&mut e, *a, size);
+                        if matches!(*a, Action::ToggleInspector | Action::PaletteOpen) {
+                            stale_actions = true;
+                        }
+                        continue;
+                    }
+                    if state.editing.is_some() {
+                        pointer.canvas_press = false;
                         continue;
                     }
                     if e.doc.active == Space::Concept && state.design.open && !state.design.plan {
@@ -3673,6 +4059,42 @@ pub(super) fn input(
                 }
             }
             WindowEvent::MouseWheel(ev) => {
+                if state.palette.open {
+                    let results = command_palette::entries(&state, &e);
+                    if ev.y.is_finite() && ev.y != 0. {
+                        state.palette.step(&results, if ev.y > 0. { -1 } else { 1 });
+                        stale_actions = true;
+                    }
+                    continue;
+                }
+                if let Some(cursor) = pointer.cursor.or_else(|| w.cursor_position())
+                    && !state.inspector_collapsed
+                    && layout.inspector.contains(cursor)
+                {
+                    let dy = if ev.unit == MouseScrollUnit::Pixel {
+                        ev.y
+                    } else {
+                        ev.y * 44.
+                    };
+                    if dy.is_finite() {
+                        let next = (state.inspector_scroll - dy)
+                            .clamp(0., state.inspector_scroll_max.max(0.));
+                        if next != state.inspector_scroll {
+                            state.inspector_scroll = next;
+                            stale_actions = true;
+                            pointer.pan = false;
+                            pointer.canvas_press = false;
+                            pointer.scene_drag = None;
+                            state.drag = None;
+                            state.design.drag = None;
+                            state.detail_preview_world = None;
+                        }
+                    }
+                    continue;
+                }
+                if state.editing.is_some() {
+                    continue;
+                }
                 if let Some(cursor) = pointer.cursor.or_else(|| w.cursor_position())
                     && layout.canvas.contains(cursor)
                 {
@@ -3705,7 +4127,9 @@ pub(super) fn input(
             WindowEvent::FileDragAndDrop(bevy::window::FileDragAndDrop::DroppedFile {
                 path_buf,
                 ..
-            }) if e.doc.active == Space::Vision
+            }) if !state.palette.open
+                && !stale_actions
+                && e.doc.active == Space::Vision
                 && state.source.open
                 && state
                     .editing
@@ -3733,12 +4157,20 @@ pub(super) fn input(
                 pointer.scene_drag = None;
                 state.detail_preview_world = None;
                 state.drag = None;
+                state.design.drag = None;
                 state.wire = None;
-                state.drawing = false;
+                if state.drawing {
+                    state.drawing = false;
+                    state.draft.clear();
+                    state.brush_preview.clear();
+                    state.brush_revision = None;
+                }
             }
             _ => {}
         }
     }
+    sync_inspector(&mut state, &e, &mut pointer);
+    sync_layout(&mut state, &mut pointer, window_size);
 }
 
 /// Reproducible import/export workflow through the same editable source panel actions.
@@ -4875,6 +5307,127 @@ mod tests {
             load_epoch: 0,
             native: false,
         }
+    }
+    #[test]
+    fn command_palette_real_actions_modal_disabled_and_alias_search() {
+        let size = Vec2::new(900., 660.);
+        let (mut e, mut s) = (editor(), State::default());
+        s.apply(&mut e, Action::Tab(Space::Concept), size).unwrap();
+        let before = e.doc.model.to_json().unwrap();
+        s.key(&mut e, KeyCode::KeyK, true, false, None, size);
+        assert!(s.palette.open);
+        s.apply(&mut e, Action::Tab(Space::Detail), size).unwrap();
+        assert_eq!(
+            e.doc.active,
+            Space::Concept,
+            "background action leaked into modal"
+        );
+        s.key(&mut e, KeyCode::KeyD, false, false, Some("дорожка"), size);
+        let results = command_palette::entries(&s, &e);
+        assert_eq!(results[s.palette.selected].action, Action::Tool(Tool::Path));
+        s.key(&mut e, KeyCode::Enter, false, false, None, size);
+        assert!(!s.palette.open);
+        assert_eq!(s.tool, Tool::Path);
+        assert_eq!(e.doc.model.to_json().unwrap(), before);
+        s.draft = vec![Point2::new(1., 1.)];
+        s.key(&mut e, KeyCode::KeyK, true, false, None, size);
+        s.key(
+            &mut e,
+            KeyCode::KeyP,
+            false,
+            false,
+            Some("детализировать покрытие"),
+            size,
+        );
+        let results = command_palette::entries(&s, &e);
+        let i = results
+            .iter()
+            .position(|r| r.action == Action::DetailPaving)
+            .unwrap();
+        assert!(!results[i].enabled);
+        s.apply(&mut e, Action::PaletteChoose(i), size).unwrap();
+        assert!(s.palette.open);
+        assert_eq!(e.doc.model.to_json().unwrap(), before);
+        s.key(&mut e, KeyCode::Escape, false, false, None, size);
+        assert_eq!(s.draft.len(), 1, "canceling search must not consume draft");
+        s.key(&mut e, KeyCode::Escape, false, false, None, size);
+        assert!(s.draft.is_empty());
+        s.key(&mut e, KeyCode::KeyK, true, false, None, size);
+        s.key(
+            &mut e,
+            KeyCode::KeyG,
+            false,
+            false,
+            Some("процедурный граф"),
+            size,
+        );
+        s.key(&mut e, KeyCode::Enter, false, false, None, size);
+        assert!(s.design.open);
+        s.key(&mut e, KeyCode::KeyK, true, false, None, size);
+        s.key(
+            &mut e,
+            KeyCode::KeyU,
+            false,
+            false,
+            Some("узор дорожек"),
+            size,
+        );
+        s.key(&mut e, KeyCode::Enter, false, false, None, size);
+        assert_eq!(e.doc.model.design_graph().nodes.len(), 1);
+        s.key(&mut e, KeyCode::KeyK, true, false, None, size);
+        s.key(&mut e, KeyCode::KeyC, false, false, Some("chladni"), size);
+        s.key(&mut e, KeyCode::Enter, false, false, None, size);
+        let node = &e.doc.model.design_graph().nodes[0];
+        assert!(matches!(
+            node.kind,
+            project::design_graph::GraphNodeKind::PathPattern {
+                pattern: project::design_patterns::PathPattern::Chladni,
+                ..
+            }
+        ));
+        assert!(palette_action(Action::PaletteChoose(0)));
+        assert!(!palette_action(Action::Tab(Space::Detail)));
+        assert!(
+            !palette_action(Action::PaletteOpen),
+            "toolbar must not respond behind modal"
+        );
+    }
+    #[test]
+    fn inspector_resize_preserves_canvas_center_and_camera() {
+        let mut s = State::default();
+        let mut p = PointerState::default();
+        let e = editor();
+        let size = Vec2::new(1024., 640.);
+        let (old, _) = sync_layout(&mut s, &mut p, size);
+        s.fit(&e.doc.model, Space::Concept, old.canvas.size());
+        let center = s.world(&e.doc.model, Space::Concept, old.canvas.size() * 0.5);
+        let orbit = s.detail_orbit;
+        let distance = s.detail_distance;
+        s.inspector_collapsed = true;
+        let (new, changed) = sync_layout(&mut s, &mut p, size);
+        assert!(changed && new.canvas.size().x > old.canvas.size().x);
+        assert!(
+            s.world(&e.doc.model, Space::Concept, new.canvas.size() * 0.5)
+                .distance(center)
+                < 1e-5
+        );
+        let (larger, changed) = sync_layout(&mut s, &mut p, Vec2::new(1440., 900.));
+        assert!(changed);
+        assert!(
+            s.world(&e.doc.model, Space::Concept, larger.canvas.size() * 0.5)
+                .distance(center)
+                < 1e-5
+        );
+        assert_eq!(s.detail_orbit, orbit);
+        assert_eq!(s.detail_distance, distance);
+        sync_inspector(&mut s, &e, &mut p);
+        s.inspector_scroll = 300.;
+        s.inspector_scroll_max = 500.;
+        sync_inspector(&mut s, &e, &mut p);
+        assert_eq!(s.inspector_scroll, 300.);
+        s.tool = Tool::Path;
+        sync_inspector(&mut s, &e, &mut p);
+        assert_eq!(s.inspector_scroll, 0.);
     }
     #[test]
     fn native_closed_path_seam_vertex_move_preserves_closure() {

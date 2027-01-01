@@ -713,7 +713,7 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
             12.,
             w - 44.,
             63.,
-            format!("{}▏", edit.buffer),
+            format!("{}|", edit.buffer),
             18.,
             LIGHT,
         );

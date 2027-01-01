@@ -159,7 +159,7 @@ pub(super) fn panel(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             8.,
             w - 44.,
             107.,
-            format!("{}▏", edit.buffer),
+            format!("{}|", edit.buffer),
             16.,
             LIGHT,
         );

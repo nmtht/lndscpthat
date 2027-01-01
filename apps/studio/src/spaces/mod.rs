@@ -1,5 +1,6 @@
 pub(crate) mod benchmark;
 mod catalog_editor;
+mod command_palette;
 mod concept_pattern;
 mod detail_scene;
 mod document;

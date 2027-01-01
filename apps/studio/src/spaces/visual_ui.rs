@@ -17,18 +17,18 @@ use project::{
     planting::{GroundCoverKind, PlantType},
 };
 
-const BG: Color = Color::srgb(0., 0., 0.);
-const PANEL: Color = Color::srgb(0.025, 0.025, 0.025);
-const ACTIVE: Color = Color::srgb(0.24, 0.24, 0.24);
-const LIGHT: Color = Color::WHITE;
-const MUTE: Color = Color::srgb(0.82, 0.82, 0.82);
+const BG: Color = Color::srgb(0.025, 0.025, 0.025);
+const PANEL: Color = Color::srgb(0.063, 0.063, 0.063);
+const ACTIVE: Color = Color::srgb(0.20, 0.20, 0.20);
+const LIGHT: Color = Color::srgb(0.965, 0.965, 0.965);
+const MUTE: Color = Color::srgb(0.73, 0.73, 0.73);
 const LIME: Color = Color::srgb(0.86, 0.86, 0.86);
 const AMBER: Color = Color::WHITE;
 const TEAL: Color = Color::srgb(0.63, 0.63, 0.63);
 #[derive(Component)]
 pub(super) struct WorkspaceRoot;
 #[derive(Resource)]
-pub(super) struct StudioFont(Handle<Font>);
+pub(super) struct StudioFont(Handle<Font>, Handle<Font>, Handle<Font>);
 #[derive(Clone, PartialEq)]
 pub(super) struct RenderKey {
     state: State,
@@ -41,8 +41,8 @@ pub(super) struct RenderKey {
 }
 
 pub(super) fn setup_font(commands: &mut Commands, fonts: &mut Assets<Font>) {
-    let font = crate::ui_font::load(fonts);
-    commands.insert_resource(StudioFont(font));
+    let (regular, medium, semibold) = crate::ui_font::inter(fonts);
+    commands.insert_resource(StudioFont(regular, medium, semibold));
 }
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
     Node {
@@ -57,14 +57,24 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
 struct Painter<'a, 'b, 'c> {
     cmd: &'a mut Commands<'b, 'c>,
     font: Handle<Font>,
+    medium: Handle<Font>,
+    semibold: Handle<Font>,
+    measured_parent: Option<Entity>,
+    measured_bottom: f32,
 }
 impl Painter<'_, '_, '_> {
+    fn measure(&mut self, parent: Entity, bottom: f32) {
+        if self.measured_parent == Some(parent) && bottom.is_finite() {
+            self.measured_bottom = self.measured_bottom.max(bottom);
+        }
+    }
     fn panel(&mut self, parent: Entity, r: Rect, color: Color, clip: bool) -> Entity {
+        self.measure(parent, r.max.y);
         self.cmd
             .spawn((
                 ChildOf(parent),
                 Node {
-                    border_radius: BorderRadius::all(px(8.)),
+                    border_radius: BorderRadius::all(px(6.)),
                     border: UiRect::all(px(1.)),
                     overflow: if clip {
                         Overflow::clip()
@@ -74,7 +84,7 @@ impl Painter<'_, '_, '_> {
                     ..rect(r.min.x, r.min.y, r.width(), r.height())
                 },
                 BackgroundColor(color),
-                BorderColor::all(Color::srgb(0.17, 0.17, 0.17)),
+                BorderColor::all(Color::srgb(0.18, 0.18, 0.18)),
             ))
             .id()
     }
@@ -90,12 +100,20 @@ impl Painter<'_, '_, '_> {
         size: f32,
         color: Color,
     ) {
+        self.measure(parent, y + h);
+        let font = if size >= 19. {
+            self.semibold.clone()
+        } else if size >= 16. {
+            self.medium.clone()
+        } else {
+            self.font.clone()
+        };
         self.cmd.spawn((
             ChildOf(parent),
             rect(x, y, w, h),
             Text::new(text),
             TextFont {
-                font: self.font.clone().into(),
+                font: font.into(),
                 font_size: FontSize::Px(size),
                 ..default()
             },
@@ -114,22 +132,43 @@ impl Painter<'_, '_, '_> {
         action: Action,
         on: bool,
     ) {
+        self.measure(parent, y + h);
+        let prominent = matches!(
+            action,
+            Action::ApplyText
+                | Action::PlantingConfirm
+                | Action::BrushApply
+                | Action::SourceCreateSite
+                | Action::Catalog(super::catalog_editor::Edit::Apply)
+        ) || on
+            && matches!(
+                action,
+                Action::Save | Action::DesignGraph(super::graph_editor::Edit::Apply)
+            );
         let p = self
             .cmd
             .spawn((
                 ChildOf(parent),
                 Node {
                     border_radius: BorderRadius::all(px(6.)),
-                    border: UiRect::all(px(if on { 1.5 } else { 1. })),
+                    border: UiRect::all(px(1.)),
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     ..rect(x, y, w, h)
                 },
-                BackgroundColor(if on { ACTIVE } else { BG }),
-                BorderColor::all(if on {
-                    Color::WHITE
+                BackgroundColor(if prominent {
+                    LIGHT
+                } else if on {
+                    ACTIVE
                 } else {
-                    Color::srgb(0.32, 0.32, 0.32)
+                    PANEL
+                }),
+                BorderColor::all(if prominent {
+                    LIGHT
+                } else if on {
+                    Color::srgb(0.58, 0.58, 0.58)
+                } else {
+                    Color::srgb(0.21, 0.21, 0.21)
                 }),
                 action,
             ))
@@ -138,16 +177,46 @@ impl Painter<'_, '_, '_> {
             ChildOf(p),
             Text::new(label),
             TextFont {
-                font: self.font.clone().into(),
+                font: self.medium.clone().into(),
                 font_size: FontSize::Px(
-                    ((w - 10.) / (label.chars().count().max(1) as f32 * 0.64)).clamp(10., 14.),
+                    ((w - 10.) / (label.chars().count().max(1) as f32 * 0.56)).clamp(11.5, 14.),
                 ),
                 ..default()
             },
-            TextColor(LIGHT),
+            TextColor(if prominent { BG } else { LIGHT }),
+        ));
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn disabled_button(&mut self, parent: Entity, x: f32, y: f32, w: f32, h: f32, label: &str) {
+        self.measure(parent, y + h);
+        let b = self
+            .cmd
+            .spawn((
+                ChildOf(parent),
+                Node {
+                    border_radius: BorderRadius::all(px(6.)),
+                    border: UiRect::all(px(1.)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..rect(x, y, w, h)
+                },
+                BackgroundColor(BG),
+                BorderColor::all(Color::srgb(0.16, 0.16, 0.16)),
+            ))
+            .id();
+        self.cmd.spawn((
+            ChildOf(b),
+            Text::new(label),
+            TextFont {
+                font: self.medium.clone().into(),
+                font_size: FontSize::Px(13.),
+                ..default()
+            },
+            TextColor(Color::srgb(0.48, 0.48, 0.48)),
         ));
     }
     fn block(&mut self, parent: Entity, x: f32, y: f32, w: f32, h: f32, color: Color) {
+        self.measure(parent, y + h);
         self.cmd
             .spawn((ChildOf(parent), rect(x, y, w, h), BackgroundColor(color)));
     }
@@ -326,37 +395,77 @@ fn rgb(t: [u8; 3], a: f32) -> Color {
 }
 
 fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
-    p.block(root, 0., 0., size.x, 82., PANEL);
-    p.text(root, 18., 12., 205., 25., "landscapethat!", 21., LIGHT);
-    let mut x = 217.;
-    for (name, space) in [
+    p.block(root, 0., 0., size.x, 116., PANEL);
+    p.block(root, 0., 47., size.x, 1., Color::srgb(0.18, 0.18, 0.18));
+    p.text(root, 16., 5., 200., 24., "landscapethat!", 18., LIGHT);
+    let project_name = e.path.file_name().unwrap_or_default().to_string_lossy();
+    let display = project_name
+        .trim_end_matches(".lndscp.json")
+        .trim_end_matches(".json");
+    let title = if display.chars().count() > 24 {
+        format!("{}…", display.chars().take(23).collect::<String>())
+    } else {
+        display.to_owned()
+    };
+    p.text(
+        root,
+        17.,
+        27.,
+        195.,
+        18.,
+        format!(
+            "{}{}",
+            title,
+            if e.doc.model.revision() != s.saved_revision {
+                "  •"
+            } else {
+                ""
+            }
+        ),
+        11.5,
+        MUTE,
+    );
+    let right = size.x - 388.;
+    let tab_x = ((size.x - 306.) * 0.5).min(right - 318.).max(228.);
+    let tabs = p.panel(root, bounds(tab_x, 7., 306., 34.), BG, true);
+    for (i, (name, space)) in [
         ("Видение", Space::Vision),
         ("Концепция", Space::Concept),
         ("Детали", Space::Detail),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p.button(
+            tabs,
+            3. + 100. * i as f32,
+            3.,
+            98.,
+            28.,
+            name,
+            Action::Tab(space),
+            e.doc.active == space,
+        );
+    }
+    let mut x = right;
+    for (label, action, w) in [
+        ("Открыть", Action::Open, 72.),
+        ("Отменить", Action::Undo, 77.),
+        ("Вернуть", Action::Redo, 70.),
+        ("Поиск", Action::PaletteOpen, 65.),
+        ("Сохранить", Action::Save, 84.),
     ] {
         p.button(
             root,
             x,
             7.,
-            100.,
+            w,
             34.,
-            name,
-            Action::Tab(space),
-            e.doc.active == space,
+            label,
+            action,
+            action == Action::Save && e.doc.model.revision() != s.saved_revision,
         );
-        x += 106.;
-    }
-    let x = (size.x - 386.).max(550.);
-    for (i, (label, action)) in [
-        ("Отменить", Action::Undo),
-        ("Вернуть", Action::Redo),
-        ("Сохранить", Action::Save),
-        ("Открыть", Action::Open),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        p.button(root, x + i as f32 * 94., 7., 90., 34., label, action, false);
+        x += w + 3.;
     }
     let tools: Vec<(&str, Action, bool)> = match e.doc.active {
         Space::Vision if s.source.open => vec![
@@ -411,7 +520,10 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             (
                 "Применить",
                 Action::DesignGraph(super::graph_editor::Edit::Apply),
-                false,
+                s.design.preview.as_ref().is_some_and(|p| {
+                    p.revision == e.doc.model.revision()
+                        && p.diff.added + p.diff.updated + p.diff.removed > 0
+                }),
             ),
             (
                 "Закрыть граф",
@@ -457,35 +569,96 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ),
         ],
     };
-    let desired = tools
+    // Separate creation/editing from navigation and commit actions: a quiet
+    // two-line shelf with predictable tool size rather than squeezing labels.
+    let secondary = |action: Action| {
+        matches!(
+            action,
+            Action::Fit
+                | Action::GroupMode
+                | Action::Snap
+                | Action::Finish
+                | Action::Previous
+                | Action::Next
+                | Action::DetailView(_)
+                | Action::DetailCamera
+                | Action::DetailOverview
+                | Action::ScheduleExport
+                | Action::DesignGraph(
+                    super::graph_editor::Edit::Fit
+                        | super::graph_editor::Edit::Plan(_)
+                        | super::graph_editor::Edit::Preview
+                        | super::graph_editor::Edit::Apply
+                        | super::graph_editor::Edit::Toggle
+                )
+        )
+    };
+    let (mut primary, mut secondary): (Vec<_>, Vec<_>) =
+        tools.into_iter().partition(|(_, a, _)| !secondary(*a));
+    // The inspector toggle reserves a distinct trailing slot on the first row.
+    let width = |label: &str| (label.chars().count() as f32 * 7.6 + 22.).max(38.) + 5.;
+    while primary
         .iter()
-        .map(|(name, _, _)| (name.chars().count() as f32 * 7.7 + 24.).max(40.) + 5.)
-        .sum::<f32>();
-    let scale = ((size.x - 32.) / desired).min(1.);
-    let mut x = 16.;
-    for (label, a, on) in tools {
-        let w = ((label.chars().count() as f32 * 7.7 + 24.).max(40.) + 5.) * scale - 5.;
-        p.button(root, x, 47., w, 30., label, a, on);
-        x += w + 5.;
+        .map(|(label, _, _)| width(label))
+        .sum::<f32>()
+        > size.x - 144.
+        && primary.len() > 1
+    {
+        if let Some(tool) = primary.pop() {
+            secondary.insert(0, tool);
+        }
     }
-    if size.x - x > 200. {
+    let mut end_x = 12.;
+    for (row, items) in [primary, secondary].into_iter().enumerate() {
+        let mut x = 12.;
+        for (label, action, on) in items {
+            let w = width(label) - 5.;
+            if action == Action::DesignGraph(super::graph_editor::Edit::Apply) && !on {
+                p.disabled_button(root, x, 55. + 32. * row as f32, w, 28., label);
+            } else {
+                p.button(root, x, 55. + 32. * row as f32, w, 28., label, action, on);
+            }
+            x += w + 5.;
+        }
+        if row == 1 {
+            end_x = x;
+        }
+    }
+    // A short contextual cue uses remaining space; never displaces tools.
+    if size.x - end_x > 220. {
+        let cue = match e.doc.active {
+            Space::Vision if s.source.open => "Исходные данные · DWG",
+            Space::Vision => "Идеи · связи · альбом",
+            Space::Concept if s.design.open => "Узлы · правила · результат",
+            Space::Concept => "Эскиз · композиция",
+            Space::Detail if s.detail_3d => "3D · окружение",
+            Space::Detail => "Объекты · спецификации",
+        };
         p.text(
             root,
-            size.x - 190.,
-            51.,
-            176.,
-            24.,
-            match e.doc.active {
-                Space::Vision if s.source.open => "ИСТОЧНИКИ / DWG",
-                Space::Vision => "ИДЕИ / СВЯЗИ / АЛЬБОМ",
-                Space::Concept if s.design.open => "ГРАФ / ПРАВИЛА",
-                Space::Concept => "ЭСКИЗ / КОМПОЗИЦИЯ",
-                Space::Detail => "ОБЪЕКТЫ / СПЕЦИФИКАЦИЯ",
-            },
+            end_x + 8.,
+            92.,
+            size.x - end_x - 20.,
+            20.,
+            cue,
             12.,
             MUTE,
         );
     }
+    p.button(
+        root,
+        size.x - 126.,
+        55.,
+        114.,
+        28.,
+        if s.inspector_collapsed {
+            "Свойства  ›"
+        } else {
+            "Скрыть  ‹"
+        },
+        Action::ToggleInspector,
+        s.inspector_collapsed,
+    );
 }
 fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2) {
     let model = &e.doc.model;
@@ -909,7 +1082,7 @@ fn source_inspector(
             8.,
             w - 44.,
             89.,
-            format!("{}▏", edit.buffer),
+            format!("{}|", edit.buffer),
             15.,
             LIGHT,
         );
@@ -2318,20 +2491,37 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
         ))),
         false,
     );
-    p.text(
-        parent,
-        14.,
-        12.,
-        w - 112.,
-        30.,
-        if space == Space::Concept {
-            "Замысел"
-        } else {
-            "Детали"
-        },
-        20.,
-        LIGHT,
-    );
+    let selected = s.choice_record(space).and_then(|id| m.record(id));
+    let heading = if space == Space::Concept && s.tool != Tool::Pick {
+        match s.tool {
+            Tool::Tree => "Деревья",
+            Tool::Shrub => "Кустарники",
+            Tool::Mass => "Массив",
+            Tool::Sketch => "Эскиз",
+            Tool::Path => "Дорожки",
+            Tool::Area => "Контуры",
+            Tool::Mask => "Маски",
+            Tool::Brush => "Кисть",
+            _ => "Инструмент",
+        }
+    } else {
+        match selected {
+            Some(Artifact::Symbol { .. }) => "Условный объект",
+            Some(Artifact::Surface { .. }) => "Область",
+            Some(Artifact::ConceptPath { .. }) => "Дорожка",
+            Some(Artifact::Plant { .. }) => "Растение",
+            Some(Artifact::Paving { .. }) => "Покрытие",
+            Some(Artifact::GroundCover { .. }) => "Почвопокровные",
+            _ => {
+                if space == Space::Concept {
+                    "Замысел"
+                } else {
+                    "Детали"
+                }
+            }
+        }
+    };
+    p.text(parent, 14., 12., w - 112., 30., heading, 17., LIGHT);
     if let Some(edit) = &s.editing
         && edit.kind == TextKind::ScheduleExport
     {
@@ -2343,7 +2533,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             8.,
             w - 44.,
             89.,
-            format!("{}▏", edit.buffer),
+            format!("{}|", edit.buffer),
             15.,
             LIGHT,
         );
@@ -2391,7 +2581,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             8.,
             w - 44.,
             90.,
-            format!("{}▏", edit.buffer),
+            format!("{}|", edit.buffer),
             16.,
             LIGHT,
         );
@@ -3583,6 +3773,102 @@ fn draw_detail_preview(
     }
 }
 
+fn draw_command_palette(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
+    p.block(root, 0., 0., size.x, size.y, Color::srgba(0., 0., 0., 0.68));
+    let w = size.x.min(580.) - 24.;
+    let h = 454.;
+    let modal = p.panel(
+        root,
+        bounds((size.x - w) * 0.5, ((size.y - h) * 0.5).max(24.), w, h),
+        PANEL,
+        true,
+    );
+    p.text(modal, 18., 13., w - 120., 30., "Команды", 21., LIGHT);
+    p.button(
+        modal,
+        w - 94.,
+        10.,
+        76.,
+        32.,
+        "Закрыть",
+        Action::PaletteClose,
+        false,
+    );
+    let query = p.panel(modal, bounds(16., 55., w - 32., 44.), BG, true);
+    if s.palette.query.is_empty() {
+        p.text(
+            query,
+            12.,
+            11.,
+            w - 58.,
+            25.,
+            "Найдите инструмент или действие…",
+            15.,
+            MUTE,
+        );
+    } else {
+        if s.palette.select_all {
+            p.block(query, 8., 7., w - 48., 29., ACTIVE);
+        }
+        p.text(
+            query,
+            12.,
+            11.,
+            w - 58.,
+            25.,
+            format!("{}|", s.palette.query),
+            15.,
+            LIGHT,
+        );
+    }
+    let entries = super::command_palette::entries(s, e);
+    if entries.is_empty() {
+        p.text(
+            modal,
+            18.,
+            121.,
+            w - 36.,
+            52.,
+            "Ничего не найдено. Попробуйте другое слово.",
+            15.,
+            MUTE,
+        );
+    }
+    for (i, entry) in entries.iter().enumerate().skip(s.palette.scroll).take(7) {
+        let y = 108. + (i - s.palette.scroll) as f32 * 43.;
+        let row = p.panel(
+            modal,
+            bounds(16., y, w - 32., 40.),
+            if s.palette.selected == i {
+                ACTIVE
+            } else {
+                PANEL
+            },
+            true,
+        );
+        if entry.enabled {
+            p.cmd.entity(row).insert(Action::PaletteChoose(i));
+        }
+        let fg = if entry.enabled { LIGHT } else { MUTE };
+        p.text(row, 10., 2., w - 148., 21., entry.label, 14., fg);
+        p.text(row, 10., 22., w - 148., 17., entry.detail, 11., MUTE);
+        p.text(row, w - 137., 10., 92., 22., entry.shortcut, 12., MUTE);
+    }
+    p.text(
+        modal,
+        18.,
+        417.,
+        w - 36.,
+        20.,
+        format!(
+            "{} команд  ·  ↑ ↓ выбор   Enter выполнить   Esc закрыть",
+            entries.len()
+        ),
+        12.,
+        MUTE,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     mut commands: Commands,
@@ -3598,7 +3884,7 @@ pub(super) fn draw(
     mut references: Local<ReferenceCache>,
 ) {
     let size = window.map_or(Vec2::new(1280., 800.), |w| Vec2::new(w.width(), w.height()));
-    let layout = Layout::new(size);
+    let layout = Layout::with_inspector(size, state.inspector_collapsed);
     if !state.views[e.doc.active as usize].initialized {
         state.fit(&e.doc.model, e.doc.active, layout.canvas.size());
     }
@@ -3644,10 +3930,28 @@ pub(super) fn draw(
     let mut p = Painter {
         cmd: &mut commands,
         font: font.0.clone(),
+        medium: font.1.clone(),
+        semibold: font.2.clone(),
+        measured_parent: None,
+        measured_bottom: 0.,
     };
     header(&mut p, root, &e, &state, size);
     let canvas = p.panel(root, layout.canvas, BG, true);
-    let inspector = p.panel(root, layout.inspector, PANEL, true);
+    let inspector = if state.inspector_collapsed {
+        None
+    } else {
+        let outer = p.panel(root, layout.inspector, PANEL, true);
+        // Only the inspector body scrolls. Clipped controls are excluded by input.
+        let inner = p
+            .cmd
+            .spawn((
+                ChildOf(outer),
+                rect(0., -state.inspector_scroll, layout.inspector.width(), 1.),
+            ))
+            .id();
+        p.measured_parent = Some(inner);
+        Some((outer, inner))
+    };
     if e.doc.active == Space::Concept && state.design.open {
         if state.design.plan {
             draw_plan(
@@ -3662,14 +3966,16 @@ pub(super) fn draw(
         } else {
             design_graph_ui::draw_graph(&mut p, canvas, &e, &state, layout.canvas.size());
         }
-        design_graph_ui::inspector(
-            &mut p,
-            inspector,
-            &e,
-            &state,
-            layout.inspector.width(),
-            layout.inspector.height(),
-        );
+        if let Some((_, inner)) = inspector {
+            design_graph_ui::inspector(
+                &mut p,
+                inner,
+                &e,
+                &state,
+                layout.inspector.width(),
+                layout.inspector.height(),
+            );
+        }
     } else if e.doc.active == Space::Vision && state.source.open {
         draw_sources(
             &mut p,
@@ -3679,24 +3985,28 @@ pub(super) fn draw(
             layout.canvas.size(),
             &references,
         );
-        source_inspector(
-            &mut p,
-            inspector,
-            &e,
-            &state,
-            layout.inspector.width(),
-            &references,
-        );
+        if let Some((_, inner)) = inspector {
+            source_inspector(
+                &mut p,
+                inner,
+                &e,
+                &state,
+                layout.inspector.width(),
+                &references,
+            );
+        }
     } else if e.doc.active == Space::Vision {
         draw_vision(&mut p, canvas, &e, &state, layout.canvas.size());
-        vision_inspector(
-            &mut p,
-            inspector,
-            &e,
-            &state,
-            layout.inspector.width(),
-            layout.inspector.height(),
-        );
+        if let Some((_, inner)) = inspector {
+            vision_inspector(
+                &mut p,
+                inner,
+                &e,
+                &state,
+                layout.inspector.width(),
+                layout.inspector.height(),
+            );
+        }
     } else {
         if e.doc.active == Space::Detail && state.detail_3d {
             draw_detail_preview(
@@ -3718,43 +4028,74 @@ pub(super) fn draw(
                 &references,
             );
         }
-        plan_inspector(
-            &mut p,
-            inspector,
-            &e,
-            &state,
-            layout.inspector.width(),
-            layout.inspector.height(),
-        );
+        if let Some((_, inner)) = inspector {
+            plan_inspector(
+                &mut p,
+                inner,
+                &e,
+                &state,
+                layout.inspector.width(),
+                layout.inspector.height(),
+            );
+        }
     }
-    p.block(root, 0., size.y - 35., size.x, 35., PANEL);
+    if let Some((outer, inner)) = inspector {
+        let max = (p.measured_bottom + 12. - layout.inspector.height()).max(0.);
+        state.inspector_scroll_max = max;
+        state.inspector_scroll = state.inspector_scroll.clamp(0., max);
+        p.cmd.entity(inner).insert(rect(
+            0.,
+            -state.inspector_scroll,
+            layout.inspector.width(),
+            (p.measured_bottom + 12.).max(layout.inspector.height()),
+        ));
+        p.measured_parent = None;
+        if max > 0. {
+            let h = layout.inspector.height();
+            let thumb = (h * h / (h + max)).max(24.);
+            let top = (h - thumb - 8.).max(0.) * (state.inspector_scroll / max);
+            p.block(
+                outer,
+                layout.inspector.width() - 5.,
+                4. + top,
+                2.,
+                thumb,
+                Color::srgb(0.43, 0.43, 0.43),
+            );
+        }
+    } else {
+        state.inspector_scroll_max = 0.;
+    }
+    let footer = p.panel(root, bounds(0., size.y - 28., size.x, 28.), PANEL, true);
     p.text(
-        root,
-        16.,
-        size.y - 27.,
-        size.x * 0.68,
-        26.,
+        footer,
+        12.,
+        3.,
+        size.x - 224.,
+        24.,
         e.status.clone(),
-        14.,
+        12.,
         LIGHT,
     );
     p.text(
-        root,
-        size.x * 0.70,
-        size.y - 28.,
-        size.x * 0.29,
-        25.,
+        footer,
+        size.x - 204.,
+        5.,
+        192.,
+        20.,
         format!(
-            "{} · версия {}{}",
-            e.path.file_name().unwrap_or_default().to_string_lossy(),
+            "Версия {}{}   ·   Ctrl/⌘ K",
             e.doc.model.revision(),
             if e.doc.model.revision() != state.saved_revision {
-                " *"
+                " •"
             } else {
                 ""
             }
         ),
-        13.,
+        12.,
         MUTE,
     );
+    if state.palette.open {
+        draw_command_palette(&mut p, root, &e, &state, size);
+    }
 }
