@@ -1,6 +1,6 @@
 //! Small rain sheen patches on actual surveyed draped paths. No fluid, drainage
 //! or flood inference: skip steep/uncovered spots and never modify the document.
-use super::{DetailMesh, LAYER, TerrainFrame};
+use super::{DetailMesh, LAYER, TerrainFrame, canonical};
 use crate::grove::ProjectRainPatch;
 use bevy::{
     asset::RenderAssetUsages, camera::visibility::RenderLayers, mesh::Indices, prelude::*,
@@ -54,6 +54,7 @@ pub(super) fn spawn(
     paths: &[(EntityId, PathDesign)],
     terrain: &TerrainFrame,
     anchor: Point2,
+    canonical: &canonical::Frame,
 ) -> usize {
     let water = materials.add(StandardMaterial {
         base_color: Color::linear_rgba(0.09, 0.12, 0.13, 0.62),
@@ -65,6 +66,7 @@ pub(super) fn spawn(
         ..default()
     });
     let mut count = 0;
+    let mut used = Vec::<(Point2, f64)>::new();
     for (id, path) in paths {
         for (i, s) in path.axis.windows(2).enumerate() {
             if count >= 32 {
@@ -82,7 +84,27 @@ pub(super) fn spawn(
                 let dy = (s[1].y - s[0].y) / len;
                 let lateral = path.width * 0.11 * (if (i + j) % 2 == 0 { 1. } else { -1. });
                 let at = s[0].offset(dx * t * len - dy * lateral, dy * t * len + dx * lateral);
+                if canonical.is_path(*id) {
+                    // A legacy compatibility axis is only a weather candidate.
+                    // Actual footprint ownership/holes govern whether every
+                    // point of the cosmetic patch lies on the material union.
+                    if !canonical.path_contains(at, 0.)
+                        || (0..24).any(|k| {
+                            let a = k as f64 * std::f64::consts::TAU / 24.;
+                            !canonical.path_contains(
+                                at.offset(r * 1.05 * a.cos(), r * 1.05 * a.sin()),
+                                0.,
+                            )
+                        })
+                        || used.iter().any(|(p, old_r)| p.distance(at) < r + old_r)
+                    {
+                        continue;
+                    }
+                }
                 if let Some((mesh, pos)) = spot(terrain, anchor, at, r) {
+                    if canonical.is_path(*id) {
+                        used.push((at, r));
+                    }
                     commands.spawn((
                         Name::new(format!("Project path {id} wet sheen")),
                         DetailMesh,

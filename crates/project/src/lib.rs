@@ -4,6 +4,7 @@ pub mod catalog;
 mod concept_path;
 pub mod design_graph;
 pub mod design_patterns;
+pub mod geometry_v2;
 pub mod guided_generator;
 pub mod organic_patterns;
 pub use concept_path::{ConceptPath, ConceptPathDraft};
@@ -38,7 +39,8 @@ use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 pub use workflow::Artifact;
 
-pub const SCHEMA_VERSION: u32 = 15;
+pub const LEGACY_SCHEMA_MAX: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 16;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -84,6 +86,8 @@ pub struct ProjectFile {
     vision: VisionLayout,
     #[serde(default, skip_serializing_if = "design_graph::DesignGraph::is_empty")]
     design_graph: design_graph::DesignGraph,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    geometry_v2: Option<geometry_v2::GeometryV2>,
 }
 fn unique_entities<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -114,6 +118,7 @@ pub enum ProjectError {
     InvalidGeometry(GeometryError),
     InvalidMetadata,
     InvalidSite(String),
+    GeometryV2(String),
     UnsupportedVersion(u32),
     Missing(EntityId),
     IdExhausted,
@@ -122,6 +127,9 @@ pub enum ProjectError {
 }
 impl fmt::Display for ProjectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::GeometryV2(message) = self {
+            return f.write_str(message);
+        }
         write!(f, "{self:?}")
     }
 }
@@ -165,6 +173,11 @@ pub enum Command {
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Edit {
+    GeometryV2 {
+        before: Box<geometry_v2::GeometryPatch>,
+        after: Box<geometry_v2::GeometryPatch>,
+        id: EntityId,
+    },
     Batch(Vec<Edit>),
     DesignGraph {
         before: Box<design_graph::GraphPatch>,
@@ -235,6 +248,7 @@ impl Project {
             records: vec![],
             vision: VisionLayout::default(),
             design_graph: design_graph::DesignGraph::default(),
+            geometry_v2: None,
         };
         Self::from_file(file)
     }
@@ -257,6 +271,10 @@ impl Project {
         file.validate_records()?;
         if !file.design_graph.valid_in(&file) {
             return Err(ProjectError::InvalidMetadata);
+        }
+        if let Some(mut canonical) = file.geometry_v2.take() {
+            canonical.hydrate_validate(&file)?;
+            file.geometry_v2 = Some(canonical);
         }
         file.sync_schema();
         for e in file.entities.values() {
@@ -335,12 +353,15 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=15) {
+        if !(1..=u64::from(SCHEMA_VERSION)).contains(&version) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
         }
         let mut file: ProjectFile = serde_json::from_str(s)?;
+        if (file.schema_version == SCHEMA_VERSION) != file.geometry_v2.is_some() {
+            return Err(ProjectError::InvalidMetadata);
+        }
         if file.schema_version == 1 && file.site.is_some() {
             return Err(ProjectError::InvalidMetadata);
         }
@@ -394,6 +415,15 @@ impl Project {
     fn apply_edit(&mut self, edit: &Edit, forward: bool, rev: u64) -> Delta {
         self.revision = rev;
         match edit {
+            Edit::GeometryV2 { before, after, id } => {
+                (if forward { after } else { before }).apply(&mut self.file);
+                Delta {
+                    revision: rev,
+                    id: *id,
+                    entity: self.get(*id).cloned(),
+                    site_changed: true,
+                }
+            }
             Edit::Batch(edits) => {
                 let mut last = Delta {
                     revision: rev,
@@ -539,6 +569,18 @@ impl Project {
         }
     }
     pub fn execute(&mut self, cmd: Command) -> Result<Delta, ProjectError> {
+        if self.file.geometry_v2.is_some() {
+            match &cmd {
+                Command::CreateConceptPath(_)
+                | Command::CreateConceptSurface(_)
+                | Command::CreateDetailedPaving(_)
+                | Command::CreateGroundCover(_) => return self.execute_legacy_create_v2(cmd),
+                Command::SetSite(site) if self.file.site.is_none() && site.is_some() => {
+                    return self.execute_legacy_create_v2(cmd);
+                }
+                _ => self.guard_v2_legacy_command(&cmd)?,
+            }
+        }
         let rev = self.next_revision()?;
         let edit = match cmd {
             Command::Batch(commands) => {

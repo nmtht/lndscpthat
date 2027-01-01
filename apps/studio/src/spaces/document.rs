@@ -27,6 +27,28 @@ impl Document {
             drafts: Default::default(),
         })
     }
+    /// Only the native editor creates V2 documents. Legacy diagnostic entry
+    /// points deliberately continue using the original schema.
+    pub fn new_v2() -> Result<Self, String> {
+        Ok(Self {
+            model: Project::new_v2(
+                Crs::Local {
+                    name: "Local metres".into(),
+                },
+                Point2::default(),
+            )
+            .map_err(|e| e.to_string())?,
+            active: Space::Vision,
+            drafts: Default::default(),
+        })
+    }
+    pub fn open_native(path: &Path) -> Result<Self, String> {
+        match std::fs::metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::new_v2(),
+            Err(e) => Err(e.to_string()),
+            Ok(_) => Self::open(path),
+        }
+    }
     pub fn open(path: &Path) -> Result<Self, String> {
         let model = match std::fs::read_to_string(path) {
             Ok(data) => Project::from_json(&data).map_err(|e| e.to_string())?,

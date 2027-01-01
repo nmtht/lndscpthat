@@ -1,0 +1,190 @@
+{
+  "status": "INCOMPLETE_OR_FAIL",
+  "counts": {
+    "NOT_RUN": 34,
+    "PASS": 3
+  },
+  "results": [
+    {
+      "case": "X-two-materials",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "X-tie-lower-ID",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "T-endpoint-on-segment",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "Y-unequal-width",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "loop-with-hole",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "right-angle-true-miter",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "acute-turn-bevel",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "U-tight-self-union",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "exact-reversal-retraced-strip",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "collinear-overlap",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "tangent-touch",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "variable-width-straight",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "variable-width-turn",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "explicit-site-hole",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "concave-site-hole",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "X-10m-origin-0-0",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "X-10m-origin-500000-6000000",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "X-30m-origin-0-0",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "X-30m-origin-500000-6000000",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "X-300m-origin-0-0",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "X-300m-origin-500000-6000000",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "X-300m-project-realistic-width-origin-0-0",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "X-300m-project-realistic-width-origin-500000-6000000",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "analytic-quarter-arc",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "analytic-cubic",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "duplicate-point",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "short-edge-0.5mm",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "negative-width",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "unordered-width-knots",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "closed-width-seam-mismatch",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "open-end-closed-flag",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "self-crossing-region",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "outer-touching-hole",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "touching-holes",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "flat",
+      "coverage": {
+        "area_reference": 16.0,
+        "area_native": 16.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "actual_surface_area_m2": 16.0,
+      "max_elevation_residual_m": 0.0,
+      "mesh_triangles": 6,
+      "status": "PASS"
+    },
+    {
+      "case": "sloped",
+      "coverage": {
+        "area_reference": 16.0,
+        "area_native": 16.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "actual_surface_area_m2": 16.39512122553535,
+      "max_elevation_residual_m": 0.0,
+      "mesh_triangles": 6,
+      "status": "PASS"
+    },
+    {
+      "case": "piecewise-linear-TIN-crease",
+      "coverage": {
+        "area_reference": 16.0,
+        "area_native": 16.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "actual_surface_area_m2": 16.961121532850342,
+      "max_elevation_residual_m": 0.0,
+      "mesh_triangles": 14,
+      "status": "PASS"
+    }
+  ]
+}

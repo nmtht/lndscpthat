@@ -201,8 +201,10 @@ impl ProjectFile {
     }
     // Preserve older wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.needs_v15() {
+        self.schema_version = if self.geometry_v2.is_some() {
             SCHEMA_VERSION
+        } else if self.needs_v15() {
+            LEGACY_SCHEMA_MAX
         } else if self.design_graph.needs_v14() {
             14
         } else if self.needs_v13() {

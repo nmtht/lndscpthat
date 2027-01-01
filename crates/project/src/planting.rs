@@ -406,6 +406,9 @@ impl Project {
         mask: EntityId,
         settings: ProposalSettings,
     ) -> Result<PlantingProposal, String> {
+        if self.geometry_v2_view().is_some() {
+            return Err("Предпросмотр старого генератора посадок недоступен для Geometry 2.0 до P3; ручные растения сохранены".into());
+        }
         if !settings.spacing_m.is_finite()
             || !(1. ..=30.).contains(&settings.spacing_m)
             || !(0. ..=1.).contains(&settings.density)
@@ -537,6 +540,11 @@ impl Project {
         &mut self,
         proposal: &PlantingProposal,
     ) -> Result<crate::Delta, ProjectError> {
+        if self.geometry_v2_view().is_some() {
+            return Err(ProjectError::GeometryV2(
+                "Применение старой генерации посадок Geometry 2.0 ожидает P3".into(),
+            ));
+        }
         if proposal.revision != self.revision()
             || self
                 .propose_planting(proposal.mask, proposal.settings)

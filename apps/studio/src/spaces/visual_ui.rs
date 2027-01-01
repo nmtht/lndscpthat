@@ -41,6 +41,7 @@ pub(super) struct StudioFont(Handle<Font>, Handle<Font>, Handle<Font>);
 pub(super) struct RenderKey {
     state: State,
     terrain_info: (bool, usize),
+    coverage: (f64, f64, f64),
     navigation_free: bool,
     space: Space,
     revision: u64,
@@ -2281,6 +2282,7 @@ fn vision_inspector(
             TextKind::ScheduleExport => "Путь ведомости",
             TextKind::PathWidthNumber => "Ширина дорожки",
             TextKind::ContourCoordinate(..) => "Координаты контура",
+            TextKind::Geometry(..) => "Geometry 2.0",
             TextKind::PathLabel(..) => "Название дорожки",
             TextKind::PlantText(..) => "Свойства растения",
             TextKind::CatalogField(..) => "Свойства карточки",
@@ -2854,9 +2856,320 @@ fn paving_inspector(
         }
     }
 }
+fn p2_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32) -> bool {
+    use visual::geometry_author::{self as ga, Action as G, Field, Handle};
+    if !ga::enabled(s, e)
+        || e.doc.active == Space::Vision
+        || s.library.open
+        || s.catalog.open
+        || s.design.open
+        || s.guided.open
+    {
+        return false;
+    }
+    let edit = |p: &mut Painter, y, label, a| full(p, parent, w, y, label, Action::Geometry(a));
+    if let Some(t) = &s.editing
+        && let TextKind::Geometry(field) = t.kind
+    {
+        p.text(
+            parent,
+            14.,
+            12.,
+            w - 28.,
+            30.,
+            "Геометрия · точный ввод",
+            20.,
+            LIGHT,
+        );
+        label(
+            p,
+            parent,
+            w,
+            52.,
+            match field {
+                Field::Width(..) => "Ширина (м, см, мм)",
+                Field::Coordinates(..) => "X;Y, м · @dx;dy",
+                Field::Material(..) => "Концептуальный материал",
+            },
+        );
+        let field = p.panel(parent, bounds(14., 82., w - 28., 105.), BG, true);
+        p.text(
+            field,
+            8.,
+            8.,
+            w - 44.,
+            90.,
+            format!("{}|", t.buffer),
+            16.,
+            LIGHT,
+        );
+        full(p, parent, w, 200., "Применить", Action::ApplyText);
+        full(p, parent, w, 242., "Отмена", Action::CancelText);
+        return true;
+    }
+    if s.editing.is_some() {
+        return false;
+    }
+    if matches!(s.tool, Tool::Path | Tool::Area | Tool::Mask) {
+        p.text(
+            parent,
+            14.,
+            12.,
+            w - 28.,
+            30.,
+            if s.author.hole.is_some() {
+                "Отверстие"
+            } else if s.tool == Tool::Path {
+                "Дорожка"
+            } else {
+                "Область"
+            },
+            20.,
+            LIGHT,
+        );
+        if s.tool == Tool::Path {
+            label(
+                p,
+                parent,
+                w,
+                54.,
+                format!("Сегмент: {}", ga::mode_label(s.author.mode)),
+            );
+            label(p, parent, w, 82., format!("Ширина: {:.2} м", s.path_width));
+            full(p, parent, w, 112., "Точная ширина…", Action::EditPathWidth);
+            p.text(
+                parent,
+                14.,
+                160.,
+                w - 28.,
+                100.,
+                match s.author.mode {
+                    ga::Mode::Line => {
+                        "Клик: конец прямой. Можно переключить тип следующего сегмента."
+                    }
+                    ga::Mode::Arc => "После начала: точка на дуге, затем конец.",
+                    ga::Mode::Cubic => "После начала: первая ручка, вторая ручка, затем конец.",
+                },
+                14.,
+                MUTE,
+            );
+        } else {
+            p.text(parent,14.,54.,w-28.,95.,if s.author.hole.is_some(){"Задайте кольцо целиком внутри области. Касание границы и других отверстий запрещено."}else{"Кликайте вершины границы по участку. Замыкание прямым ребром выполняется при подтверждении."},14.,MUTE);
+        }
+        let y = if s.tool == Tool::Path { 270. } else { 160. };
+        p.text(parent,14.,y,w-28.,120.,s.author.error.as_deref().unwrap_or("Enter — готово · Backspace — последняя точка/сегмент · Esc — отмена. Камера свободна."),14.,if s.author.error.is_some(){Color::srgb(0.96,0.27,0.28)}else{MUTE});
+        return true;
+    }
+    let Some(v) = e.doc.model.geometry_v2_view() else {
+        return false;
+    };
+    let Some(id) = ga::selected(v, s, e.doc.active) else {
+        return false;
+    };
+    if s.tool != Tool::Pick {
+        return false;
+    }
+    p.text(
+        parent,
+        14.,
+        12.,
+        w - 28.,
+        30.,
+        if v.path(id).is_some() {
+            "Дорожка · Geometry 2.0"
+        } else {
+            "Область · Geometry 2.0"
+        },
+        19.,
+        LIGHT,
+    );
+    if let Some((_, h)) = s.author.selected.filter(|(i, _)| *i == id) {
+        label(p, parent, w, 52., ga::handle_name(h));
+        if let Some(at) = ga::handle_at(v, id, h) {
+            label(p, parent, w, 80., format!("X {:.3} м", at.x));
+            label(p, parent, w, 104., format!("Y {:.3} м", at.y));
+        }
+        let mut y = 138.;
+        if matches!(h, Handle::Width(_)) {
+            edit(p, y, "Ширина…", G::Width);
+            y += 42.;
+        } else if !matches!(h, Handle::Mid(_) | Handle::RingMid(..)) {
+            edit(p, y, "Координаты…", G::Coordinates);
+            y += 42.;
+        }
+        if matches!(
+            h,
+            Handle::Mid(_) | Handle::ArcBulge(_) | Handle::RingMid(..)
+        ) {
+            edit(p, y, "Вставить вершину", G::Insert);
+            y += 42.;
+        }
+        if ga::can_delete(v, id, h) {
+            edit(p, y, "Удалить вершину", G::Delete);
+            y += 42.;
+        }
+        edit(p, y, "← Свойства объекта", G::Back);
+        let err = s
+            .author
+            .drag
+            .as_ref()
+            .and_then(|d| d.ghost.error.as_deref());
+        p.text(
+            parent,
+            14.,
+            y + 52.,
+            w - 28.,
+            100.,
+            err.unwrap_or(
+                "Ручка относится к авторской геометрии, а не к вершинам визуальной сетки.",
+            ),
+            13.,
+            if err.is_some() {
+                Color::srgb(0.96, 0.27, 0.28)
+            } else {
+                MUTE
+            },
+        );
+        return true;
+    }
+    let mut y = 54.;
+    let material = if let Some(path) = v.path(id) {
+        let flat =
+            geometry::v2::flatten(&path.curve, &geometry::v2::GeometryPolicy::default()).ok();
+        let area: f64 = v
+            .network
+            .faces
+            .iter()
+            .filter(|f| f.owner_object_id == id)
+            .map(|f| f.area_m2)
+            .sum();
+        label(
+            p,
+            parent,
+            w,
+            y,
+            format!(
+                "Длина оси: {:.2} м",
+                flat.as_ref().map_or(0., |f| f.sampled_length_m)
+            ),
+        );
+        y += 26.;
+        label(p, parent, w, y, format!("Площадь доли: {:.2} м²", area));
+        y += 28.;
+        label(
+            p,
+            parent,
+            w,
+            y,
+            format!("Ширина: {} сеч.", path.width.knots.len()),
+        );
+        y += 26.;
+        edit(p, y, "Ширина начала…", G::Width);
+        y += 42.;
+        if !path.width.knots.iter().any(|k| k.station == 0.5) {
+            edit(p, y, "Среднее сечение +", G::AddWidth);
+            y += 42.;
+        }
+        label(p, parent, w, y, format!("Приоритет: {}", path.priority));
+        y += 28.;
+        p.button(
+            parent,
+            14.,
+            y,
+            (w - 32.) / 2.,
+            32.,
+            "−",
+            Action::Geometry(G::Priority(-1)),
+            false,
+        );
+        p.button(
+            parent,
+            w / 2. + 2.,
+            y,
+            (w - 32.) / 2.,
+            32.,
+            "+",
+            Action::Geometry(G::Priority(1)),
+            false,
+        );
+        y += 42.;
+        &path.material
+    } else {
+        let r = v.region(id).unwrap();
+        label(p, parent, w, y, format!("Площадь: {:.2} м²", r.area_m2));
+        y += 26.;
+        label(
+            p,
+            parent,
+            w,
+            y,
+            format!("Отверстий: {}", r.region.holes.len()),
+        );
+        y += 28.;
+        edit(p, y, "Добавить отверстие", G::Hole);
+        y += 42.;
+        edit(
+            p,
+            y,
+            if v.site_region == Some(id) {
+                "Снять границу участка"
+            } else {
+                "Назначить границей"
+            },
+            G::Site,
+        );
+        y += 42.;
+        edit(
+            p,
+            y,
+            if v.exclusions.contains(&id) {
+                "Снять исключение"
+            } else {
+                "Исключить из дорожек"
+            },
+            G::Exclusion,
+        );
+        y += 42.;
+        &r.material
+    };
+    let material_name = match material {
+        project::geometry_v2::MaterialRef::LegacyUnknown => "Не задан".into(),
+        project::geometry_v2::MaterialRef::Conceptual { name } => name.clone(),
+        project::geometry_v2::MaterialRef::Catalog { id } => format!("Каталог №{id}"),
+    };
+    p.text(
+        parent,
+        14.,
+        y,
+        w - 28.,
+        34.,
+        format!("Материал: {material_name}"),
+        14.,
+        LIGHT,
+    );
+    y += 38.;
+    edit(p, y, "Материал…", G::Material);
+    y += 42.;
+    if s.author.pick_revision == Some(e.doc.model.revision())
+        && s.author.pick_candidates.len() > 1
+        && s.author.pick_candidates.contains(&id)
+    {
+        edit(p, y, "Другой объект стыка", G::NextCandidate);
+        y += 42.;
+    }
+    if ga::can_delete_author(s, e) {
+        edit(p, y, "Удалить объект", G::DeleteAuthor);
+        y += 42.;
+    }
+    p.text(parent,14.,y,w-28.,90.,"Выберите ручку в 3D или сверху. Материал концептуальный; приоритет определяет пересечение дорожек.",13.,MUTE);
+    true
+}
 fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32, _h: f32) {
     let space = e.doc.active;
     let m = &e.doc.model;
+    if p2_inspector(p, parent, e, s, w) {
+        return;
+    }
     if s.library.open {
         asset_library_ui::panel(p, parent, e, s, w);
         return;
@@ -4141,6 +4454,8 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
 }
 
 /// Native scene viewport. Image is aspect-fit to its fixed render target, never stretched.
+// The two measured status inputs are independent of editor UI state.
+#[allow(clippy::too_many_arguments)]
 fn draw_detail_preview(
     p: &mut Painter,
     parent: Entity,
@@ -4149,6 +4464,7 @@ fn draw_detail_preview(
     size: Vec2,
     image: Handle<Image>,
     terrain_info: (bool, usize),
+    coverage: (f64, f64, f64),
 ) {
     let viewport = visual::scene_rect(s, size);
     let width = viewport.width();
@@ -4188,7 +4504,9 @@ fn draw_detail_preview(
                 "без съёмки · плоскость"
             },
             if terrain_info.1 > 0 {
-                if compact {
+                if !terrain_info.0 {
+                    format!(" · не отображено: {}", terrain_info.1)
+                } else if compact {
                     format!(" · вне TIN: {}", terrain_info.1)
                 } else {
                     format!(" · вне поверхности: {}", terrain_info.1)
@@ -4200,6 +4518,42 @@ fn draw_detail_preview(
         13.,
         LIGHT,
     );
+    if s.scene_primary && e.doc.model.geometry_v2_view().is_some() && coverage.0 > 0. {
+        let warning = coverage.2 > 0.0001;
+        let width = (controls_width - 20.).min(480.);
+        let badge = p.panel(
+            parent,
+            bounds(10., 40., width, 28.),
+            if warning {
+                Color::srgba(0.25, 0.07, 0.035, 0.95)
+            } else {
+                Color::srgba(0., 0., 0., 0.84)
+            },
+            true,
+        );
+        let text = if warning {
+            format!(
+                "Не отображено: {:.3} м² · план {:.2} м²",
+                coverage.2, coverage.0
+            )
+        } else {
+            format!("Сеть дорожек: {:.2} м² · без двойного учёта", coverage.0)
+        };
+        p.text(
+            badge,
+            8.,
+            5.,
+            width - 16.,
+            23.,
+            text,
+            if compact { 12. } else { 13. },
+            if warning {
+                Color::srgb(1., 0.82, 0.66)
+            } else {
+                LIGHT
+            },
+        );
+    }
     if s.shared_scene {
         let hint_w = (controls_width - 20.).min(580.);
         let hint_y = viewport.max.y - 32.;
@@ -4494,17 +4848,22 @@ fn draw_command_palette(p: &mut Painter, root: Entity, e: &Editor, s: &State, si
 pub(super) struct SceneOverlayKey {
     frame: Rect,
     grips: Vec<(Grip, Vec2)>,
+    typed_grips: Vec<(visual::geometry_author::Handle, Vec2)>,
+    typed_selected: Option<visual::geometry_author::Handle>,
     selected: Option<Grip>,
     segments: Vec<(Vec2, Vec2)>,
     dots: Vec<Vec2>,
     snap: Option<Vec2>,
+    snap_label: Option<&'static str>,
     invalid: bool,
+    error: Option<String>,
 }
 fn scene_overlay_key(
     e: &Editor,
     s: &State,
     projection: &super::detail_scene::DetailProjection,
     layout: Layout,
+    memo: &mut visual::geometry_author::GhostMemo,
 ) -> Option<SceneOverlayKey> {
     if !s.scene_visible(e.doc.active) || s.session.blocks_scene() || s.palette.open {
         return None;
@@ -4522,12 +4881,72 @@ fn scene_overlay_key(
             .into_iter()
             .map(|(g, pt)| (g, pt - viewport.min))
             .collect(),
+        typed_grips: vec![],
+        typed_selected: None,
         selected: s.contour_grip.map(|(_, g)| g),
         segments: vec![],
         dots: vec![],
         snap: None,
+        snap_label: None,
         invalid: false,
+        error: None,
     };
+    if visual::geometry_author::enabled(s, e) {
+        use visual::geometry_author as ga;
+        key.typed_grips = ga::screen_grips(s, e, projection, viewport)
+            .into_iter()
+            .map(|(h, pt)| (h, pt - viewport.min))
+            .collect();
+        key.typed_selected = s.author.selected.map(|(_, h)| h);
+        if s.author.active() && matches!(s.tool, Tool::Path | Tool::Area | Tool::Mask | Tool::Pick)
+        {
+            let ghost = memo.get(s, e, projection, viewport);
+            key.error = ghost.error.clone().or_else(|| s.author.error.clone());
+            key.invalid = key.error.is_some();
+            key.snap = ghost.snap.and_then(to_screen);
+            key.snap_label = ghost.snap_label;
+            key.dots = ghost.dots.into_iter().filter_map(to_screen).collect();
+            for (points, closed) in ghost.rings {
+                // Accumulate tiny screen edges instead of dropping disconnected chords.
+                let mut last: Option<Vec2> = None;
+                let mut previous: Option<Vec2> = None;
+                for pt in &points {
+                    if let Some(at) = to_screen(*pt) {
+                        if let Some(a) = last {
+                            if a.distance(at) >= 0.65 {
+                                key.segments.push((a, at));
+                                last = Some(at);
+                            }
+                        } else {
+                            last = Some(at);
+                        }
+                        previous = Some(at);
+                    } else {
+                        if let (Some(a), Some(b)) = (last, previous)
+                            && a != b
+                        {
+                            key.segments.push((a, b));
+                        }
+                        last = None;
+                        previous = None;
+                    }
+                }
+                if let (Some(a), Some(b)) = (last, previous)
+                    && a != b
+                {
+                    key.segments.push((a, b));
+                }
+                if closed
+                    && points.len() >= 3
+                    && let (Some(a), Some(b)) =
+                        (to_screen(*points.last().unwrap()), to_screen(points[0]))
+                {
+                    key.segments.push((a, b));
+                }
+            }
+            return Some(key);
+        }
+    }
     let mut points = Vec::new();
     let mut closed = false;
     if let Some(d) = &s.contour_drag {
@@ -4584,7 +5003,11 @@ fn scene_overlay_key(
     {
         key.segments.push((a, b));
     }
-    if key.grips.is_empty() && key.segments.is_empty() && key.dots.is_empty() {
+    if key.grips.is_empty()
+        && key.typed_grips.is_empty()
+        && key.segments.is_empty()
+        && key.dots.is_empty()
+    {
         return None;
     }
     Some(key)
@@ -4633,6 +5056,25 @@ fn sync_scene_overlay(
         measured_parent: None,
         measured_bottom: 0.,
     };
+    if let Some(error) = &key.error {
+        let width = (key.frame.width() - 32.).min(420.);
+        let panel = p.panel(
+            root,
+            bounds(16., 16., width, 52.),
+            Color::srgba(0.16, 0.035, 0.035, 0.93),
+            true,
+        );
+        p.text(
+            panel,
+            10.,
+            6.,
+            width - 20.,
+            40.,
+            error,
+            13.,
+            Color::srgb(1., 0.75, 0.75),
+        );
+    }
     for &(a, b) in &key.segments {
         p.line(root, a, b, 4.5, Color::srgba(0., 0., 0., 0.75));
         p.line(root, a, b, 2.3, color);
@@ -4642,6 +5084,9 @@ fn sync_scene_overlay(
     }
     if let Some(at) = key.snap {
         p.circle(root, at, 10., Color::srgba(0., 0., 0., 0.), color, 2.);
+        if let Some(label) = key.snap_label {
+            p.text(root, at.x + 13., at.y - 15., 120., 24., label, 12., color);
+        }
     }
     for &(grip, at) in &key.grips {
         let chosen = key.selected == Some(grip);
@@ -4651,6 +5096,28 @@ fn sync_scene_overlay(
         if grip.kind == GripKind::Edge {
             p.line(root, at - Vec2::X * 3.5, at + Vec2::X * 3.5, 1.6, ink);
             p.line(root, at - Vec2::Y * 3.5, at + Vec2::Y * 3.5, 1.6, ink);
+        }
+    }
+    for &(grip, at) in &key.typed_grips {
+        use visual::geometry_author::Handle;
+        let chosen = key.typed_selected == Some(grip);
+        let tone = match grip {
+            Handle::Width(_) => Color::srgb(0.33, 0.80, 0.95),
+            Handle::Tangent(..) | Handle::ArcBulge(_) => Color::srgb(0.95, 0.74, 0.38),
+            Handle::Junction(_) => Color::srgb(0.38, 0.90, 0.60),
+            _ => color,
+        };
+        p.circle(
+            root,
+            at,
+            if chosen { 7.5 } else { 6. },
+            if chosen { tone } else { PANEL },
+            tone,
+            1.8,
+        );
+        if matches!(grip, Handle::Mid(_) | Handle::RingMid(..)) {
+            p.line(root, at - Vec2::X * 3.5, at + Vec2::X * 3.5, 1.6, tone);
+            p.line(root, at - Vec2::Y * 3.5, at + Vec2::Y * 3.5, 1.6, tone);
         }
     }
     *cache = Some((root, key));
@@ -4672,10 +5139,11 @@ pub(super) fn draw(
     mut thumbnails: Local<ThumbnailCache>,
     mut images: ResMut<Assets<Image>>,
     mut scene_overlay: Local<Option<(Entity, SceneOverlayKey)>>,
+    mut ghost_memo: Local<visual::geometry_author::GhostMemo>,
 ) {
     let size = window.map_or(Vec2::new(1280., 800.), |w| Vec2::new(w.width(), w.height()));
     let layout = Layout::with_inspector(size, state.inspector_collapsed);
-    let overlay = scene_overlay_key(&e, &state, &projection, layout);
+    let overlay = scene_overlay_key(&e, &state, &projection, layout, &mut ghost_memo);
     sync_scene_overlay(&mut commands, &mut scene_overlay, overlay, *camera, &font);
     let dna_dock = visual::dna_dock_rect(&state, layout.canvas.size());
     let dna_primary = state.scene_primary && e.doc.active == Space::Vision;
@@ -4701,6 +5169,7 @@ pub(super) fn draw(
     render_state.detail_orbit = Vec2::ZERO;
     render_state.detail_distance = 0.;
     render_state.detail_preview_world = None;
+    render_state.author.drag = None;
     if state.scene_visible(e.doc.active) && !(dna_primary && state.wire.is_some()) {
         render_state.cursor = None;
     }
@@ -4708,6 +5177,7 @@ pub(super) fn draw(
     let key = RenderKey {
         state: render_state,
         terrain_info: (projection.has_terrain(), projection.omitted_count()),
+        coverage: projection.canonical_coverage(),
         navigation_free,
         space: e.doc.active,
         revision: e.doc.model.revision(),
@@ -4837,6 +5307,7 @@ pub(super) fn draw(
             layout.canvas.size(),
             detail_image.0.clone(),
             (projection.has_terrain(), projection.omitted_count()),
+            projection.canonical_coverage(),
         );
         if let Some(dock) = dna_dock {
             let panel = p.panel(canvas, dock, BG, true);
@@ -4934,6 +5405,7 @@ pub(super) fn draw(
                 layout.canvas.size(),
                 detail_image.0.clone(),
                 (projection.has_terrain(), projection.omitted_count()),
+                projection.canonical_coverage(),
             );
         } else {
             draw_plan(

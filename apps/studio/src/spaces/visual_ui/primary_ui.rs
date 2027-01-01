@@ -64,7 +64,9 @@ fn row(p: &mut Painter, root: Entity, controls: &[Control], y: f32, available: f
 fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) {
     let c = Control::new;
     let tool = |label, t| c(label, Action::Tool(t), s.tool == t);
+    let typed = e.doc.model.geometry_v2_view().is_some();
     let finish = c("Готово", Action::Finish, false).enabled(match s.tool {
+        Tool::Path | Tool::Area | Tool::Mask if typed => visual::geometry_author::can_finish(s),
         Tool::Path => s.draft.len() >= 2,
         Tool::Area | Tool::Mask => s.draft.len() >= 3,
         Tool::Brush => !s.brush_preview.is_empty() && !s.drawing,
@@ -181,11 +183,11 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
             )
         }
         Space::Concept => {
-            let work = vec![
+            let mut work = vec![
                 tool("Выбор", Tool::Pick),
-                tool("Дорожка", Tool::Path),
-                tool("Область", Tool::Area),
-                tool("Посадка", Tool::Mask),
+                tool("Дорожка", Tool::Path).enabled(typed || !e.native),
+                tool("Область", Tool::Area).enabled(typed || !e.native),
+                tool("Посадка", Tool::Mask).enabled(typed || !e.native),
                 tool("Дерево", Tool::Tree),
                 tool("Куст", Tool::Shrub),
                 tool("Массив", Tool::Mass),
@@ -196,7 +198,37 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
                     s.library.open,
                 ),
             ];
+            if e.native && !typed {
+                work.push(c(
+                    "Копия Geometry 2.0",
+                    Action::Project(project_session::Action::Migrate),
+                    false,
+                ));
+            }
             let mut nav = camera();
+            if typed && s.tool == Tool::Path {
+                use visual::geometry_author::{Action as G, Mode};
+                nav.extend([
+                    c("Привязки", Action::Snap, s.snap_on),
+                    c(
+                        "Прямая",
+                        Action::Geometry(G::Mode(Mode::Line)),
+                        s.author.mode == Mode::Line,
+                    ),
+                    c(
+                        "Дуга",
+                        Action::Geometry(G::Mode(Mode::Arc)),
+                        s.author.mode == Mode::Arc,
+                    ),
+                    c(
+                        "Кривая",
+                        Action::Geometry(G::Mode(Mode::Cubic)),
+                        s.author.mode == Mode::Cubic,
+                    ),
+                    finish,
+                ]);
+                return (work, nav, "Дорожка · линия, дуга, кубическая кривая");
+            }
             nav.extend([
                 c("Привязки", Action::Snap, s.snap_on),
                 finish,
@@ -231,6 +263,9 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
                 c("Ведомость", Action::ScheduleExport, false),
             ];
             let mut nav = camera();
+            if s.author.hole.is_some() {
+                nav.push(finish);
+            }
             nav.push(c(
                 "Ракурс",
                 Action::DetailCamera,
@@ -308,8 +343,11 @@ pub(super) fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size:
             e.doc.active == space,
         );
     }
-    let history_available =
-        s.draft.is_empty() && !s.drawing && s.contour_drag.is_none() && s.brush_preview.is_empty();
+    let history_available = s.draft.is_empty()
+        && !s.drawing
+        && s.contour_drag.is_none()
+        && s.brush_preview.is_empty()
+        && !s.geometry_operation_active();
     let actions = [
         Control::new(
             "Файл",

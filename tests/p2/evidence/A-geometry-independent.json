@@ -1,0 +1,1766 @@
+{
+  "status": "INCOMPLETE_OR_FAIL",
+  "counts": {
+    "PASS": 34,
+    "NOT_RUN": 3
+  },
+  "results": [
+    {
+      "case": "X-two-materials",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "X-tie-lower-ID",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "T-endpoint-on-segment",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 10.0,
+            "area_native": 10.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 10.0,
+            "area_native": 10.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 5.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "Y-unequal-width",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 29.999999999999993,
+            "area_native": 30.0,
+            "delta": 7.105427357601002e-15,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 30.0,
+            "area_native": 29.999999999999996,
+            "delta": -3.552713678800501e-15,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 30,
+          "geometry": {
+            "area_reference": 39.99999999999999,
+            "area_native": 39.99999999999999,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 2.220446049250313e-16,
+            "symdiff": 2.220446049250313e-16
+          },
+          "triangles": {
+            "area_reference": 39.99999999999999,
+            "area_native": 39.99999999999999,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "loop-with-hole",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 80.0,
+            "area_native": 80.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 80.0,
+            "area_native": 80.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 40.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "right-angle-true-miter",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 40.0,
+            "area_native": 40.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 40.0,
+            "area_native": 40.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 20.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "acute-turn-bevel",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 28.490584689371147,
+            "area_native": 28.490584668560157,
+            "delta": -2.0810990264408247e-08,
+            "missing": 2.411839878972653e-08,
+            "outside": 3.307411035204509e-09,
+            "symdiff": 2.7425809824931038e-08
+          },
+          "triangles": {
+            "area_reference": 28.490584668560157,
+            "area_native": 28.49058466856016,
+            "delta": 3.552713678800501e-15,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 18.246211251235323,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "U-tight-self-union",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 38.0,
+            "area_native": 38.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 38.0,
+            "area_native": 38.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 17.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "exact-reversal-retraced-strip",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 20.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "collinear-overlap",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "tangent-touch",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "variable-width-straight",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 40.0,
+            "area_native": 40.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 40.0,
+            "area_native": 40.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "variable-width-turn",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 61.01191634241245,
+            "area_native": 61.01191635802388,
+            "delta": 1.5611433923368168e-08,
+            "missing": 0.0,
+            "outside": 1.5611431581367242e-08,
+            "symdiff": 1.5611431581367242e-08
+          },
+          "triangles": {
+            "area_reference": 61.01191635802388,
+            "area_native": 61.01191635802388,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 20.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "explicit-site-hole",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 28.0,
+            "area_native": 28.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 28.0,
+            "area_native": 28.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 14.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "concave-site-hole",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 34.0,
+            "area_native": 34.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 34.0,
+            "area_native": 34.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 17.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 34.0,
+            "area_native": 34.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 34.0,
+            "area_native": 34.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 17.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "X-10m-origin-0-0",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "X-10m-origin-500000-6000000",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "X-30m-origin-0-0",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 30.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 30.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "X-30m-origin-500000-6000000",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 30.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 30.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "X-300m-origin-0-0",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 18000.0,
+            "area_native": 18000.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 18000.0,
+            "area_native": 18000.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 18000.0,
+            "area_native": 18000.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 18000.0,
+            "area_native": 18000.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "X-300m-origin-500000-6000000",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 18000.0,
+            "area_native": 18000.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 18000.0,
+            "area_native": 18000.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 18000.0,
+            "area_native": 18000.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 18000.0,
+            "area_native": 18000.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "X-300m-project-realistic-width-origin-0-0",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 600.0,
+            "area_native": 600.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 600.0,
+            "area_native": 600.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 1500.0,
+            "area_native": 1500.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 1500.0,
+            "area_native": 1500.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "X-300m-project-realistic-width-origin-500000-6000000",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 600.0,
+            "area_native": 600.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 600.0,
+            "area_native": 600.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 1500.0,
+            "area_native": 1500.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 1500.0,
+            "area_native": 1500.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "analytic-quarter-arc",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 31.415409021953682,
+            "area_native": 31.415409018157046,
+            "delta": -3.796635894559586e-09,
+            "missing": 3.224592009560861e-08,
+            "outside": 2.8449295079843172e-08,
+            "symdiff": 6.069521517545179e-08
+          },
+          "triangles": {
+            "area_reference": 31.415409018157046,
+            "area_native": 31.415409018157007,
+            "delta": -3.907985046680551e-14,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 15.707704510976843,
+            "upper_minus_chord": 0.0002587569721228533,
+            "source_t_max_error_m": 6.123233995736766e-16,
+            "actual_sampled_chord_deviation_m": 0.000494187785915651
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "analytic-cubic",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 30.348209040271893,
+            "area_native": 30.348209046583293,
+            "delta": 6.311399403102769e-09,
+            "missing": 7.648529284182993e-08,
+            "outside": 8.279670159977323e-08,
+            "symdiff": 1.5928199444160316e-07
+          },
+          "triangles": {
+            "area_reference": 30.348209046583293,
+            "area_native": 30.348209046583293,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 15.174104520135959,
+            "upper_minus_chord": 0.0003506684647422986,
+            "source_t_max_error_m": 0.0,
+            "actual_sampled_chord_deviation_m": 0.0003642910787043673
+          }
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "case": "duplicate-point",
+      "status": "PASS"
+    },
+    {
+      "case": "short-edge-0.5mm",
+      "status": "PASS"
+    },
+    {
+      "case": "negative-width",
+      "status": "PASS"
+    },
+    {
+      "case": "unordered-width-knots",
+      "status": "PASS"
+    },
+    {
+      "case": "closed-width-seam-mismatch",
+      "status": "PASS"
+    },
+    {
+      "case": "open-end-closed-flag",
+      "status": "PASS"
+    },
+    {
+      "case": "self-crossing-region",
+      "status": "PASS"
+    },
+    {
+      "case": "outer-touching-hole",
+      "status": "PASS"
+    },
+    {
+      "case": "touching-holes",
+      "status": "PASS"
+    },
+    {
+      "case": "flat",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "sloped",
+      "status": "NOT_RUN"
+    },
+    {
+      "case": "piecewise-linear-TIN-crease",
+      "status": "NOT_RUN"
+    }
+  ],
+  "pure_union": [
+    {
+      "case": "X-two-materials",
+      "coverage": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "X-tie-lower-ID",
+      "coverage": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "T-endpoint-on-segment",
+      "coverage": {
+        "area_reference": 28.0,
+        "area_native": 28.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 28.0,
+        "area_native": 28.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 6,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "Y-unequal-width",
+      "coverage": {
+        "area_reference": 86.68023595215965,
+        "area_native": 86.68023598332626,
+        "delta": 3.116660707291885e-08,
+        "missing": 9.117795721118032e-08,
+        "outside": 1.223445703958366e-07,
+        "symdiff": 2.1352252760701693e-07
+      },
+      "triangles": {
+        "area_reference": 86.68023598332626,
+        "area_native": 86.68023598332626,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 7,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "loop-with-hole",
+      "coverage": {
+        "area_reference": 80.0,
+        "area_native": 80.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 80.0,
+        "area_native": 80.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 8,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "right-angle-true-miter",
+      "coverage": {
+        "area_reference": 40.0,
+        "area_native": 40.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 40.0,
+        "area_native": 40.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 4,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "acute-turn-bevel",
+      "coverage": {
+        "area_reference": 28.490584689371147,
+        "area_native": 28.490584668560157,
+        "delta": -2.0810990264408247e-08,
+        "missing": 2.411839878972653e-08,
+        "outside": 3.307411035204509e-09,
+        "symdiff": 2.7425809824931038e-08
+      },
+      "triangles": {
+        "area_reference": 28.490584668560157,
+        "area_native": 28.49058466856016,
+        "delta": 3.552713678800501e-15,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 6,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "U-tight-self-union",
+      "coverage": {
+        "area_reference": 38.0,
+        "area_native": 38.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 38.0,
+        "area_native": 38.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 2,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "exact-reversal-retraced-strip",
+      "coverage": {
+        "area_reference": 20.0,
+        "area_native": 20.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 20.0,
+        "area_native": 20.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 2,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "collinear-overlap",
+      "coverage": {
+        "area_reference": 30.0,
+        "area_native": 30.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 30.0,
+        "area_native": 30.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 2,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "tangent-touch",
+      "coverage": {
+        "area_reference": 40.0,
+        "area_native": 40.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 40.0,
+        "area_native": 40.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 4,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "variable-width-straight",
+      "coverage": {
+        "area_reference": 40.0,
+        "area_native": 40.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 40.0,
+        "area_native": 40.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 4,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "variable-width-turn",
+      "coverage": {
+        "area_reference": 61.01191634241245,
+        "area_native": 61.01191635802388,
+        "delta": 1.5611433923368168e-08,
+        "missing": 0.0,
+        "outside": 1.5611431581367242e-08,
+        "symdiff": 1.5611431581367242e-08
+      },
+      "triangles": {
+        "area_reference": 61.01191635802388,
+        "area_native": 61.01191635802388,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "explicit-site-hole",
+      "coverage": {
+        "area_reference": 16.0,
+        "area_native": 16.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 16.0,
+        "area_native": 16.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 4,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "concave-site-hole",
+      "coverage": {
+        "area_reference": 34.0,
+        "area_native": 34.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 34.0,
+        "area_native": 34.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "X-10m-origin-0-0",
+      "coverage": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "X-10m-origin-500000-6000000",
+      "coverage": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "X-30m-origin-0-0",
+      "coverage": {
+        "area_reference": 324.0,
+        "area_native": 324.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 324.0,
+        "area_native": 324.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "X-30m-origin-500000-6000000",
+      "coverage": {
+        "area_reference": 324.0,
+        "area_native": 324.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 324.0,
+        "area_native": 324.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "X-300m-origin-0-0",
+      "coverage": {
+        "area_reference": 32400.0,
+        "area_native": 32400.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 32400.0,
+        "area_native": 32400.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "X-300m-origin-500000-6000000",
+      "coverage": {
+        "area_reference": 32400.0,
+        "area_native": 32400.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 32400.0,
+        "area_native": 32400.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "X-300m-project-realistic-width-origin-0-0",
+      "coverage": {
+        "area_reference": 2090.0,
+        "area_native": 2090.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 2090.0,
+        "area_native": 2090.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "X-300m-project-realistic-width-origin-500000-6000000",
+      "coverage": {
+        "area_reference": 2090.0,
+        "area_native": 2090.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangles": {
+        "area_reference": 2090.0,
+        "area_native": 2090.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 10,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "analytic-quarter-arc",
+      "coverage": {
+        "area_reference": 31.415409021953682,
+        "area_native": 31.415409018157046,
+        "delta": -3.796635894559586e-09,
+        "missing": 3.224592009560861e-08,
+        "outside": 2.8449295079843172e-08,
+        "symdiff": 6.069521517545179e-08
+      },
+      "triangles": {
+        "area_reference": 31.415409018157046,
+        "area_native": 31.415409018157007,
+        "delta": -3.907985046680551e-14,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 314,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    },
+    {
+      "case": "analytic-cubic",
+      "coverage": {
+        "area_reference": 30.348209040271893,
+        "area_native": 30.348209046583293,
+        "delta": 6.311399403102769e-09,
+        "missing": 7.648529284182993e-08,
+        "outside": 8.279670159977323e-08,
+        "symdiff": 1.5928199444160316e-07
+      },
+      "triangles": {
+        "area_reference": 30.348209046583293,
+        "area_native": 30.348209046583293,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0
+      },
+      "triangle_count": 788,
+      "max_pair_overlap_m2": 0.0,
+      "sum_pair_overlap_m2": 0.0
+    }
+  ],
+  "summary": {
+    "cases": {
+      "PASS": 34,
+      "NOT_RUN": 3
+    },
+    "pure_union_pass": 25,
+    "native_path_count": 41,
+    "max_path_area_abs_error_m2": 2.0810990264408247e-08,
+    "max_path_symdiff_m2": 1.5928199444160316e-07,
+    "max_path_triangles_symdiff_m2": 0.0,
+    "max_path_overlap_m2": 0.0,
+    "max_pure_union_area_abs_error_m2": 3.116660707291885e-08,
+    "max_pure_union_symdiff_m2": 2.1352252760701693e-07,
+    "max_pure_union_triangles_symdiff_m2": 0.0,
+    "max_pure_union_triangle_pair_overlap_m2": 0.0,
+    "max_pure_union_triangle_sum_overlap_m2": 0.0,
+    "max_curve_sagitta_m": 0.000494187785915651,
+    "max_curve_length_upper_minus_chord_m": 0.0003506684647422986
+  }
+}

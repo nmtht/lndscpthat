@@ -1,0 +1,2507 @@
+{
+  "counts": {
+    "PASS": 33,
+    "BOUNDED_UNSUPPORTED": 4
+  },
+  "results": [
+    {
+      "case": "X-two-materials",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 36.0,
+          "area_native": 36.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 5,
+        "edges": 4,
+        "faces": 5
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "X-tie-lower-ID",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 36.0,
+          "area_native": 36.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 5,
+        "edges": 4,
+        "faces": 5
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "T-endpoint-on-segment",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 10.0,
+            "area_native": 10.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 10.0,
+            "area_native": 10.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 5.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 28.0,
+        "area_native": 28.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 28.0,
+          "area_native": 28.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 4,
+        "edges": 3,
+        "faces": 3
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "Y-unequal-width",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 29.999999999999993,
+            "area_native": 30.0,
+            "delta": 7.105427357601002e-15,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 30.0,
+            "area_native": 29.999999999999996,
+            "delta": -3.552713678800501e-15,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 30,
+          "geometry": {
+            "area_reference": 39.99999999999999,
+            "area_native": 39.99999999999999,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 2.220446049250313e-16,
+            "symdiff": 2.220446049250313e-16
+          },
+          "triangles": {
+            "area_reference": 39.99999999999999,
+            "area_native": 39.99999999999999,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 86.68023595215965,
+        "area_native": 86.68023585554214,
+        "delta": -9.661751221301529e-08,
+        "missing": 2.2050709723170397e-07,
+        "outside": 1.2388959935559032e-07,
+        "symdiff": 3.443966965872943e-07,
+        "overlap_max": 5.56389293552866e-09,
+        "overlap_sum": 8.049497853331285e-09,
+        "mesh_count": 20,
+        "mesh_coverage": {
+          "area_reference": 86.68023595215965,
+          "area_native": 86.68023585554214,
+          "delta": -9.661751221301529e-08,
+          "missing": 2.205070977332672e-07,
+          "outside": 1.2388960182528952e-07,
+          "symdiff": 3.4439669955855674e-07
+        }
+      },
+      "topology_counts": {
+        "nodes": 4,
+        "edges": 3,
+        "faces": 6
+      },
+      "max_face_membership_error_m2": 1.0777842145347922e-07,
+      "status": "PASS"
+    },
+    {
+      "case": "loop-with-hole",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 80.0,
+            "area_native": 80.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 80.0,
+            "area_native": 80.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 40.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 80.0,
+        "area_native": 80.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0,
+        "overlap_sum": 0,
+        "mesh_count": 8,
+        "mesh_coverage": {
+          "area_reference": 80.0,
+          "area_native": 80.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 4,
+        "edges": 4,
+        "faces": 1
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "right-angle-true-miter",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 40.0,
+            "area_native": 40.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 40.0,
+            "area_native": 40.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 20.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 40.0,
+        "area_native": 40.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0,
+        "overlap_sum": 0,
+        "mesh_count": 4,
+        "mesh_coverage": {
+          "area_reference": 40.0,
+          "area_native": 40.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 3,
+        "edges": 2,
+        "faces": 1
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "acute-turn-bevel",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 28.490584689371147,
+            "area_native": 28.490584668560157,
+            "delta": -2.0810990264408247e-08,
+            "missing": 2.411839878972653e-08,
+            "outside": 3.307411035204509e-09,
+            "symdiff": 2.7425809824931038e-08
+          },
+          "triangles": {
+            "area_reference": 28.490584668560157,
+            "area_native": 28.49058466856016,
+            "delta": 3.552713678800501e-15,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 18.246211251235323,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 28.490584689371147,
+        "area_native": 28.490584668560157,
+        "delta": -2.0810990264408247e-08,
+        "missing": 2.411839878972653e-08,
+        "outside": 3.307411035204509e-09,
+        "symdiff": 2.7425809824931038e-08,
+        "overlap_max": 0,
+        "overlap_sum": 0,
+        "mesh_count": 6,
+        "mesh_coverage": {
+          "area_reference": 28.490584689371147,
+          "area_native": 28.49058466856016,
+          "delta": -2.0810986711694568e-08,
+          "missing": 2.411839878972653e-08,
+          "outside": 3.307411035204509e-09,
+          "symdiff": 2.7425809824931038e-08
+        }
+      },
+      "topology_counts": {
+        "nodes": 3,
+        "edges": 2,
+        "faces": 1
+      },
+      "max_face_membership_error_m2": 3.307411035204509e-09,
+      "status": "PASS"
+    },
+    {
+      "case": "U-tight-self-union",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 38.0,
+            "area_native": 38.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 38.0,
+            "area_native": 38.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 17.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 38.0,
+        "area_native": 38.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0,
+        "overlap_sum": 0,
+        "mesh_count": 2,
+        "mesh_coverage": {
+          "area_reference": 38.0,
+          "area_native": 38.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 4,
+        "edges": 3,
+        "faces": 1
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "status": "BOUNDED_UNSUPPORTED",
+      "error": "\u041d\u0435\u043e\u0434\u043d\u043e\u0437\u043d\u0430\u0447\u043d\u043e\u0435 \u0441\u043e\u0432\u043f\u0430\u0434\u0435\u043d\u0438\u0435 \u043e\u0441\u0435\u0439: \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u21162 / \u21162, \u0441\u0435\u0433\u043c\u0435\u043d\u0442\u044b 2 / 1",
+      "width_bound": false,
+      "ambiguity": true,
+      "case": "exact-reversal-retraced-strip"
+    },
+    {
+      "status": "BOUNDED_UNSUPPORTED",
+      "error": "\u041d\u0435\u043e\u0434\u043d\u043e\u0437\u043d\u0430\u0447\u043d\u043e\u0435 \u0441\u043e\u0432\u043f\u0430\u0434\u0435\u043d\u0438\u0435 \u043e\u0441\u0435\u0439: \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u21164 / \u21162, \u0441\u0435\u0433\u043c\u0435\u043d\u0442\u044b 2 / 1",
+      "width_bound": false,
+      "ambiguity": true,
+      "case": "collinear-overlap"
+    },
+    {
+      "case": "tangent-touch",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 40.0,
+        "area_native": 40.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 8,
+        "mesh_coverage": {
+          "area_reference": 40.0,
+          "area_native": 40.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 4,
+        "edges": 2,
+        "faces": 2
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "variable-width-straight",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 40.0,
+            "area_native": 40.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 40.0,
+            "area_native": 40.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 40.0,
+        "area_native": 40.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0,
+        "overlap_sum": 0,
+        "mesh_count": 4,
+        "mesh_coverage": {
+          "area_reference": 40.0,
+          "area_native": 40.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 2,
+        "edges": 1,
+        "faces": 1
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "variable-width-turn",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 61.01191634241245,
+            "area_native": 61.01191635802388,
+            "delta": 1.5611433923368168e-08,
+            "missing": 0.0,
+            "outside": 1.5611431581367242e-08,
+            "symdiff": 1.5611431581367242e-08
+          },
+          "triangles": {
+            "area_reference": 61.01191635802388,
+            "area_native": 61.01191635802388,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 20.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 61.01191634241245,
+        "area_native": 61.01191635802388,
+        "delta": 1.5611433923368168e-08,
+        "missing": 0.0,
+        "outside": 1.5611431581367242e-08,
+        "symdiff": 1.5611431581367242e-08,
+        "overlap_max": 0,
+        "overlap_sum": 0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 61.01191634241245,
+          "area_native": 61.01191635802388,
+          "delta": 1.5611433923368168e-08,
+          "missing": 0.0,
+          "outside": 1.5611431581367242e-08,
+          "symdiff": 1.5611431581367242e-08
+        }
+      },
+      "topology_counts": {
+        "nodes": 3,
+        "edges": 2,
+        "faces": 1
+      },
+      "max_face_membership_error_m2": 1.5611431581367242e-08,
+      "status": "PASS"
+    },
+    {
+      "case": "explicit-site-hole",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 28.0,
+            "area_native": 28.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 28.0,
+            "area_native": 28.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 14.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 16.0,
+        "area_native": 16.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0,
+        "overlap_sum": 0,
+        "mesh_count": 4,
+        "mesh_coverage": {
+          "area_reference": 16.0,
+          "area_native": 16.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 2,
+        "edges": 1,
+        "faces": 2
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "concave-site-hole",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 34.0,
+            "area_native": 34.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 34.0,
+            "area_native": 34.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 17.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 34.0,
+            "area_native": 34.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 34.0,
+            "area_native": 34.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 17.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 34.0,
+        "area_native": 34.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 34.0,
+          "area_native": 34.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 5,
+        "edges": 4,
+        "faces": 5
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "X-10m-origin-0-0",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 36.0,
+          "area_native": 36.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 5,
+        "edges": 4,
+        "faces": 5
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "X-10m-origin-500000-6000000",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 20.0,
+            "area_native": 20.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 10.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 36.0,
+        "area_native": 36.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 36.0,
+          "area_native": 36.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 5,
+        "edges": 4,
+        "faces": 5
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "X-30m-origin-0-0",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 30.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 30.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 324.0,
+        "area_native": 324.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 324.0,
+          "area_native": 324.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 5,
+        "edges": 4,
+        "faces": 5
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "X-30m-origin-500000-6000000",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 30.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 180.0,
+            "area_native": 180.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 30.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 324.0,
+        "area_native": 324.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 324.0,
+          "area_native": 324.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 5,
+        "edges": 4,
+        "faces": 5
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "status": "BOUNDED_UNSUPPORTED",
+      "error": "\u0428\u0438\u0440\u0438\u043d\u0430 \u0434\u043e\u0440\u043e\u0436\u043a\u0438 \u0434\u043e\u043b\u0436\u043d\u0430 \u0431\u044b\u0442\u044c 0,5\u201320 \u043c",
+      "width_bound": true,
+      "ambiguity": false,
+      "case": "X-300m-origin-0-0"
+    },
+    {
+      "status": "BOUNDED_UNSUPPORTED",
+      "error": "\u0428\u0438\u0440\u0438\u043d\u0430 \u0434\u043e\u0440\u043e\u0436\u043a\u0438 \u0434\u043e\u043b\u0436\u043d\u0430 \u0431\u044b\u0442\u044c 0,5\u201320 \u043c",
+      "width_bound": true,
+      "ambiguity": false,
+      "case": "X-300m-origin-500000-6000000"
+    },
+    {
+      "case": "X-300m-project-realistic-width-origin-0-0",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 600.0,
+            "area_native": 600.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 600.0,
+            "area_native": 600.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 1500.0,
+            "area_native": 1500.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 1500.0,
+            "area_native": 1500.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 2090.0,
+        "area_native": 2090.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 2090.0,
+          "area_native": 2090.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 5,
+        "edges": 4,
+        "faces": 5
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "X-300m-project-realistic-width-origin-500000-6000000",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 600.0,
+            "area_native": 600.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 600.0,
+            "area_native": 600.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 20,
+          "geometry": {
+            "area_reference": 1500.0,
+            "area_native": 1500.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 1500.0,
+            "area_native": 1500.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 300.0,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 2090.0,
+        "area_native": 2090.0,
+        "delta": 0.0,
+        "missing": 0.0,
+        "outside": 0.0,
+        "symdiff": 0.0,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 10,
+        "mesh_coverage": {
+          "area_reference": 2090.0,
+          "area_native": 2090.0,
+          "delta": 0.0,
+          "missing": 0.0,
+          "outside": 0.0,
+          "symdiff": 0.0
+        }
+      },
+      "topology_counts": {
+        "nodes": 5,
+        "edges": 4,
+        "faces": 5
+      },
+      "max_face_membership_error_m2": 0.0,
+      "status": "PASS"
+    },
+    {
+      "case": "analytic-quarter-arc",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 31.415409021953682,
+            "area_native": 31.415409018157046,
+            "delta": -3.796635894559586e-09,
+            "missing": 3.224592009560861e-08,
+            "outside": 2.8449295079843172e-08,
+            "symdiff": 6.069521517545179e-08
+          },
+          "triangles": {
+            "area_reference": 31.415409018157046,
+            "area_native": 31.415409018157007,
+            "delta": -3.907985046680551e-14,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 15.707704510976843,
+            "upper_minus_chord": 0.0002587569721228533,
+            "source_t_max_error_m": 6.123233995736766e-16,
+            "actual_sampled_chord_deviation_m": 0.000494187785915651
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 31.415409021953682,
+        "area_native": 31.415409018157046,
+        "delta": -3.796635894559586e-09,
+        "missing": 3.224592009560861e-08,
+        "outside": 2.8449295079843172e-08,
+        "symdiff": 6.069521517545179e-08,
+        "overlap_max": 0,
+        "overlap_sum": 0,
+        "mesh_count": 314,
+        "mesh_coverage": {
+          "area_reference": 31.415409021953682,
+          "area_native": 31.415409018157007,
+          "delta": -3.7966749744100525e-09,
+          "missing": 3.224592009560861e-08,
+          "outside": 2.8449295079843162e-08,
+          "symdiff": 6.069521517545177e-08
+        }
+      },
+      "topology_counts": {
+        "nodes": 2,
+        "edges": 1,
+        "faces": 1
+      },
+      "max_face_membership_error_m2": 2.8449295079843172e-08,
+      "status": "PASS"
+    },
+    {
+      "case": "analytic-cubic",
+      "paths": [
+        {
+          "object_id": 10,
+          "geometry": {
+            "area_reference": 30.348209040271893,
+            "area_native": 30.348209046583293,
+            "delta": 6.311399403102769e-09,
+            "missing": 7.648529284182993e-08,
+            "outside": 8.279670159977323e-08,
+            "symdiff": 1.5928199444160316e-07
+          },
+          "triangles": {
+            "area_reference": 30.348209046583293,
+            "area_native": 30.348209046583293,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 15.174104520135959,
+            "upper_minus_chord": 0.0003506684647422986,
+            "source_t_max_error_m": 0.0,
+            "actual_sampled_chord_deviation_m": 0.0003642910787043673
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 30.348209040271893,
+        "area_native": 30.348209046583293,
+        "delta": 6.311399403102769e-09,
+        "missing": 7.648529284182993e-08,
+        "outside": 8.279670159977323e-08,
+        "symdiff": 1.5928199444160316e-07,
+        "overlap_max": 0,
+        "overlap_sum": 0,
+        "mesh_count": 788,
+        "mesh_coverage": {
+          "area_reference": 30.348209040271893,
+          "area_native": 30.348209046583293,
+          "delta": 6.311399403102769e-09,
+          "missing": 7.648529284182993e-08,
+          "outside": 8.279670159977319e-08,
+          "symdiff": 1.5928199444160313e-07
+        }
+      },
+      "topology_counts": {
+        "nodes": 2,
+        "edges": 1,
+        "faces": 1
+      },
+      "max_face_membership_error_m2": 8.279670159977323e-08,
+      "status": "PASS"
+    },
+    {
+      "case": "duplicate-point",
+      "status": "PASS",
+      "error": "\u0421\u0435\u0433\u043c\u0435\u043d\u0442 0: line shorter than 1 mm"
+    },
+    {
+      "case": "short-edge-0.5mm",
+      "status": "PASS",
+      "error": "\u0421\u0435\u0433\u043c\u0435\u043d\u0442 0: line shorter than 1 mm"
+    },
+    {
+      "case": "negative-width",
+      "status": "PASS",
+      "error": "\u041d\u0435\u0432\u0435\u0440\u043d\u0430\u044f \u0448\u0438\u0440\u0438\u043d\u0430"
+    },
+    {
+      "case": "unordered-width-knots",
+      "status": "PASS",
+      "error": "\u0423\u0437\u0435\u043b \u0448\u0438\u0440\u0438\u043d\u044b 2: \u043d\u0435\u0432\u0435\u0440\u043d\u0430\u044f \u0441\u0442\u0430\u043d\u0446\u0438\u044f"
+    },
+    {
+      "case": "closed-width-seam-mismatch",
+      "status": "PASS",
+      "error": "\u0414\u043e\u0440\u043e\u0436\u043a\u0430 \u21162: Closed width profile must agree at the first and last station"
+    },
+    {
+      "case": "open-end-closed-flag",
+      "status": "PASS",
+      "error": "\u0417\u0430\u043c\u043a\u043d\u0438\u0442\u0435 \u043a\u0440\u0438\u0432\u0443\u044e \u0442\u043e\u0447\u043d\u044b\u043c \u0441\u043e\u0432\u043f\u0430\u0434\u0435\u043d\u0438\u0435\u043c \u043a\u043e\u043d\u0446\u043e\u0432"
+    },
+    {
+      "case": "self-crossing-region",
+      "status": "PASS",
+      "error": "\u041a\u043e\u043d\u0442\u0443\u0440 0: \u043d\u0443\u043b\u0435\u0432\u0430\u044f \u043f\u043b\u043e\u0449\u0430\u0434\u044c"
+    },
+    {
+      "case": "outer-touching-hole",
+      "status": "PASS",
+      "error": "\u041a\u043e\u043d\u0442\u0443\u0440\u044b 1 \u0438 0 \u043f\u0435\u0440\u0435\u0441\u0435\u043a\u0430\u044e\u0442\u0441\u044f \u0438\u043b\u0438 \u043a\u0430\u0441\u0430\u044e\u0442\u0441\u044f"
+    },
+    {
+      "case": "touching-holes",
+      "status": "PASS",
+      "error": "\u041a\u043e\u043d\u0442\u0443\u0440\u044b 2 \u0438 1 \u043f\u0435\u0440\u0435\u0441\u0435\u043a\u0430\u044e\u0442\u0441\u044f \u0438\u043b\u0438 \u043a\u0430\u0441\u0430\u044e\u0442\u0441\u044f"
+    },
+    {
+      "case": "P0-01-flat-junctions.lndscp.json",
+      "paths": [
+        {
+          "object_id": 5,
+          "geometry": {
+            "area_reference": 124.0,
+            "area_native": 124.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 124.0,
+            "area_native": 124.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 31.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 7,
+          "geometry": {
+            "area_reference": 69.0,
+            "area_native": 69.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 69.0,
+            "area_native": 69.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 23.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 9,
+          "geometry": {
+            "area_reference": 96.0,
+            "area_native": 96.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 96.0,
+            "area_native": 96.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 24.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 11,
+          "geometry": {
+            "area_reference": 30.0,
+            "area_native": 30.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 30.0,
+            "area_native": 30.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 15.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 13,
+          "geometry": {
+            "area_reference": 83.07541803886241,
+            "area_native": 83.07541790452294,
+            "delta": -1.343394728792191e-07,
+            "missing": 2.179986898518255e-07,
+            "outside": 8.365919160537376e-08,
+            "symdiff": 3.016578814571993e-07
+          },
+          "triangles": {
+            "area_reference": 83.07541790452294,
+            "area_native": 83.07541790452294,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 27.69180601295413,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 15,
+          "geometry": {
+            "area_reference": 34.05877273185263,
+            "area_native": 34.05877273185263,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 34.05877273185263,
+            "area_native": 34.05877273185263,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 17.029386365926403,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 17,
+          "geometry": {
+            "area_reference": 152.0,
+            "area_native": 152.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 152.0,
+            "area_native": 152.0,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 76.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 19,
+          "geometry": {
+            "area_reference": 144.0,
+            "area_native": 143.99999989196658,
+            "delta": -1.0803341865539551e-07,
+            "missing": 1.0803343601040185e-07,
+            "outside": 0.0,
+            "symdiff": 1.0803343601040185e-07
+          },
+          "triangles": {
+            "area_reference": 143.99999989196658,
+            "area_native": 143.99999989196658,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 48.0,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 21,
+          "geometry": {
+            "area_reference": 82.9680351005936,
+            "area_native": 82.96803521510286,
+            "delta": 1.1450926251654892e-07,
+            "missing": 1.8742650254179255e-07,
+            "outside": 3.0193578342917e-07,
+            "symdiff": 4.893622859709626e-07
+          },
+          "triangles": {
+            "area_reference": 82.96803521510286,
+            "area_native": 82.96803521510283,
+            "delta": -2.842170943040401e-14,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 41.484017550296706,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 23,
+          "geometry": {
+            "area_reference": 7.071067811865518,
+            "area_native": 7.071067811865518,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangles": {
+            "area_reference": 7.071067811865518,
+            "area_native": 7.071067811865518,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 7.0710678118654755,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 803.1793174571254,
+        "area_native": 803.1793174571399,
+        "delta": 1.4438228390645236e-11,
+        "missing": 6.539866536174241e-07,
+        "outside": 6.54001149455539e-07,
+        "symdiff": 1.3079878030729631e-06,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 72,
+        "mesh_coverage": {
+          "area_reference": 803.1793174571254,
+          "area_native": 803.17931745714,
+          "delta": 1.4551915228366852e-11,
+          "missing": 6.539866536174241e-07,
+          "outside": 6.540010983283871e-07,
+          "symdiff": 1.3079877519458111e-06
+        }
+      },
+      "topology_counts": {
+        "nodes": 28,
+        "edges": 22,
+        "faces": 15
+      },
+      "max_face_membership_error_m2": 3.0193578342917e-07,
+      "width_edit": {
+        "case": "P0-01-flat-junctions.lndscp.json",
+        "paths": [
+          {
+            "object_id": 5,
+            "geometry": {
+              "area_reference": 139.5,
+              "area_native": 139.5,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangles": {
+              "area_reference": 139.5,
+              "area_native": 139.5,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 31.0,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 7,
+            "geometry": {
+              "area_reference": 69.0,
+              "area_native": 69.0,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangles": {
+              "area_reference": 69.0,
+              "area_native": 69.0,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 23.0,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 9,
+            "geometry": {
+              "area_reference": 96.0,
+              "area_native": 96.0,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangles": {
+              "area_reference": 96.0,
+              "area_native": 96.0,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 24.0,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 11,
+            "geometry": {
+              "area_reference": 30.0,
+              "area_native": 30.0,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangles": {
+              "area_reference": 30.0,
+              "area_native": 30.0,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 15.0,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 13,
+            "geometry": {
+              "area_reference": 83.07541803886241,
+              "area_native": 83.07541790452294,
+              "delta": -1.343394728792191e-07,
+              "missing": 2.179986898518255e-07,
+              "outside": 8.365919160537376e-08,
+              "symdiff": 3.016578814571993e-07
+            },
+            "triangles": {
+              "area_reference": 83.07541790452294,
+              "area_native": 83.07541790452294,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 27.69180601295413,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 15,
+            "geometry": {
+              "area_reference": 34.05877273185263,
+              "area_native": 34.05877273185263,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangles": {
+              "area_reference": 34.05877273185263,
+              "area_native": 34.05877273185263,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 17.029386365926403,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 17,
+            "geometry": {
+              "area_reference": 152.0,
+              "area_native": 152.0,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangles": {
+              "area_reference": 152.0,
+              "area_native": 152.0,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 76.0,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 19,
+            "geometry": {
+              "area_reference": 144.0,
+              "area_native": 143.99999989196658,
+              "delta": -1.0803341865539551e-07,
+              "missing": 1.0803343601040185e-07,
+              "outside": 0.0,
+              "symdiff": 1.0803343601040185e-07
+            },
+            "triangles": {
+              "area_reference": 143.99999989196658,
+              "area_native": 143.99999989196658,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 48.0,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 21,
+            "geometry": {
+              "area_reference": 82.9680351005936,
+              "area_native": 82.96803521510286,
+              "delta": 1.1450926251654892e-07,
+              "missing": 1.8742650254179255e-07,
+              "outside": 3.0193578342917e-07,
+              "symdiff": 4.893622859709626e-07
+            },
+            "triangles": {
+              "area_reference": 82.96803521510286,
+              "area_native": 82.96803521510283,
+              "delta": -2.842170943040401e-14,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 41.484017550296706,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 23,
+            "geometry": {
+              "area_reference": 7.071067811865518,
+              "area_native": 7.071067811865518,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangles": {
+              "area_reference": 7.071067811865518,
+              "area_native": 7.071067811865518,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 7.0710678118654755,
+              "upper_minus_chord": 0.0
+            }
+          }
+        ],
+        "network": {
+          "area_reference": 817.1793174571254,
+          "area_native": 817.1793174571399,
+          "delta": 1.4438228390645236e-11,
+          "missing": 6.539866536174241e-07,
+          "outside": 6.54001149455539e-07,
+          "symdiff": 1.3079878030729631e-06,
+          "overlap_max": 0.0,
+          "overlap_sum": 0.0,
+          "mesh_count": 72,
+          "mesh_coverage": {
+            "area_reference": 817.1793174571254,
+            "area_native": 817.17931745714,
+            "delta": 1.4551915228366852e-11,
+            "missing": 6.539866536174241e-07,
+            "outside": 6.540010983283871e-07,
+            "symdiff": 1.3079877519458111e-06
+          }
+        },
+        "topology_counts": {
+          "nodes": 28,
+          "edges": 22,
+          "faces": 15
+        },
+        "max_face_membership_error_m2": 3.0193578342917e-07
+      },
+      "source_sha256": "aac2afb4b37134a112b74842662b0eaefe49d9c01d048416e338a8f4b7466194",
+      "new_sha256": "6bb77653ff30f092e760c601be2bdfeb3b303631c2be24f744bcf449c7e5fcc1",
+      "history_checks": {
+        "edge_ids_same_after_width_edit": true,
+        "edited_roundtrip": true,
+        "exact_disk_reopen": true,
+        "node_ids_same_after_width_edit": true,
+        "original_unchanged": true,
+        "redo_exact": true,
+        "same_entities": true,
+        "same_frame": true,
+        "same_graph": true,
+        "same_records": true,
+        "same_site": true,
+        "unchanged_segment_ids": true,
+        "undo_exact": true
+      },
+      "status": "PASS"
+    },
+    {
+      "case": "P0-02-courtyard.lndscp.json",
+      "paths": [
+        {
+          "object_id": 7,
+          "geometry": {
+            "area_reference": 347.4599881384869,
+            "area_native": 347.4599857560483,
+            "delta": -2.3824385948501003e-06,
+            "missing": 6.274581380737954e-06,
+            "outside": 3.892142987870904e-06,
+            "symdiff": 1.0166724368608858e-05
+          },
+          "triangles": {
+            "area_reference": 347.4599857560483,
+            "area_native": 347.45998575604835,
+            "delta": 5.684341886080802e-14,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 115.8199960461622,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 9,
+          "geometry": {
+            "area_reference": 95.67081068066774,
+            "area_native": 95.67080943914922,
+            "delta": -1.2415185182135247e-06,
+            "missing": 1.4914436399687976e-06,
+            "outside": 2.499250662776227e-07,
+            "symdiff": 1.7413687062464203e-06
+          },
+          "triangles": {
+            "area_reference": 95.67080943914922,
+            "area_native": 95.67080943914924,
+            "delta": 1.4210854715202004e-14,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 47.8354053403339,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 11,
+          "geometry": {
+            "area_reference": 88.14220030107685,
+            "area_native": 88.1422005141801,
+            "delta": 2.1310324882506393e-07,
+            "missing": 2.5155120365447443e-07,
+            "outside": 4.646544349137744e-07,
+            "symdiff": 7.162056385682488e-07
+          },
+          "triangles": {
+            "area_reference": 88.1422005141801,
+            "area_native": 88.1422005141801,
+            "delta": 0.0,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 44.07110015053837,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 526.699848916505,
+        "area_native": 526.6998451993263,
+        "delta": -3.717178628903639e-06,
+        "missing": 1.3469182962822858e-05,
+        "outside": 9.752004383204887e-06,
+        "symdiff": 2.3221187346027743e-05,
+        "overlap_max": 9.117548116499563e-08,
+        "overlap_sum": 1.2612155953238002e-07,
+        "mesh_count": 47,
+        "mesh_coverage": {
+          "area_reference": 526.699848916505,
+          "area_native": 526.6998451829467,
+          "delta": -3.7335582874220563e-06,
+          "missing": 1.3469182971048786e-05,
+          "outside": 9.735625854584728e-06,
+          "symdiff": 2.3204808825633514e-05
+        }
+      },
+      "topology_counts": {
+        "nodes": 10,
+        "edges": 9,
+        "faces": 5
+      },
+      "max_face_membership_error_m2": 5.9658685644796805e-06,
+      "width_edit": {
+        "case": "P0-02-courtyard.lndscp.json",
+        "paths": [
+          {
+            "object_id": 7,
+            "geometry": {
+              "area_reference": 405.36998616156774,
+              "area_native": 405.3699849732088,
+              "delta": -1.1883589650096837e-06,
+              "missing": 5.266068136509669e-06,
+              "outside": 4.077709011643988e-06,
+              "symdiff": 9.343777148153656e-06
+            },
+            "triangles": {
+              "area_reference": 405.3699849732088,
+              "area_native": 405.36998497320866,
+              "delta": -1.1368683772161603e-13,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 115.8199960461622,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 9,
+            "geometry": {
+              "area_reference": 95.67081068066774,
+              "area_native": 95.67080943914922,
+              "delta": -1.2415185182135247e-06,
+              "missing": 1.4914436399687976e-06,
+              "outside": 2.499250662776227e-07,
+              "symdiff": 1.7413687062464203e-06
+            },
+            "triangles": {
+              "area_reference": 95.67080943914922,
+              "area_native": 95.67080943914924,
+              "delta": 1.4210854715202004e-14,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 47.8354053403339,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 11,
+            "geometry": {
+              "area_reference": 88.14220030107685,
+              "area_native": 88.1422005141801,
+              "delta": 2.1310324882506393e-07,
+              "missing": 2.5155120365447443e-07,
+              "outside": 4.646544349137744e-07,
+              "symdiff": 7.162056385682488e-07
+            },
+            "triangles": {
+              "area_reference": 88.1422005141801,
+              "area_native": 88.1422005141801,
+              "delta": 0.0,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 44.07110015053837,
+              "upper_minus_chord": 0.0
+            }
+          }
+        ],
+        "network": {
+          "area_reference": 583.7933689392045,
+          "area_native": 583.7933665193863,
+          "delta": -2.4198182018153602e-06,
+          "missing": 1.1660765267624564e-05,
+          "outside": 9.24094711784848e-06,
+          "symdiff": 2.0901712385473042e-05,
+          "overlap_max": 6.525235804145123e-08,
+          "overlap_sum": 6.525235804145123e-08,
+          "mesh_count": 43,
+          "mesh_coverage": {
+            "area_reference": 583.7933689392045,
+            "area_native": 583.7933665193862,
+            "delta": -2.419818315502198e-06,
+            "missing": 1.1660765267624564e-05,
+            "outside": 9.24094711917186e-06,
+            "symdiff": 2.0901712386796426e-05
+          }
+        },
+        "topology_counts": {
+          "nodes": 10,
+          "edges": 9,
+          "faces": 5
+        },
+        "max_face_membership_error_m2": 4.9002253878232084e-06
+      },
+      "source_sha256": "98229020aea2f036365a268c02814466edff5e5fe107c20e2c11e7e8c04b3297",
+      "new_sha256": "754ea52296877c7a9fc45f38ebb15a6e236106fc8429903d7197a6441aa84596",
+      "history_checks": {
+        "edge_ids_same_after_width_edit": true,
+        "edited_roundtrip": true,
+        "exact_disk_reopen": true,
+        "node_ids_same_after_width_edit": true,
+        "original_unchanged": true,
+        "redo_exact": true,
+        "same_entities": true,
+        "same_frame": true,
+        "same_graph": true,
+        "same_records": true,
+        "same_site": true,
+        "unchanged_segment_ids": true,
+        "undo_exact": true
+      },
+      "status": "PASS"
+    },
+    {
+      "case": "P0-03-terrain-park.lndscp.json",
+      "paths": [
+        {
+          "object_id": 6,
+          "geometry": {
+            "area_reference": 384.1460284404936,
+            "area_native": 384.1460238371715,
+            "delta": -4.603322054208547e-06,
+            "missing": 7.175657618377342e-06,
+            "outside": 2.57233489857048e-06,
+            "symdiff": 9.747992516947823e-06
+          },
+          "triangles": {
+            "area_reference": 384.1460238371715,
+            "area_native": 384.1460238371701,
+            "delta": -1.4210854715202004e-12,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 128.048676146831,
+            "upper_minus_chord": 0.0
+          }
+        },
+        {
+          "object_id": 8,
+          "geometry": {
+            "area_reference": 134.0263112349929,
+            "area_native": 134.02631019113136,
+            "delta": -1.0438615447583288e-06,
+            "missing": 1.1832520527832457e-06,
+            "outside": 1.3939027112848072e-07,
+            "symdiff": 1.3226423239117265e-06
+          },
+          "triangles": {
+            "area_reference": 134.02631019113136,
+            "area_native": 134.0263101911312,
+            "delta": -1.7053025658242404e-13,
+            "missing": 0.0,
+            "outside": 0.0,
+            "symdiff": 0.0
+          },
+          "triangle_pair_overlap": 0.0,
+          "flatten": {
+            "length_native": 67.01315561749642,
+            "upper_minus_chord": 0.0
+          }
+        }
+      ],
+      "network": {
+        "area_reference": 515.3255107804167,
+        "area_native": 515.3255055991534,
+        "delta": -5.181263304621098e-06,
+        "missing": 8.460500932169631e-06,
+        "outside": 3.2792378769674785e-06,
+        "symdiff": 1.173973880913711e-05,
+        "overlap_max": 0.0,
+        "overlap_sum": 0.0,
+        "mesh_count": 33,
+        "mesh_coverage": {
+          "area_reference": 515.3255107804167,
+          "area_native": 515.3255055991533,
+          "delta": -5.181263418307935e-06,
+          "missing": 8.460500932169631e-06,
+          "outside": 3.2792378769674785e-06,
+          "symdiff": 1.173973880913711e-05
+        }
+      },
+      "topology_counts": {
+        "nodes": 8,
+        "edges": 7,
+        "faces": 3
+      },
+      "max_face_membership_error_m2": 2.653588380507293e-06,
+      "width_edit": {
+        "case": "P0-03-terrain-park.lndscp.json",
+        "paths": [
+          {
+            "object_id": 6,
+            "geometry": {
+              "area_reference": 448.1703665139089,
+              "area_native": 448.1703665289817,
+              "delta": 1.5072771475388436e-08,
+              "missing": 2.5216517618045447e-06,
+              "outside": 2.536725055832987e-06,
+              "symdiff": 5.058376817637532e-06
+            },
+            "triangles": {
+              "area_reference": 448.1703665289817,
+              "area_native": 448.1703665289816,
+              "delta": -5.684341886080802e-14,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 128.048676146831,
+              "upper_minus_chord": 0.0
+            }
+          },
+          {
+            "object_id": 8,
+            "geometry": {
+              "area_reference": 134.0263112349929,
+              "area_native": 134.02631019113136,
+              "delta": -1.0438615447583288e-06,
+              "missing": 1.1832520527832457e-06,
+              "outside": 1.3939027112848072e-07,
+              "symdiff": 1.3226423239117265e-06
+            },
+            "triangles": {
+              "area_reference": 134.02631019113136,
+              "area_native": 134.0263101911312,
+              "delta": -1.7053025658242404e-13,
+              "missing": 0.0,
+              "outside": 0.0,
+              "symdiff": 0.0
+            },
+            "triangle_pair_overlap": 0.0,
+            "flatten": {
+              "length_native": 67.01315561749642,
+              "upper_minus_chord": 0.0
+            }
+          }
+        ],
+        "network": {
+          "area_reference": 578.8362660201904,
+          "area_native": 578.8362669927361,
+          "delta": 9.725457630338497e-07,
+          "missing": 6.1110024051074145e-06,
+          "outside": 7.083548777569025e-06,
+          "symdiff": 1.319455118267644e-05,
+          "overlap_max": 0.0,
+          "overlap_sum": 0.0,
+          "mesh_count": 33,
+          "mesh_coverage": {
+            "area_reference": 578.8362660201904,
+            "area_native": 578.836266992736,
+            "delta": 9.72545649347012e-07,
+            "missing": 6.1110024051074145e-06,
+            "outside": 7.083548777569026e-06,
+            "symdiff": 1.3194551182676441e-05
+          }
+        },
+        "topology_counts": {
+          "nodes": 8,
+          "edges": 7,
+          "faces": 3
+        },
+        "max_face_membership_error_m2": 6.462189103531824e-06
+      },
+      "source_sha256": "4f574802da43c8c470593af244e2897307b42ead9cc8d4e7980039b72292ab15",
+      "new_sha256": "01c40d98c71d3d72dea34c1709b1aaac0a1a114eb39b7be689e83698987ec95a",
+      "history_checks": {
+        "edge_ids_same_after_width_edit": true,
+        "edited_roundtrip": true,
+        "exact_disk_reopen": true,
+        "node_ids_same_after_width_edit": true,
+        "original_unchanged": true,
+        "redo_exact": true,
+        "same_entities": true,
+        "same_frame": true,
+        "same_graph": true,
+        "same_records": true,
+        "same_site": true,
+        "unchanged_segment_ids": true,
+        "undo_exact": true
+      },
+      "status": "PASS"
+    }
+  ],
+  "note": "BOUNDED_UNSUPPORTED is explicit project limit, not a positive topology pass."
+}

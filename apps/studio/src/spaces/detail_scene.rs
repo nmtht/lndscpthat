@@ -4,9 +4,11 @@ use crate::grove::{
     Environment, PlantPart, ProjectGround, ProjectLodPolicy, ProjectPlantModel, ProjectWetSurface,
 };
 mod asset_render;
+mod canonical;
 mod concept_render;
 mod dense_fixture;
 mod ground_cover;
+mod source_refs;
 mod surface_materials;
 mod terrain_adapter;
 mod wet_path;
@@ -28,7 +30,10 @@ use geometry::{polygon_area, triangulate};
 use ground_cover::CoverChunk;
 use project::planting::GroundCover;
 use project::{Artifact, DetailedPaving, DetailedPlant, EntityId, Project};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use terrain::{PathDesign, TerrainSource};
 use terrain_adapter::{DrapedFootprint, TerrainFrame};
 
@@ -108,6 +113,7 @@ pub(super) struct DetailProjection {
     far: f32,
     anchor: Point2,
     terrain: TerrainFrame,
+    canonical: Arc<canonical::Frame>,
     plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
     paving_bounds: Arc<BTreeMap<EntityId, DrapedFootprint>>,
     cover_bounds: Arc<BTreeMap<EntityId, Vec<Point2>>>,
@@ -131,6 +137,7 @@ impl Default for DetailProjection {
             far: p.far,
             anchor: Point2::default(),
             terrain: default(),
+            canonical: default(),
             plant_bounds: default(),
             paving_bounds: default(),
             cover_bounds: default(),
@@ -226,6 +233,9 @@ impl DetailProjection {
             return None;
         }
         let p = self.terrain.position(point, self.anchor)?.as_vec3() + Vec3::Y * elevation;
+        self.project_local(p)
+    }
+    fn project_local(&self, p: Vec3) -> Option<Vec2> {
         let v = self.camera.rotation.inverse() * (p - self.camera.translation);
         let depth = -v.z;
         if depth < self.near || depth > self.far {
@@ -239,6 +249,21 @@ impl DetailProjection {
             0.5 - 0.5 * v.y / half,
         );
         uv.is_finite().then_some(uv)
+    }
+    pub(super) fn pick_candidates(&self, uv: Vec2, project: &Project, age: f32) -> Vec<EntityId> {
+        let Some(id) = self.pick(uv, project, age) else {
+            return Vec::new();
+        };
+        if let Some((_, candidates)) = self.ray(uv).and_then(|ray| self.canonical.path_hit(ray))
+            && candidates.contains(&id)
+        {
+            return candidates;
+        }
+        vec![id]
+    }
+    pub(super) fn canonical_coverage(&self) -> (f64, f64, f64) {
+        let c = self.canonical.coverage;
+        (c.plan_m2, c.rendered_m2, c.missing_m2)
     }
     pub(super) fn pick(&self, uv: Vec2, project: &Project, age: f32) -> Option<EntityId> {
         if !(0. ..=1.).contains(&uv.x) || !(0. ..=1.).contains(&uv.y) {
@@ -263,7 +288,13 @@ impl DetailProjection {
                     Artifact::Paving { paving } => {
                         if let Some(bounds) = self.paving_bounds.get(id) {
                             bounds.hit(ray, paving_height(paving))
-                        } else if self.terrain.tin.is_none() {
+                        } else if self.terrain.tin.is_none()
+                            && self.canonical.region(*id).is_none()
+                            && self.canonical.region(paving.boundary).is_none()
+                        {
+                            // Converted regions use only their actual rendered
+                            // mesh, even when it was omitted. The compatibility
+                            // outer polygon does not encode holes.
                             match &project.get(paving.boundary)?.shape {
                                 Shape::Polygon { vertices } => {
                                     paving_hit(ray, vertices, self.anchor, paving_height(paving))
@@ -298,6 +329,10 @@ impl DetailProjection {
                 (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
                     .then_some((t, true, *id))
             }))
+            .chain(self.canonical.path_hit(ray).and_then(|(t, ids)| {
+                (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
+                    .then(|| (t, false, ids[0]))
+            }))
             .min_by(|(a, proxy_a, ida), (b, proxy_b, idb)| {
                 a.total_cmp(b)
                     .then_with(|| {
@@ -319,6 +354,9 @@ impl DetailProjection {
                     && let Some(id) = project
                         .concept_paths()
                         .filter_map(|(id, path)| {
+                            if self.canonical.is_path(id) {
+                                return None;
+                            }
                             let Shape::Polyline { vertices } = &project.get(path.axis)?.shape
                             else {
                                 return None;
@@ -339,7 +377,11 @@ impl DetailProjection {
                 }
                 self.cover_bounds
                     .iter()
-                    .find(|(_, points)| polygon_contains(points, ground))
+                    .find(|(id, points)| {
+                        self.canonical
+                            .region_contains(**id, ground)
+                            .unwrap_or_else(|| polygon_contains(points, ground))
+                    })
                     .map(|(id, _)| *id)
                     .or_else(|| {
                         self.concept_bounds
@@ -533,6 +575,8 @@ pub(super) struct DetailPaving(EntityId, f64, f64, Vec2, bool);
 #[derive(Component)]
 pub(super) struct DetailPath(EntityId);
 #[derive(Component)]
+pub(super) struct DetailCanonicalFace(usize);
+#[derive(Component)]
 pub(super) struct DetailMarker;
 struct PlantAsset {
     pick: Option<PlantPickBounds>,
@@ -688,6 +732,7 @@ pub(super) struct DetailCache {
     concept: bool,
     terrain_source: Option<TerrainSource>,
     terrain: TerrainFrame,
+    canonical: Arc<canonical::Frame>,
     paths: Vec<(EntityId, PathDesign)>,
     plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
     paving_bounds: Arc<BTreeMap<EntityId, DrapedFootprint>>,
@@ -700,6 +745,8 @@ pub(super) struct DetailCache {
     cover_materials: [Option<Handle<StandardMaterial>>; 2],
     cover_bounds: Arc<BTreeMap<EntityId, Vec<Point2>>>,
     site_boundary: Option<Vec<Point2>>,
+    source_signature: Vec<(EntityId, u64)>,
+    source_refs: Arc<source_refs::Prepared>,
 }
 
 pub(super) fn setup(
@@ -942,23 +989,35 @@ fn slab(
 fn material_color(key: &str) -> Color {
     // Illustrative, distinct material-family tints; not certified samples.
     let key = key.to_lowercase();
-    if key.contains("clay") || key.contains("brick") {
+    if key.contains("clay")
+        || key.contains("brick")
+        || key.contains("кирпич")
+        || key.contains("клинкер")
+    {
         Color::srgb(0.66, 0.30, 0.18)
-    } else if key.contains("granite") {
+    } else if key.contains("granite") || key.contains("гранит") {
         Color::srgb(0.44, 0.48, 0.54)
-    } else if key.contains("sandstone") {
+    } else if key.contains("sandstone") || key.contains("песчаник") {
         Color::srgb(0.77, 0.63, 0.44)
-    } else if key.contains("concrete") {
+    } else if key.contains("concrete") || key.contains("бетон") {
         Color::srgb(0.62, 0.62, 0.60)
     } else if key.contains("composite") {
         Color::srgb(0.39, 0.34, 0.30)
     } else if key.contains("thermowood") {
         Color::srgb(0.40, 0.23, 0.12)
-    } else if key.contains("wood") || key.contains("deck") || key.contains("timber") {
+    } else if key.contains("wood")
+        || key.contains("deck")
+        || key.contains("timber")
+        || key.contains("дерев")
+    {
         Color::srgb(0.58, 0.39, 0.23)
     } else if key.contains("sand") || key.contains("bed") {
         Color::srgb(0.72, 0.59, 0.39)
-    } else if key.contains("crushed") || key.contains("gravel") {
+    } else if key.contains("crushed")
+        || key.contains("gravel")
+        || key.contains("гравий")
+        || key.contains("щеб")
+    {
         Color::srgb(0.46, 0.43, 0.40)
     } else if key.contains("base") || key.contains("drainage") {
         Color::srgb(0.36, 0.35, 0.32)
@@ -969,6 +1028,25 @@ fn material_color(key: &str) -> Color {
     }
 }
 
+fn canonical_material_key(
+    project: &Project,
+    material: &project::geometry_v2::MaterialRef,
+) -> String {
+    match material {
+        project::geometry_v2::MaterialRef::LegacyUnknown => "neutral mineral path".into(),
+        project::geometry_v2::MaterialRef::Conceptual { name } => name.clone(),
+        project::geometry_v2::MaterialRef::Catalog { id } => project
+            .material_selection(*id)
+            .map(|m| m.renderer_key)
+            .or_else(|| match project.record(*id) {
+                Some(Artifact::PavingCatalog { entry }) => {
+                    Some(entry.profile.material.renderer_key.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| "unresolved catalog material".into()),
+    }
+}
 #[allow(clippy::too_many_arguments)]
 fn spawn_paving(
     commands: &mut Commands,
@@ -979,6 +1057,7 @@ fn spawn_paving(
     paving: &DetailedPaving,
     footprint: &DrapedFootprint,
     id: EntityId,
+    visual_material: Option<&str>,
 ) {
     let layers = paving.layers.iter().rev();
     let mut y = 0.0_f64;
@@ -1008,7 +1087,7 @@ fn spawn_paving(
     );
     let top = y + paving.thickness_mm / 1000.;
     if let Some(mesh) = footprint.mesh(y, top, format, true) {
-        let dry_color = material_color(&paving.material);
+        let dry_color = material_color(visual_material.unwrap_or(&paving.material));
         let mut m = surfaces.material(
             images,
             surface_materials::Style::paving(paving),
@@ -1165,6 +1244,54 @@ fn extents(
     ((lo + hi) * 0.5, (hi - lo).length().max(3.) * 0.6)
 }
 
+// Explicit inputs keep authored and read-only source bounds independent.
+#[allow(clippy::too_many_arguments)]
+fn scene_extents(
+    canonical: &canonical::Frame,
+    refs: &source_refs::Prepared,
+    objects: &[DetailObject],
+    paths: &[(EntityId, PathDesign)],
+    selected: Option<EntityId>,
+    concept: bool,
+    anchor: Point2,
+    terrain: &TerrainFrame,
+) -> (Vec3, f32) {
+    let original = extents(objects, paths, selected, concept, anchor, terrain);
+    let bounds = canonical.extent(selected, anchor, terrain);
+    if selected.is_some() {
+        return if selected.is_some_and(|id| canonical.is_path(id) || canonical.region(id).is_some())
+        {
+            bounds.map_or(original, |(lo, hi)| {
+                ((lo + hi) * 0.5, (hi - lo).length().max(3.) * 0.6)
+            })
+        } else {
+            original
+        };
+    }
+    let has_authored =
+        !objects.is_empty() || !paths.is_empty() || terrain.tin.is_some() || bounds.is_some();
+    let sphere = |(lo, hi): (Vec3, Vec3)| ((lo + hi) * 0.5, (hi - lo).length().max(3.) * 0.6);
+    let merge = |(a, ra): (Vec3, f32), (b, rb): (Vec3, f32)| {
+        let d = a.distance(b);
+        if ra >= d + rb {
+            return (a, ra);
+        }
+        if rb >= d + ra {
+            return (b, rb);
+        }
+        if d < 1e-6 {
+            return (a, ra.max(rb));
+        }
+        let r = (d + ra + rb) * 0.5;
+        (a + (b - a) * ((r - ra) / d), r)
+    };
+    let authored = bounds.map_or(original, |x| merge(original, sphere(x)));
+    match refs.bounds {
+        Some(x) if !has_authored => sphere(x),
+        Some(x) => merge(authored, sphere(x)),
+        None => authored,
+    }
+}
 /// Fixed eye-level camera on the actual document path. All target heights come
 /// from the same TIN used for placement / picking, never an invented terrain.
 fn eye_camera(
@@ -1283,6 +1410,51 @@ fn outline_mesh(points: &[Vec3], width: f32) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_indices(Indices::U32(indices))
+}
+fn spawn_canonical_marker(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    material: Handle<StandardMaterial>,
+    segments: &[[DVec3; 2]],
+    lift: f64,
+) {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::new();
+    for [a, b] in segments {
+        let a = a.as_vec3() + Vec3::Y * lift as f32;
+        let b = b.as_vec3() + Vec3::Y * lift as f32;
+        let side = Vec3::Y.cross(b - a).normalize_or_zero() * 0.025;
+        if side.length_squared() <= 1e-12 {
+            continue;
+        }
+        let k = positions.len() as u32;
+        positions.extend([a - side, b - side, b + side, a + side].map(|p| p.to_array()));
+        normals.extend([[0., 1., 0.]; 4]);
+        uvs.extend([[0., 0.], [1., 0.], [1., 1.], [0., 1.]]);
+        indices.extend([k, k + 2, k + 1, k, k + 3, k + 2]);
+    }
+    if indices.is_empty() {
+        return;
+    }
+    let mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices));
+    commands.spawn((
+        Name::new("Canonical selection boundary"),
+        DetailMesh,
+        DetailMarker,
+        Mesh3d(meshes.add(mesh)),
+        MeshMaterial3d(material),
+        Transform::IDENTITY,
+        RenderLayers::layer(LAYER),
+    ));
 }
 fn spawn_marker(
     commands: &mut Commands,
@@ -1521,14 +1693,26 @@ pub(super) fn update(
         || cache.load_epoch != e.load_epoch
         || cache.primary != primary
         || concept_changed;
+    let canonical_changed = (!cache.valid
+        || cache.revision != Some(e.doc.model.revision())
+        || cache.load_epoch != e.load_epoch)
+        && (e.doc.model.geometry_v2_view().is_some() || cache.canonical.active);
+    let mut canonical_built = false;
     let mut terrain_changed = false;
     let mut paths_changed = false;
     let mut objects_changed = false;
     let mut boundary_changed = false;
+    let mut source_changed = false;
+    let mut sources_prepared = false;
     if data_changed {
         // In the native primary workspace stage is a tool/selection context,
         // never a visibility filter for unfinished authored objects.
         let next = objects(&e.doc.model, concept || primary);
+        let source_key = source_refs::signature(&e.doc.model);
+        source_changed = document_changed || source_key != cache.source_signature;
+        if source_changed {
+            cache.source_signature = source_key;
+        }
         cache.primary = primary;
         cache.concept = concept;
         objects_changed = next != cache.objects;
@@ -1612,7 +1796,22 @@ pub(super) fn update(
                     .and_then(|(_, p)| p.axis.first().copied())
             })
             .unwrap_or(e.doc.model.frame().origin);
-        let (focus, radius) = extents(
+        if canonical_changed || terrain_changed || anchor != cache.anchor {
+            cache.canonical = Arc::new(canonical::Frame::from_project(
+                &e.doc.model,
+                anchor,
+                &cache.terrain,
+            ));
+            canonical_built = true;
+        }
+        if source_changed || terrain_changed || anchor != cache.anchor || !cache.valid {
+            cache.source_refs =
+                Arc::new(source_refs::prepare(&e.doc.model, anchor, &cache.terrain));
+            sources_prepared = true;
+        }
+        let (focus, radius) = scene_extents(
+            &cache.canonical,
+            &cache.source_refs,
             &cache.objects,
             &cache.paths,
             focus_id,
@@ -1626,8 +1825,24 @@ pub(super) fn update(
         cache.focus_id = focus_id;
         cache.focus_epoch = state.detail_focus_epoch;
     }
+    if canonical_changed && !canonical_built {
+        cache.canonical = Arc::new(canonical::Frame::from_project(
+            &e.doc.model,
+            cache.anchor,
+            &cache.terrain,
+        ));
+    }
+    if (source_changed || terrain_changed) && !sources_prepared {
+        cache.source_refs = Arc::new(source_refs::prepare(
+            &e.doc.model,
+            cache.anchor,
+            &cache.terrain,
+        ));
+    }
     if primary && (data_changed || focus_changed || cache.auto_top.is_none()) {
-        let (center, extent) = extents(
+        let (center, extent) = scene_extents(
+            &cache.canonical,
+            &cache.source_refs,
             &cache.objects,
             &cache.paths,
             None,
@@ -1659,7 +1874,9 @@ pub(super) fn update(
         // Explicit top Fit always frames current document geometry. It never
         // changes the independent perspective focus or stored navigation pose.
         let (fit_center, fit_radius) = if top_fit {
-            extents(
+            scene_extents(
+                &cache.canonical,
+                &cache.source_refs,
                 &cache.objects,
                 &cache.paths,
                 None,
@@ -1813,6 +2030,8 @@ pub(super) fn update(
         || objects_changed
         || terrain_changed
         || paths_changed
+        || canonical_changed
+        || source_changed
         || boundary_changed;
     let anchor = cache.anchor;
     // Orthographic zoom should alter scene LOD even when actual camera
@@ -1916,8 +2135,27 @@ pub(super) fn update(
                         &terrain,
                     );
                 }
-                DetailObject::Concept(id, object) => {
-                    let Some(bounds) = object.bounds(anchor, &terrain) else {
+                DetailObject::Concept(id, mut object) => {
+                    if let (ConceptObject::Surface { tint, .. }, Some(region)) =
+                        (&mut object, cache.canonical.region(id))
+                        && !matches!(
+                            &region.material,
+                            project::geometry_v2::MaterialRef::LegacyUnknown
+                        )
+                    {
+                        let c =
+                            material_color(&canonical_material_key(&e.doc.model, &region.material))
+                                .to_srgba();
+                        *tint = [c.red, c.green, c.blue]
+                            .map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+                    }
+                    let bounds = match (&object, cache.canonical.region(id)) {
+                        (ConceptObject::Surface { .. }, Some(region)) => {
+                            region.footprint.clone().map(ConceptBounds::Surface)
+                        }
+                        _ => object.bounds(anchor, &terrain),
+                    };
+                    let Some(bounds) = bounds else {
                         cache.omitted += 1;
                         continue;
                     };
@@ -1940,12 +2178,29 @@ pub(super) fn update(
                     }
                 }
                 DetailObject::Paving(id, paving, points) => {
-                    let Some(footprint) = DrapedFootprint::from_polygon(&points, anchor, &terrain)
-                    else {
+                    let footprint = match cache.canonical.region(id) {
+                        Some(region) => region.footprint.clone(),
+                        None => DrapedFootprint::from_polygon(&points, anchor, &terrain),
+                    };
+                    let Some(footprint) = footprint else {
                         cache.omitted += 1;
                         continue;
                     };
-                    let preview = preview_footprint(&state, id, &points, anchor, &terrain);
+                    let preview = if cache.canonical.region(id).is_some() {
+                        Some(footprint.clone())
+                    } else {
+                        preview_footprint(&state, id, &points, anchor, &terrain)
+                    };
+                    let material_override = cache
+                        .canonical
+                        .region(id)
+                        .filter(|r| {
+                            !matches!(
+                                &r.material,
+                                project::geometry_v2::MaterialRef::LegacyUnknown
+                            )
+                        })
+                        .map(|r| canonical_material_key(&e.doc.model, &r.material));
                     Arc::make_mut(&mut cache.paving_bounds).insert(id, footprint);
                     if let Some(footprint) = preview {
                         spawn_paving(
@@ -1957,6 +2212,7 @@ pub(super) fn update(
                             &paving,
                             &footprint,
                             id,
+                            material_override.as_deref(),
                         );
                     }
                 }
@@ -1990,7 +2246,9 @@ pub(super) fn update(
                 warn!("Unable to render authoritative terrain mesh; no flat replacement");
             }
         } else {
-            let (center, radius) = extents(
+            let (center, radius) = scene_extents(
+                &cache.canonical,
+                &cache.source_refs,
                 &cache.objects,
                 &cache.paths,
                 None,
@@ -2019,6 +2277,9 @@ pub(super) fn update(
             ));
             let mut omitted_paths = 0;
             for (id, path) in &cache.paths {
+                if cache.canonical.is_path(*id) {
+                    continue;
+                }
                 let (mesh, clipped) = if e.doc.model.concept_path(*id).is_some() {
                     terrain.concept_path_mesh(path, anchor)
                 } else {
@@ -2052,6 +2313,82 @@ pub(super) fn update(
             }
             cache.omitted += omitted_paths;
         }
+        if cache.canonical.active {
+            let canonical = cache.canonical.clone();
+            let mut family_materials = BTreeMap::new();
+            for (index, face) in canonical.faces.iter().enumerate() {
+                let Some(mesh) = face.mesh.clone() else {
+                    continue;
+                };
+                let key = canonical_material_key(&e.doc.model, &face.material);
+                let color = material_color(&key);
+                let handle = family_materials
+                    .entry(key.clone())
+                    .or_insert_with(|| {
+                        materials.add(cache.surface_library.material(
+                            &mut images,
+                            surface_materials::Style::MineralPath,
+                            color,
+                            0.91,
+                        ))
+                    })
+                    .clone();
+                commands.spawn((
+                    Name::new(format!("Canonical material partition face {:?}", face.id)),
+                    DetailMesh,
+                    DetailCanonicalFace(index),
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(handle),
+                    ProjectWetSurface {
+                        dry_color: color,
+                        dry_roughness: 0.91,
+                    },
+                    Transform::IDENTITY,
+                    RenderLayers::layer(LAYER),
+                ));
+            }
+            for region in canonical.regions.values() {
+                // Region areas are independent semantic records, not added to
+                // the path partition total. Report unsupported TIN coverage
+                // without silently replacing holes or construction geometry.
+                let rendered = region
+                    .footprint
+                    .as_ref()
+                    .map_or(0., DrapedFootprint::covered_m2);
+                if (region.expected_m2 - rendered).abs() > 1e-4 {
+                    warn!(
+                        "Canonical region {} {:?}: {:.6} m² authored, {:.6} m² geometrically covered by native TIN",
+                        region.owner, region.role, region.expected_m2, rendered
+                    );
+                }
+            }
+            cache.omitted += canonical.coverage.omitted_faces;
+            if canonical.coverage.missing_m2 > 1e-4 {
+                warn!(
+                    "Canonical partition coverage: {:.6} m² plan; {:.6} m² rendered; {:.6} m² missing, {:.6} outside TIN, {:.12} GPU sub-resolution ({} triangles), {:.6} unrepresentable ({} omitted, {} clipped); authoritative plan quantities untouched",
+                    canonical.coverage.plan_m2,
+                    canonical.coverage.rendered_m2,
+                    canonical.coverage.missing_m2,
+                    canonical.coverage.outside_tin_m2,
+                    canonical.coverage.precision_discarded_m2,
+                    canonical.coverage.precision_discarded_triangles,
+                    canonical.coverage.unrepresentable_m2,
+                    canonical.coverage.omitted_faces,
+                    canonical.coverage.clipped_faces
+                );
+            }
+        }
+        let (reference_segments, reference_omitted) = source_refs::spawn(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &cache.source_refs,
+        );
+        if reference_segments > 0 || reference_omitted > 0 {
+            info!(
+                "Project metric reference overlays: {reference_segments} draped outline segments, {reference_omitted} incompatible/omitted layers; read-only source XY, no observed source Z"
+            );
+        }
         let puddles = wet_path::spawn(
             &mut commands,
             &mut meshes,
@@ -2059,6 +2396,7 @@ pub(super) fn update(
             &cache.paths,
             &terrain,
             anchor,
+            &cache.canonical,
         );
         info!(
             "Project rain: {puddles} shallow visual wet spots on draped path; not engineering drainage"
@@ -2078,6 +2416,7 @@ pub(super) fn update(
                 anchor,
                 eye,
                 *lod_policy,
+                &c.canonical,
             )
         };
         info!(
@@ -2182,8 +2521,11 @@ pub(super) fn update(
                 else {
                     continue;
                 };
-                if let Some(footprint) =
-                    preview_footprint(&state, paving.0, points, anchor, &terrain)
+                let footprint = match cache.canonical.region(paving.0) {
+                    Some(region) => region.footprint.clone(),
+                    None => preview_footprint(&state, paving.0, points, anchor, &terrain),
+                };
+                if let Some(footprint) = footprint
                     && let Some(next) = footprint.mesh(paving.1, paving.2, paving.3, paving.4)
                 {
                     *mesh = Mesh3d(meshes.add(next));
@@ -2245,7 +2587,35 @@ pub(super) fn update(
                 group.len()
             );
         }
+        if let Some(id) = selected {
+            let segments = cache.canonical.selected_path_segments(id, anchor, &terrain);
+            if !segments.is_empty() {
+                spawn_canonical_marker(
+                    &mut commands,
+                    &mut meshes,
+                    material.clone(),
+                    &segments,
+                    canonical::PATH_LIFT + 0.012,
+                );
+            }
+        }
         for object in group {
+            if let Some(region) = cache.canonical.region(object.id()) {
+                if let Some(foot) = &region.footprint {
+                    let height = match object {
+                        DetailObject::Paving(_, p, _) => paving_height(p) + 0.012,
+                        _ => 0.06,
+                    };
+                    spawn_canonical_marker(
+                        &mut commands,
+                        &mut meshes,
+                        material.clone(),
+                        &foot.sides,
+                        height,
+                    );
+                }
+                continue;
+            }
             let visible = spawn_marker(
                 &mut commands,
                 &mut meshes,
@@ -2286,6 +2656,7 @@ pub(super) fn update(
         far,
         anchor,
         terrain,
+        canonical: cache.canonical.clone(),
         plant_bounds: cache.plant_bounds.clone(),
         paving_bounds: cache.paving_bounds.clone(),
         cover_bounds: cache.cover_bounds.clone(),
@@ -2315,6 +2686,7 @@ pub(super) fn verify_project_render(
     )>,
     paving: Query<(&DetailPaving, &Transform, &Mesh3d)>,
     paths: Query<(&DetailPath, &Transform, &Mesh3d)>,
+    canonical_faces: Query<(&DetailCanonicalFace, &Transform, &Mesh3d)>,
     covers: Query<(&CoverChunk, &Mesh3d, &Visibility)>,
     ground: Query<(&Transform, &Mesh3d), With<ProjectGround>>,
     asset_parts: Query<(&AssetPart, &Transform, &Mesh3d, &Visibility)>,
@@ -2582,6 +2954,10 @@ pub(super) fn verify_project_render(
     let authored_paths = e.doc.model.all_path_designs();
     let mut seen = std::collections::BTreeSet::new();
     for (part, transform, mesh) in &paths {
+        assert!(
+            !projection.canonical.is_path(part.0),
+            "converted path emitted duplicate legacy ribbon"
+        );
         assert!(seen.insert(part.0), "duplicate rendered path");
         assert_eq!(*transform, Transform::IDENTITY);
         let (_, authored) = authored_paths
@@ -2651,6 +3027,10 @@ pub(super) fn verify_project_render(
         }
     }
     for (id, path) in &authored_paths {
+        if projection.canonical.is_path(*id) {
+            assert!(!seen.contains(id));
+            continue;
+        }
         let visible = if e.doc.model.concept_path(*id).is_some() {
             projection
                 .terrain
@@ -2665,6 +3045,68 @@ pub(super) fn verify_project_render(
             seen.contains(id),
             visible,
             "missing authored path mesh {id}"
+        );
+    }
+    let mut seen_faces = BTreeSet::new();
+    let mut actual_area = 0.;
+    for (part, transform, mesh) in &canonical_faces {
+        assert!(seen_faces.insert(part.0), "duplicate canonical face mesh");
+        assert_eq!(*transform, Transform::IDENTITY);
+        let face = &projection.canonical.faces[part.0];
+        let footprint = face
+            .footprint
+            .as_ref()
+            .expect("canonical mesh without footprint");
+        let Some(VertexAttributeValues::Float32x3(positions)) = meshes
+            .get(&mesh.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+        else {
+            panic!("canonical mesh positions absent")
+        };
+        assert_eq!(positions.len(), footprint.tops.len() * 3);
+        assert!(footprint.covered_m2() <= face.expected_m2 + 1e-7 * face.expected_m2.max(1.));
+        let mut area = 0.;
+        for tri in positions.as_chunks::<3>().0 {
+            let t = tri.map(|p| DVec3::from_array(p.map(f64::from)));
+            area += ((t[1].x - t[0].x) * (t[2].z - t[0].z) - (t[1].z - t[0].z) * (t[2].x - t[0].x))
+                .abs()
+                * 0.5;
+            for p in t {
+                let world = projection.anchor.offset(p.x, -p.z);
+                if let Some(h) = projection.terrain.elevation(world) {
+                    assert!(
+                        (p.y - h - canonical::PATH_LIFT).abs() < 0.002,
+                        "canonical path mesh vertex outside TIN plane"
+                    );
+                }
+            }
+        }
+        assert!((area - footprint.covered_m2()).abs() < 0.0001 * footprint.covered_m2().max(1.));
+        actual_area += area;
+        path_triangles += footprint.tops.len();
+    }
+    if projection.canonical.active {
+        let (plan_m2, rendered_m2, missing_m2) = projection.canonical_coverage();
+        assert_eq!(
+            seen_faces.len(),
+            projection
+                .canonical
+                .faces
+                .iter()
+                .filter(|f| f.footprint.is_some())
+                .count()
+        );
+        assert!(
+            (actual_area - projection.canonical.coverage.rendered_m2).abs()
+                < 0.0001 * actual_area.max(1.)
+        );
+        println!(
+            "P2 canonical mesh QA: {} partition faces; {:.6}m² plan; {:.6}m² TIN covered; {:.6}m² uncovered; actual f32 mesh {:.6}m²; no legacy overlap",
+            seen_faces.len(),
+            plan_m2,
+            rendered_m2,
+            missing_m2,
+            actual_area
         );
     }
     // Deciduous leaf groups are the seasonal parts: evergreen needles are

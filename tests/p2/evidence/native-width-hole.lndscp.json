@@ -1,0 +1,2533 @@
+{
+  "schema_version": 16,
+  "units": "metre",
+  "crs": {
+    "kind": "local",
+    "name": "P0 · synthetic · metres"
+  },
+  "frame": {
+    "origin": {
+      "x": 0.0,
+      "y": 0.0
+    }
+  },
+  "next_id": 24,
+  "entities": {
+    "2": {
+      "shape": {
+        "kind": "polygon",
+        "vertices": [
+          {
+            "x": 0.0,
+            "y": 0.0
+          },
+          {
+            "x": 100.0,
+            "y": 0.0
+          },
+          {
+            "x": 100.0,
+            "y": 70.0
+          },
+          {
+            "x": 0.0,
+            "y": 70.0
+          }
+        ]
+      }
+    },
+    "4": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 5.0,
+            "y": 15.0
+          },
+          {
+            "x": 36.0,
+            "y": 15.0
+          }
+        ]
+      }
+    },
+    "6": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 20.0,
+            "y": 4.0
+          },
+          {
+            "x": 20.0,
+            "y": 27.0
+          }
+        ]
+      }
+    },
+    "8": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 43.0,
+            "y": 15.0
+          },
+          {
+            "x": 67.0,
+            "y": 15.0
+          }
+        ]
+      }
+    },
+    "10": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 55.0,
+            "y": 15.0
+          },
+          {
+            "x": 55.0,
+            "y": 30.0
+          }
+        ]
+      }
+    },
+    "12": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 82.0,
+            "y": 5.0
+          },
+          {
+            "x": 82.0,
+            "y": 15.0
+          },
+          {
+            "x": 94.0,
+            "y": 28.0
+          }
+        ]
+      }
+    },
+    "14": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 82.0,
+            "y": 15.0
+          },
+          {
+            "x": 71.0,
+            "y": 28.0
+          }
+        ]
+      }
+    },
+    "16": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 10.0,
+            "y": 42.0
+          },
+          {
+            "x": 30.0,
+            "y": 42.0
+          },
+          {
+            "x": 30.0,
+            "y": 60.0
+          },
+          {
+            "x": 10.0,
+            "y": 60.0
+          },
+          {
+            "x": 10.0,
+            "y": 42.0
+          }
+        ]
+      }
+    },
+    "18": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 43.0,
+            "y": 61.0
+          },
+          {
+            "x": 43.0,
+            "y": 42.0
+          },
+          {
+            "x": 47.0,
+            "y": 39.0
+          },
+          {
+            "x": 51.0,
+            "y": 42.0
+          },
+          {
+            "x": 51.0,
+            "y": 61.0
+          }
+        ]
+      }
+    },
+    "20": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 61.0,
+            "y": 62.0
+          },
+          {
+            "x": 69.0,
+            "y": 48.0
+          },
+          {
+            "x": 79.0,
+            "y": 41.0
+          },
+          {
+            "x": 92.0,
+            "y": 39.0
+          }
+        ]
+      }
+    },
+    "22": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 90.0,
+            "y": 57.0
+          },
+          {
+            "x": 97.0,
+            "y": 58.0
+          }
+        ]
+      }
+    }
+  },
+  "site": null,
+  "records": [
+    [
+      1,
+      {
+        "kind": "note",
+        "text": "P0 synthetic baseline: A: плоские узлы 100 × 70. Не топосъёмка и не проект для строительства."
+      }
+    ],
+    [
+      3,
+      {
+        "kind": "surface",
+        "surface": {
+          "boundary": 2,
+          "label": "Граница A",
+          "note": 1,
+          "tint": [
+            77,
+            100,
+            76
+          ],
+          "texture_ref": null
+        }
+      }
+    ],
+    [
+      5,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 4,
+          "width_m": 4.0,
+          "label": "X - ось 1"
+        }
+      }
+    ],
+    [
+      7,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 6,
+          "width_m": 3.0,
+          "label": "X - ось 2"
+        }
+      }
+    ],
+    [
+      9,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 8,
+          "width_m": 4.0,
+          "label": "T - ось 1"
+        }
+      }
+    ],
+    [
+      11,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 10,
+          "width_m": 2.0,
+          "label": "T - ось 2"
+        }
+      }
+    ],
+    [
+      13,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 12,
+          "width_m": 3.0,
+          "label": "Y - ветвь 1"
+        }
+      }
+    ],
+    [
+      15,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 14,
+          "width_m": 2.0,
+          "label": "Y - ветвь 2"
+        }
+      }
+    ],
+    [
+      17,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 16,
+          "width_m": 2.0,
+          "label": "Кольцо"
+        }
+      }
+    ],
+    [
+      19,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 18,
+          "width_m": 3.0,
+          "label": "U - поворот"
+        }
+      }
+    ],
+    [
+      21,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 20,
+          "width_m": 2.0,
+          "label": "Изломы"
+        }
+      }
+    ],
+    [
+      23,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 22,
+          "width_m": 1.0,
+          "label": "Короткая Bioflow направляющая"
+        }
+      }
+    ]
+  ],
+  "geometry_v2": {
+    "kernel_version": 1,
+    "paths": {
+      "5": {
+        "object_id": 5,
+        "axis_id": 4,
+        "curve": {
+          "start": {
+            "x": 5.0,
+            "y": 15.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 36.0,
+                "y": 15.0
+              }
+            }
+          ],
+          "closed": false
+        },
+        "segment_ids": [
+          1
+        ],
+        "width": {
+          "knots": [
+            {
+              "station": 0.0,
+              "width_m": 4.0
+            },
+            {
+              "station": 0.5,
+              "width_m": 6.0
+            },
+            {
+              "station": 1.0,
+              "width_m": 4.0
+            }
+          ]
+        },
+        "material": {
+          "kind": "conceptual",
+          "name": "wood"
+        },
+        "priority": 0
+      },
+      "7": {
+        "object_id": 7,
+        "axis_id": 6,
+        "curve": {
+          "start": {
+            "x": 20.0,
+            "y": 4.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 20.0,
+                "y": 27.0
+              }
+            }
+          ],
+          "closed": false
+        },
+        "segment_ids": [
+          2
+        ],
+        "width": {
+          "knots": [
+            {
+              "station": 0.0,
+              "width_m": 3.0
+            },
+            {
+              "station": 1.0,
+              "width_m": 3.0
+            }
+          ]
+        },
+        "material": {
+          "kind": "conceptual",
+          "name": "concrete"
+        },
+        "priority": 1
+      },
+      "9": {
+        "object_id": 9,
+        "axis_id": 8,
+        "curve": {
+          "start": {
+            "x": 43.0,
+            "y": 15.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 67.0,
+                "y": 15.0
+              }
+            }
+          ],
+          "closed": false
+        },
+        "segment_ids": [
+          3
+        ],
+        "width": {
+          "knots": [
+            {
+              "station": 0.0,
+              "width_m": 4.0
+            },
+            {
+              "station": 1.0,
+              "width_m": 4.0
+            }
+          ]
+        },
+        "material": {
+          "kind": "legacy_unknown"
+        },
+        "priority": 0
+      },
+      "11": {
+        "object_id": 11,
+        "axis_id": 10,
+        "curve": {
+          "start": {
+            "x": 55.0,
+            "y": 15.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 55.0,
+                "y": 30.0
+              }
+            }
+          ],
+          "closed": false
+        },
+        "segment_ids": [
+          4
+        ],
+        "width": {
+          "knots": [
+            {
+              "station": 0.0,
+              "width_m": 2.0
+            },
+            {
+              "station": 1.0,
+              "width_m": 2.0
+            }
+          ]
+        },
+        "material": {
+          "kind": "legacy_unknown"
+        },
+        "priority": 0
+      },
+      "13": {
+        "object_id": 13,
+        "axis_id": 12,
+        "curve": {
+          "start": {
+            "x": 82.0,
+            "y": 5.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 82.0,
+                "y": 15.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 94.0,
+                "y": 28.0
+              }
+            }
+          ],
+          "closed": false
+        },
+        "segment_ids": [
+          5,
+          6
+        ],
+        "width": {
+          "knots": [
+            {
+              "station": 0.0,
+              "width_m": 3.0
+            },
+            {
+              "station": 1.0,
+              "width_m": 3.0
+            }
+          ]
+        },
+        "material": {
+          "kind": "legacy_unknown"
+        },
+        "priority": 0
+      },
+      "15": {
+        "object_id": 15,
+        "axis_id": 14,
+        "curve": {
+          "start": {
+            "x": 82.0,
+            "y": 15.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 71.0,
+                "y": 28.0
+              }
+            }
+          ],
+          "closed": false
+        },
+        "segment_ids": [
+          7
+        ],
+        "width": {
+          "knots": [
+            {
+              "station": 0.0,
+              "width_m": 2.0
+            },
+            {
+              "station": 1.0,
+              "width_m": 2.0
+            }
+          ]
+        },
+        "material": {
+          "kind": "legacy_unknown"
+        },
+        "priority": 0
+      },
+      "17": {
+        "object_id": 17,
+        "axis_id": 16,
+        "curve": {
+          "start": {
+            "x": 10.0,
+            "y": 42.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 30.0,
+                "y": 42.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 30.0,
+                "y": 60.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 10.0,
+                "y": 60.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 10.0,
+                "y": 42.0
+              }
+            }
+          ],
+          "closed": true
+        },
+        "segment_ids": [
+          8,
+          9,
+          10,
+          11
+        ],
+        "width": {
+          "knots": [
+            {
+              "station": 0.0,
+              "width_m": 2.0
+            },
+            {
+              "station": 1.0,
+              "width_m": 2.0
+            }
+          ]
+        },
+        "material": {
+          "kind": "legacy_unknown"
+        },
+        "priority": 0
+      },
+      "19": {
+        "object_id": 19,
+        "axis_id": 18,
+        "curve": {
+          "start": {
+            "x": 43.0,
+            "y": 61.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 43.0,
+                "y": 42.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 47.0,
+                "y": 39.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 51.0,
+                "y": 42.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 51.0,
+                "y": 61.0
+              }
+            }
+          ],
+          "closed": false
+        },
+        "segment_ids": [
+          12,
+          13,
+          14,
+          15
+        ],
+        "width": {
+          "knots": [
+            {
+              "station": 0.0,
+              "width_m": 3.0
+            },
+            {
+              "station": 1.0,
+              "width_m": 3.0
+            }
+          ]
+        },
+        "material": {
+          "kind": "legacy_unknown"
+        },
+        "priority": 0
+      },
+      "21": {
+        "object_id": 21,
+        "axis_id": 20,
+        "curve": {
+          "start": {
+            "x": 61.0,
+            "y": 62.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 69.0,
+                "y": 48.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 79.0,
+                "y": 41.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 92.0,
+                "y": 39.0
+              }
+            }
+          ],
+          "closed": false
+        },
+        "segment_ids": [
+          16,
+          17,
+          18
+        ],
+        "width": {
+          "knots": [
+            {
+              "station": 0.0,
+              "width_m": 2.0
+            },
+            {
+              "station": 1.0,
+              "width_m": 2.0
+            }
+          ]
+        },
+        "material": {
+          "kind": "legacy_unknown"
+        },
+        "priority": 0
+      },
+      "23": {
+        "object_id": 23,
+        "axis_id": 22,
+        "curve": {
+          "start": {
+            "x": 90.0,
+            "y": 57.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 97.0,
+                "y": 58.0
+              }
+            }
+          ],
+          "closed": false
+        },
+        "segment_ids": [
+          19
+        ],
+        "width": {
+          "knots": [
+            {
+              "station": 0.0,
+              "width_m": 1.0
+            },
+            {
+              "station": 1.0,
+              "width_m": 1.0
+            }
+          ]
+        },
+        "material": {
+          "kind": "legacy_unknown"
+        },
+        "priority": 0
+      }
+    },
+    "regions": {
+      "3": {
+        "object_id": 3,
+        "boundary_id": 2,
+        "aliases": [],
+        "role": "surface",
+        "region": {
+          "outer": [
+            {
+              "x": 0.0,
+              "y": 0.0
+            },
+            {
+              "x": 100.0,
+              "y": 0.0
+            },
+            {
+              "x": 100.0,
+              "y": 70.0
+            },
+            {
+              "x": 0.0,
+              "y": 70.0
+            }
+          ],
+          "holes": [
+            [
+              {
+                "x": 9.1793212890625,
+                "y": 10.770183563232422
+              },
+              {
+                "x": 9.1793212890625,
+                "y": 19.60272979736328
+              },
+              {
+                "x": 13.953670501708984,
+                "y": 19.60272979736328
+              },
+              {
+                "x": 13.953670501708984,
+                "y": 10.770183563232422
+              }
+            ]
+          ]
+        },
+        "material": {
+          "kind": "legacy_unknown"
+        }
+      }
+    },
+    "network": {
+      "nodes": [
+        {
+          "id": 1,
+          "xy": {
+            "x": 5.0,
+            "y": 15.0
+          },
+          "incident": [
+            1
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 5,
+                "segment_id": 1
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "xy": {
+            "x": 36.0,
+            "y": 15.0
+          },
+          "incident": [
+            2
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 5,
+                "segment_id": 1
+              },
+              "end": true
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "xy": {
+            "x": 20.0,
+            "y": 4.0
+          },
+          "incident": [
+            3
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 7,
+                "segment_id": 2
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "xy": {
+            "x": 20.0,
+            "y": 27.0
+          },
+          "incident": [
+            4
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 7,
+                "segment_id": 2
+              },
+              "end": true
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "xy": {
+            "x": 43.0,
+            "y": 15.0
+          },
+          "incident": [
+            5
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 9,
+                "segment_id": 3
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "xy": {
+            "x": 67.0,
+            "y": 15.0
+          },
+          "incident": [
+            6
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 9,
+                "segment_id": 3
+              },
+              "end": true
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "xy": {
+            "x": 55.0,
+            "y": 15.0
+          },
+          "incident": [
+            5,
+            6,
+            7
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 11,
+                "segment_id": 4
+              },
+              "end": false
+            },
+            {
+              "kind": "intersection",
+              "first": {
+                "object_id": 9,
+                "segment_id": 3
+              },
+              "second": {
+                "object_id": 11,
+                "segment_id": 4
+              },
+              "ordinal": 0
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "xy": {
+            "x": 55.0,
+            "y": 30.0
+          },
+          "incident": [
+            7
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 11,
+                "segment_id": 4
+              },
+              "end": true
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "xy": {
+            "x": 82.0,
+            "y": 5.0
+          },
+          "incident": [
+            8
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 13,
+                "segment_id": 5
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "xy": {
+            "x": 82.0,
+            "y": 15.0
+          },
+          "incident": [
+            8,
+            9,
+            10
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 13,
+                "segment_id": 5
+              },
+              "end": true
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 13,
+                "segment_id": 6
+              },
+              "end": false
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 15,
+                "segment_id": 7
+              },
+              "end": false
+            },
+            {
+              "kind": "intersection",
+              "first": {
+                "object_id": 13,
+                "segment_id": 5
+              },
+              "second": {
+                "object_id": 15,
+                "segment_id": 7
+              },
+              "ordinal": 0
+            },
+            {
+              "kind": "intersection",
+              "first": {
+                "object_id": 13,
+                "segment_id": 6
+              },
+              "second": {
+                "object_id": 15,
+                "segment_id": 7
+              },
+              "ordinal": 0
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "xy": {
+            "x": 94.0,
+            "y": 28.0
+          },
+          "incident": [
+            9
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 13,
+                "segment_id": 6
+              },
+              "end": true
+            }
+          ]
+        },
+        {
+          "id": 12,
+          "xy": {
+            "x": 71.0,
+            "y": 28.0
+          },
+          "incident": [
+            10
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 15,
+                "segment_id": 7
+              },
+              "end": true
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "xy": {
+            "x": 10.0,
+            "y": 42.0
+          },
+          "incident": [
+            11,
+            14
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 17,
+                "segment_id": 8
+              },
+              "end": false
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 17,
+                "segment_id": 11
+              },
+              "end": true
+            }
+          ]
+        },
+        {
+          "id": 14,
+          "xy": {
+            "x": 30.0,
+            "y": 42.0
+          },
+          "incident": [
+            11,
+            12
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 17,
+                "segment_id": 8
+              },
+              "end": true
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 17,
+                "segment_id": 9
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 15,
+          "xy": {
+            "x": 30.0,
+            "y": 60.0
+          },
+          "incident": [
+            12,
+            13
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 17,
+                "segment_id": 9
+              },
+              "end": true
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 17,
+                "segment_id": 10
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 16,
+          "xy": {
+            "x": 10.0,
+            "y": 60.0
+          },
+          "incident": [
+            13,
+            14
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 17,
+                "segment_id": 10
+              },
+              "end": true
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 17,
+                "segment_id": 11
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 17,
+          "xy": {
+            "x": 43.0,
+            "y": 61.0
+          },
+          "incident": [
+            15
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 19,
+                "segment_id": 12
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 18,
+          "xy": {
+            "x": 43.0,
+            "y": 42.0
+          },
+          "incident": [
+            15,
+            16
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 19,
+                "segment_id": 12
+              },
+              "end": true
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 19,
+                "segment_id": 13
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 19,
+          "xy": {
+            "x": 47.0,
+            "y": 39.0
+          },
+          "incident": [
+            16,
+            17
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 19,
+                "segment_id": 13
+              },
+              "end": true
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 19,
+                "segment_id": 14
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 20,
+          "xy": {
+            "x": 51.0,
+            "y": 42.0
+          },
+          "incident": [
+            17,
+            18
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 19,
+                "segment_id": 14
+              },
+              "end": true
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 19,
+                "segment_id": 15
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 21,
+          "xy": {
+            "x": 51.0,
+            "y": 61.0
+          },
+          "incident": [
+            18
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 19,
+                "segment_id": 15
+              },
+              "end": true
+            }
+          ]
+        },
+        {
+          "id": 22,
+          "xy": {
+            "x": 61.0,
+            "y": 62.0
+          },
+          "incident": [
+            19
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 21,
+                "segment_id": 16
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 23,
+          "xy": {
+            "x": 69.0,
+            "y": 48.0
+          },
+          "incident": [
+            19,
+            20
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 21,
+                "segment_id": 16
+              },
+              "end": true
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 21,
+                "segment_id": 17
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 24,
+          "xy": {
+            "x": 79.0,
+            "y": 41.0
+          },
+          "incident": [
+            20,
+            21
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 21,
+                "segment_id": 17
+              },
+              "end": true
+            },
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 21,
+                "segment_id": 18
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 25,
+          "xy": {
+            "x": 92.0,
+            "y": 39.0
+          },
+          "incident": [
+            21
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 21,
+                "segment_id": 18
+              },
+              "end": true
+            }
+          ]
+        },
+        {
+          "id": 26,
+          "xy": {
+            "x": 90.0,
+            "y": 57.0
+          },
+          "incident": [
+            22
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 23,
+                "segment_id": 19
+              },
+              "end": false
+            }
+          ]
+        },
+        {
+          "id": 27,
+          "xy": {
+            "x": 97.0,
+            "y": 58.0
+          },
+          "incident": [
+            22
+          ],
+          "relations": [
+            {
+              "kind": "endpoint",
+              "source": {
+                "object_id": 23,
+                "segment_id": 19
+              },
+              "end": true
+            }
+          ]
+        },
+        {
+          "id": 28,
+          "xy": {
+            "x": 20.0,
+            "y": 15.0
+          },
+          "incident": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "relations": [
+            {
+              "kind": "intersection",
+              "first": {
+                "object_id": 5,
+                "segment_id": 1
+              },
+              "second": {
+                "object_id": 7,
+                "segment_id": 2
+              },
+              "ordinal": 0
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "id": 1,
+          "a": 1,
+          "b": 28,
+          "source_object_id": 5,
+          "segment_id": 1,
+          "t0": 0.0,
+          "t1": 0.4838709677419355,
+          "ordinal": 0
+        },
+        {
+          "id": 2,
+          "a": 28,
+          "b": 2,
+          "source_object_id": 5,
+          "segment_id": 1,
+          "t0": 0.4838709677419355,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 3,
+          "a": 3,
+          "b": 28,
+          "source_object_id": 7,
+          "segment_id": 2,
+          "t0": 0.0,
+          "t1": 0.4782608695652174,
+          "ordinal": 0
+        },
+        {
+          "id": 4,
+          "a": 28,
+          "b": 4,
+          "source_object_id": 7,
+          "segment_id": 2,
+          "t0": 0.4782608695652174,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 5,
+          "a": 5,
+          "b": 7,
+          "source_object_id": 9,
+          "segment_id": 3,
+          "t0": 0.0,
+          "t1": 0.5,
+          "ordinal": 0
+        },
+        {
+          "id": 6,
+          "a": 7,
+          "b": 6,
+          "source_object_id": 9,
+          "segment_id": 3,
+          "t0": 0.5,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 7,
+          "a": 7,
+          "b": 8,
+          "source_object_id": 11,
+          "segment_id": 4,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 8,
+          "a": 9,
+          "b": 10,
+          "source_object_id": 13,
+          "segment_id": 5,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 9,
+          "a": 10,
+          "b": 11,
+          "source_object_id": 13,
+          "segment_id": 6,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 10,
+          "a": 10,
+          "b": 12,
+          "source_object_id": 15,
+          "segment_id": 7,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 11,
+          "a": 13,
+          "b": 14,
+          "source_object_id": 17,
+          "segment_id": 8,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 12,
+          "a": 14,
+          "b": 15,
+          "source_object_id": 17,
+          "segment_id": 9,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 13,
+          "a": 15,
+          "b": 16,
+          "source_object_id": 17,
+          "segment_id": 10,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 14,
+          "a": 16,
+          "b": 13,
+          "source_object_id": 17,
+          "segment_id": 11,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 15,
+          "a": 17,
+          "b": 18,
+          "source_object_id": 19,
+          "segment_id": 12,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 16,
+          "a": 18,
+          "b": 19,
+          "source_object_id": 19,
+          "segment_id": 13,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 17,
+          "a": 19,
+          "b": 20,
+          "source_object_id": 19,
+          "segment_id": 14,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 18,
+          "a": 20,
+          "b": 21,
+          "source_object_id": 19,
+          "segment_id": 15,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 19,
+          "a": 22,
+          "b": 23,
+          "source_object_id": 21,
+          "segment_id": 16,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 20,
+          "a": 23,
+          "b": 24,
+          "source_object_id": 21,
+          "segment_id": 17,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 21,
+          "a": 24,
+          "b": 25,
+          "source_object_id": 21,
+          "segment_id": 18,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        },
+        {
+          "id": 22,
+          "a": 26,
+          "b": 27,
+          "source_object_id": 23,
+          "segment_id": 19,
+          "t0": 0.0,
+          "t1": 1.0,
+          "ordinal": 0
+        }
+      ],
+      "faces": [
+        {
+          "id": 2,
+          "owner_object_id": 5,
+          "source_objects": [
+            5
+          ],
+          "material": {
+            "kind": "conceptual",
+            "name": "wood"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 21.5,
+                "y": 12.064516127109528
+              },
+              {
+                "x": 36.0,
+                "y": 13.0
+              },
+              {
+                "x": 36.0,
+                "y": 17.0
+              },
+              {
+                "x": 21.5,
+                "y": 17.935483872890472
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 3,
+          "owner_object_id": 7,
+          "source_objects": [
+            7,
+            5
+          ],
+          "material": {
+            "kind": "conceptual",
+            "name": "concrete"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 18.5,
+                "y": 12.129032284021378
+              },
+              {
+                "x": 20.5,
+                "y": 12.0
+              },
+              {
+                "x": 21.5,
+                "y": 12.064516127109528
+              },
+              {
+                "x": 21.5,
+                "y": 17.935483872890472
+              },
+              {
+                "x": 20.5,
+                "y": 18.0
+              },
+              {
+                "x": 18.5,
+                "y": 17.870967715978622
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 4,
+          "owner_object_id": 7,
+          "source_objects": [
+            7
+          ],
+          "material": {
+            "kind": "conceptual",
+            "name": "concrete"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 18.5,
+                "y": 4.0
+              },
+              {
+                "x": 21.5,
+                "y": 4.0
+              },
+              {
+                "x": 21.5,
+                "y": 12.064516127109528
+              },
+              {
+                "x": 20.5,
+                "y": 12.0
+              },
+              {
+                "x": 18.5,
+                "y": 12.129032284021378
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 5,
+          "owner_object_id": 7,
+          "source_objects": [
+            7
+          ],
+          "material": {
+            "kind": "conceptual",
+            "name": "concrete"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 18.5,
+                "y": 17.870967715978622
+              },
+              {
+                "x": 20.5,
+                "y": 18.0
+              },
+              {
+                "x": 21.5,
+                "y": 17.935483872890472
+              },
+              {
+                "x": 21.5,
+                "y": 27.0
+              },
+              {
+                "x": 18.5,
+                "y": 27.0
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 6,
+          "owner_object_id": 9,
+          "source_objects": [
+            9
+          ],
+          "material": {
+            "kind": "legacy_unknown"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 43.0,
+                "y": 13.0
+              },
+              {
+                "x": 67.0,
+                "y": 13.0
+              },
+              {
+                "x": 67.0,
+                "y": 17.0
+              },
+              {
+                "x": 56.0,
+                "y": 17.0
+              },
+              {
+                "x": 56.0,
+                "y": 15.0
+              },
+              {
+                "x": 54.0,
+                "y": 15.0
+              },
+              {
+                "x": 54.0,
+                "y": 17.0
+              },
+              {
+                "x": 43.0,
+                "y": 17.0
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 7,
+          "owner_object_id": 9,
+          "source_objects": [
+            9,
+            11
+          ],
+          "material": {
+            "kind": "legacy_unknown"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 54.0,
+                "y": 15.0
+              },
+              {
+                "x": 56.0,
+                "y": 15.0
+              },
+              {
+                "x": 56.0,
+                "y": 17.0
+              },
+              {
+                "x": 54.0,
+                "y": 17.0
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 8,
+          "owner_object_id": 11,
+          "source_objects": [
+            11
+          ],
+          "material": {
+            "kind": "legacy_unknown"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 54.0,
+                "y": 17.0
+              },
+              {
+                "x": 56.0,
+                "y": 17.0
+              },
+              {
+                "x": 56.0,
+                "y": 30.0
+              },
+              {
+                "x": 54.0,
+                "y": 30.0
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 9,
+          "owner_object_id": 13,
+          "source_objects": [
+            13
+          ],
+          "material": {
+            "kind": "legacy_unknown"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 80.5,
+                "y": 5.0
+              },
+              {
+                "x": 83.5,
+                "y": 5.0
+              },
+              {
+                "x": 83.5,
+                "y": 14.413524270057678
+              },
+              {
+                "x": 95.10220515727997,
+                "y": 26.982579827308655
+              },
+              {
+                "x": 92.89779484272003,
+                "y": 29.017420172691345
+              },
+              {
+                "x": 81.70714992284775,
+                "y": 16.894221514463425
+              },
+              {
+                "x": 82.76338624954224,
+                "y": 15.645942211151123
+              },
+              {
+                "x": 81.23661375045776,
+                "y": 14.354057788848877
+              },
+              {
+                "x": 80.5,
+                "y": 15.224601328372955
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 10,
+          "owner_object_id": 13,
+          "source_objects": [
+            13,
+            15
+          ],
+          "material": {
+            "kind": "legacy_unknown"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 80.5,
+                "y": 15.224601328372955
+              },
+              {
+                "x": 81.23661375045776,
+                "y": 14.354057788848877
+              },
+              {
+                "x": 82.76338624954224,
+                "y": 15.645942211151123
+              },
+              {
+                "x": 81.70714992284775,
+                "y": 16.894221514463425
+              },
+              {
+                "x": 80.5,
+                "y": 15.586475729942322
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 11,
+          "owner_object_id": 15,
+          "source_objects": [
+            15
+          ],
+          "material": {
+            "kind": "legacy_unknown"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 70.23661375045776,
+                "y": 27.354057788848877
+              },
+              {
+                "x": 80.5,
+                "y": 15.224601328372955
+              },
+              {
+                "x": 80.5,
+                "y": 15.586475729942322
+              },
+              {
+                "x": 81.70714992284775,
+                "y": 16.894221514463425
+              },
+              {
+                "x": 71.76338624954224,
+                "y": 28.645942211151123
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 12,
+          "owner_object_id": 17,
+          "source_objects": [
+            17
+          ],
+          "material": {
+            "kind": "legacy_unknown"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 9.0,
+                "y": 41.0
+              },
+              {
+                "x": 31.0,
+                "y": 41.0
+              },
+              {
+                "x": 31.0,
+                "y": 61.0
+              },
+              {
+                "x": 9.0,
+                "y": 61.0
+              }
+            ],
+            "holes": [
+              [
+                {
+                  "x": 11.0,
+                  "y": 43.0
+                },
+                {
+                  "x": 11.0,
+                  "y": 59.0
+                },
+                {
+                  "x": 29.0,
+                  "y": 59.0
+                },
+                {
+                  "x": 29.0,
+                  "y": 43.0
+                }
+              ]
+            ]
+          }
+        },
+        {
+          "id": 13,
+          "owner_object_id": 19,
+          "source_objects": [
+            19
+          ],
+          "material": {
+            "kind": "legacy_unknown"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 41.5,
+                "y": 41.25
+              },
+              {
+                "x": 42.10000002384186,
+                "y": 40.800000071525574
+              },
+              {
+                "x": 46.10000002384186,
+                "y": 37.800000071525574
+              },
+              {
+                "x": 47.0,
+                "y": 37.125
+              },
+              {
+                "x": 47.89999997615814,
+                "y": 37.800000071525574
+              },
+              {
+                "x": 51.89999997615814,
+                "y": 40.800000071525574
+              },
+              {
+                "x": 52.5,
+                "y": 41.25
+              },
+              {
+                "x": 52.5,
+                "y": 61.0
+              },
+              {
+                "x": 49.5,
+                "y": 61.0
+              },
+              {
+                "x": 49.5,
+                "y": 42.75
+              },
+              {
+                "x": 47.0,
+                "y": 40.875
+              },
+              {
+                "x": 44.5,
+                "y": 42.75
+              },
+              {
+                "x": 44.5,
+                "y": 61.0
+              },
+              {
+                "x": 41.5,
+                "y": 61.0
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 14,
+          "owner_object_id": 21,
+          "source_objects": [
+            21
+          ],
+          "material": {
+            "kind": "legacy_unknown"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 60.13175690174103,
+                "y": 61.50386106967926
+              },
+              {
+                "x": 68.13175690174103,
+                "y": 47.50386106967926
+              },
+              {
+                "x": 68.2429438829422,
+                "y": 47.30928373336792
+              },
+              {
+                "x": 68.4265376329422,
+                "y": 47.18076813220978
+              },
+              {
+                "x": 78.4265376329422,
+                "y": 40.18076813220978
+              },
+              {
+                "x": 78.61752450466156,
+                "y": 40.04707729816437
+              },
+              {
+                "x": 91.84794282913208,
+                "y": 38.01162827014923
+              },
+              {
+                "x": 92.15205717086792,
+                "y": 39.98837172985077
+              },
+              {
+                "x": 79.38247549533844,
+                "y": 41.95292270183563
+              },
+              {
+                "x": 69.7570561170578,
+                "y": 48.69071626663208
+              },
+              {
+                "x": 61.86824309825897,
+                "y": 62.49613893032074
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 15,
+          "owner_object_id": 23,
+          "source_objects": [
+            23
+          ],
+          "material": {
+            "kind": "legacy_unknown"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 89.9292893409729,
+                "y": 57.49497473239899
+              },
+              {
+                "x": 90.0707106590271,
+                "y": 56.50502526760101
+              },
+              {
+                "x": 97.0707106590271,
+                "y": 57.50502526760101
+              },
+              {
+                "x": 96.9292893409729,
+                "y": 58.49497473239899
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 16,
+          "owner_object_id": 5,
+          "source_objects": [
+            5
+          ],
+          "material": {
+            "kind": "conceptual",
+            "name": "wood"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 5.0,
+                "y": 13.0
+              },
+              {
+                "x": 9.1793212890625,
+                "y": 12.730366468429565
+              },
+              {
+                "x": 9.1793212890625,
+                "y": 17.269633531570435
+              },
+              {
+                "x": 5.0,
+                "y": 17.0
+              }
+            ],
+            "holes": []
+          }
+        },
+        {
+          "id": 17,
+          "owner_object_id": 5,
+          "source_objects": [
+            5
+          ],
+          "material": {
+            "kind": "conceptual",
+            "name": "wood"
+          },
+          "region": {
+            "outer": [
+              {
+                "x": 13.953670501708984,
+                "y": 12.422343850135803
+              },
+              {
+                "x": 18.5,
+                "y": 12.129032284021378
+              },
+              {
+                "x": 18.5,
+                "y": 17.870967715978622
+              },
+              {
+                "x": 13.953670501708984,
+                "y": 17.577656149864197
+              }
+            ],
+            "holes": []
+          }
+        }
+      ],
+      "node_lineage": [],
+      "edge_lineage": [],
+      "face_lineage": [
+        {
+          "previous": 4,
+          "descendants": [
+            3,
+            4
+          ]
+        },
+        {
+          "previous": 5,
+          "descendants": [
+            3,
+            5
+          ]
+        },
+        {
+          "previous": 9,
+          "descendants": [
+            9,
+            10
+          ]
+        },
+        {
+          "previous": 10,
+          "descendants": [
+            9,
+            10,
+            11
+          ]
+        },
+        {
+          "previous": 1,
+          "descendants": [
+            16,
+            17
+          ]
+        }
+      ]
+    },
+    "site_region": 3,
+    "exclusions": [],
+    "counters": {
+      "next_segment": 20,
+      "next_node": 29,
+      "next_edge": 23,
+      "next_face": 18
+    },
+    "segment_lineage": [],
+    "modified_ids": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "migration_receipt": {
+      "source_schema": 13,
+      "source_sha256": "aac2afb4b37134a112b74842662b0eaefe49d9c01d048416e338a8f4b7466194",
+      "source_size_bytes": 6069
+    }
+  }
+}

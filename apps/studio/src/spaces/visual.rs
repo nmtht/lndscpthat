@@ -19,6 +19,9 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent},
 };
 use geometry::{Point2, Shape, Similarity2};
+#[path = "geometry_author.rs"]
+pub(super) mod geometry_author;
+use geometry_author::{Action as GeometryAction, Field as GeometryField};
 use project::{
     Artifact, AssemblyLayer, CanvasPoint, Command, ConceptKind, ConceptSymbol, DetailedPlant,
     EntityId, PavingDraft, PavingKind, Project, SurfaceDraft, VisionLink,
@@ -66,6 +69,7 @@ pub(super) enum TextKind {
     AssetField(EntityId, asset_editor::Field),
     AssetInstanceSize(EntityId, u8),
     ContourCoordinate(Selection, Grip, u64),
+    Geometry(GeometryField),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -157,6 +161,7 @@ pub(super) struct State {
     pub contour_grip: Option<(Selection, Grip)>,
     pub wire: Option<EntityId>,
     pub draft: Vec<Point2>,
+    pub author: geometry_author::Author,
     pub drawing: bool,
     pub cursor: Option<Vec2>,
     pub saved_revision: u64,
@@ -222,6 +227,7 @@ impl Default for State {
             contour_grip: None,
             wire: None,
             draft: vec![],
+            author: Default::default(),
             drawing: false,
             cursor: None,
             saved_revision: 0,
@@ -275,6 +281,7 @@ impl Default for State {
 pub(super) enum Action {
     Project(super::project_session::Action),
     Guided(GuidedEdit),
+    Geometry(GeometryAction),
     ContourCoordinates,
     ContourInsert,
     ContourDelete,
@@ -484,7 +491,11 @@ impl State {
     pub fn view(&self, space: Space) -> View {
         self.views[space as usize]
     }
+    pub(super) fn geometry_operation_active(&self) -> bool {
+        self.author.active()
+    }
     pub(super) fn clear_drag(&mut self) {
+        self.author.drag = None;
         self.drag = None;
         self.contour_drag = None;
     }
@@ -492,6 +503,11 @@ impl State {
         if self.selections[space as usize] != s {
             self.inspector_scroll = 0.;
             self.contour_grip = None;
+            self.author.selected = None;
+            if !s.is_some_and(|sel| self.author.pick_candidates.contains(&contour_id(sel))) {
+                self.author.pick_candidates.clear();
+                self.author.pick_revision = None;
+            }
             self.zone_style = false;
             self.clear_drag();
         }
@@ -525,15 +541,28 @@ impl State {
         }
     }
     pub fn scene_choice_record(&self, space: Space) -> Option<EntityId> {
-        if self.scene_primary && space == Space::Vision {
-            return match self.scene_selection {
-                Some(Selection::Record(id)) => Some(id),
-                _ => None,
+        if self.scene_primary {
+            let selected = if space == Space::Vision {
+                self.scene_selection
+            } else {
+                self.selected(space)
             };
+            return selected.map(contour_id);
         }
         self.choice_record(space)
     }
     pub fn prune(&mut self, project: &Project) {
+        if self.author.pick_revision != Some(project.revision()) {
+            self.author.pick_candidates.clear();
+            self.author.pick_revision = None;
+        }
+        if self.author.selected.is_some_and(|(id, _)| {
+            project
+                .geometry_v2_view()
+                .is_none_or(|v| !v.owns_object(id))
+        }) {
+            self.author.selected = None;
+        }
         if self.scene_selection.is_some_and(|s| match s {
             Selection::Record(id) => project.record(id).is_none(),
             Selection::Geometry(id) => project.get(id).is_none(),
@@ -795,12 +824,16 @@ impl State {
             && (!self.draft.is_empty()
                 || self.drawing
                 || self.contour_drag.is_some()
+                || self.geometry_operation_active()
                 || self.library.armed.is_some())
         {
             e.status =
                 "Завершите текущую форму (Enter) или отмените (Esc), затем смените стадию".into();
             return;
         }
+        self.author.pick_candidates.clear();
+        self.author.pick_revision = None;
+        self.author.selected = None;
         let global_selection = self.scene_selection;
         self.catalog.open = false;
         self.library.close();
@@ -906,6 +939,7 @@ impl State {
         self.clear_drag();
         self.wire = None;
         self.draft.clear();
+        self.author.clear_draft();
         self.drawing = false;
         self.cursor = None;
         if !self.views[space as usize].initialized {
@@ -1028,6 +1062,9 @@ impl State {
                 };
                 format!("{width} м")
             }
+            TextKind::Geometry(field) => {
+                geometry_author::text_initial(self, e, field).unwrap_or_default()
+            }
             TextKind::ContourCoordinate(target, grip, _) => {
                 let Some(contour) = Contour::from_record(&e.doc.model, contour_id(target)) else {
                     return;
@@ -1119,6 +1156,7 @@ impl State {
                     | TextKind::GraphParam(..)
                     | TextKind::GuidedParam(..)
                     | TextKind::ContourCoordinate(..)
+                    | TextKind::Geometry(..)
             ),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
@@ -1129,12 +1167,20 @@ impl State {
             "Введите текст · Enter: применить · Shift+Enter: новая строка".into()
         };
     }
+    pub(super) fn open_geometry_text(&mut self, e: &mut Editor, f: GeometryField) {
+        self.open_editor(e, TextKind::Geometry(f));
+    }
     fn apply_text(&mut self, e: &mut Editor) -> Result<(), String> {
         let edit = self
             .editing
             .clone()
             .ok_or("Поле редактирования не открыто")?;
         let value = edit.buffer.trim().to_owned();
+        if let TextKind::Geometry(field) = edit.kind {
+            geometry_author::apply_text(self, e, field, &value)?;
+            self.editing = None;
+            return Ok(());
+        }
         if asset_editor::apply_text(e, self, edit.kind, &value)? {
             self.editing = None;
             return Ok(());
@@ -1262,6 +1308,7 @@ impl State {
                 result.map_err(|x| operation_error("Ширина не изменена", x))?;
             } else {
                 self.path_width = width;
+                self.author.error = None;
             }
             self.editing = None;
             self.confirm_reload = false;
@@ -1389,7 +1436,8 @@ impl State {
             | TextKind::VisionMediaPath(_)
             | TextKind::ZoneName(_)
             | TextKind::ZoneDescription(_)
-            | TextKind::ContourCoordinate(..) => {
+            | TextKind::ContourCoordinate(..)
+            | TextKind::Geometry(..) => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -1731,6 +1779,11 @@ impl State {
         Ok(())
     }
     fn finish_draft(&mut self, e: &mut Editor) -> Result<(), String> {
+        if geometry_author::enabled(self, e)
+            && matches!(self.tool, Tool::Path | Tool::Area | Tool::Mask)
+        {
+            return geometry_author::finish(self, e);
+        }
         if !matches!(
             self.tool,
             Tool::Path | Tool::Area | Tool::Mask | Tool::Sketch
@@ -1824,6 +1877,7 @@ impl State {
             id
         };
         self.draft.clear();
+        self.author.clear_draft();
         self.drawing = false;
         if self.tool == Tool::Path {
             self.tool = Tool::Pick;
@@ -1991,7 +2045,8 @@ impl State {
                     && (self.drawing
                         || !self.draft.is_empty()
                         || !self.brush_preview.is_empty()
-                        || self.contour_drag.is_some())
+                        || self.contour_drag.is_some()
+                        || self.geometry_operation_active())
                 {
                     return Err(
                         "Сначала завершите форму (Enter) или отмените (Esc), затем откройте граф"
@@ -2463,6 +2518,7 @@ impl State {
                     || !self.draft.is_empty()
                     || !self.brush_preview.is_empty()
                     || self.contour_drag.is_some()
+                    || self.geometry_operation_active()
                 {
                     return Err("Сначала завершите или отмените эскиз".into());
                 }
@@ -2800,6 +2856,9 @@ impl State {
         // while search is open, even if their old UI nodes still exist.
         match a {
             Action::PaletteOpen => {
+                if self.geometry_operation_active() {
+                    return Err("Завершите или отмените форму перед поиском команд".into());
+                }
                 if self.editing.is_some() {
                     return Err("Сначала завершите или отмените ввод".into());
                 }
@@ -2814,6 +2873,7 @@ impl State {
                     } else if self.drawing {
                         self.drawing = false;
                         self.draft.clear();
+                        self.author.clear_draft();
                         self.brush_preview.clear();
                         self.brush_revision = None;
                     }
@@ -2846,6 +2906,23 @@ impl State {
             _ => {}
         }
         let space = e.doc.active;
+        if self.geometry_operation_active()
+            && !matches!(
+                a,
+                Action::Finish
+                    | Action::ToggleInspector
+                    | Action::Snap
+                    | Action::DetailView(_)
+                    | Action::Fit
+                    | Action::EditPathWidth
+                    | Action::PathWidth(_)
+                    | Action::ApplyText
+                    | Action::CancelText
+                    | Action::Geometry(GeometryAction::Mode(_))
+            )
+        {
+            return Err("Завершите форму (Enter) или отмените (Esc)".into());
+        }
         self.detail_preview_world = None;
         if self.editing.is_some()
             && !matches!(
@@ -2858,12 +2935,30 @@ impl State {
         {
             return Err("Сначала примените или отмените ввод".into());
         }
+        if geometry_author::canonical(&e.doc.model, self.selected(space)).is_some()
+            && matches!(
+                a,
+                Action::ContourCoordinates
+                    | Action::ContourInsert
+                    | Action::ContourDelete
+                    | Action::EditPathWidth
+                    | Action::PathWidth(_)
+                    | Action::Resize(_)
+            )
+            && (!matches!(a, Action::PathWidth(_) | Action::EditPathWidth)
+                || self.tool != Tool::Path)
+        {
+            return Err("Используйте авторские ручки Geometry 2.0".into());
+        }
         match a {
             Action::Project(_)
             | Action::PaletteOpen
             | Action::PaletteClose
             | Action::PaletteChoose(_) => unreachable!(),
             Action::ToggleInspector => {
+                if self.author.drag.is_some() {
+                    return Err("Сначала завершите перетаскивание".into());
+                }
                 self.inspector_collapsed = !self.inspector_collapsed;
                 self.clear_drag();
                 self.design.drag = None;
@@ -2880,6 +2975,7 @@ impl State {
                 self.edit_guided(e, edit, size)?;
             }
             Action::Library(edit) => asset_editor::dispatch(e, self, edit, size)?,
+            Action::Geometry(a) => geometry_author::action(self, e, a)?,
             Action::ContourBack => {
                 self.clear_drag();
                 self.contour_grip = None;
@@ -2887,7 +2983,7 @@ impl State {
                 e.status = "Свойства объекта".into();
             }
             Action::ContourCoordinates | Action::ContourInsert | Action::ContourDelete => {
-                if self.contour_drag.is_some() {
+                if self.contour_drag.is_some() || self.author.drag.is_some() {
                     return Err("Завершите перетаскивание".into());
                 }
                 let (target, grip) = self.contour_grip.ok_or("Выберите ручку контура")?;
@@ -2935,6 +3031,17 @@ impl State {
             }
 
             Action::Tool(t) => {
+                if e.native
+                    && self.scene_primary
+                    && e.doc.model.geometry_v2_view().is_none()
+                    && matches!(t, Tool::Path | Tool::Area | Tool::Mask)
+                {
+                    return Err("Создайте отдельную копию Geometry 2.0 через меню «Файл»".into());
+                }
+                if self.geometry_operation_active() && self.tool != t {
+                    return Err("Завершите или отмените форму".into());
+                }
+
                 if self.scene_primary && t == Tool::Sketch && self.scene_visible(space) {
                     return Err("Свободный нетипизированный эскиз доступен только в прежнем 2D виде; в общей сцене выберите дорожку или область".into());
                 }
@@ -2965,6 +3072,7 @@ impl State {
                 self.clear_drag();
                 self.wire = None;
                 self.draft.clear();
+                self.author.clear_draft();
                 self.drawing = false;
                 e.status = match t {
                     Tool::Pick => "Клик: выбрать · перетаскивание: переместить",
@@ -3006,6 +3114,7 @@ impl State {
                 self.brush_revision = None;
                 self.brush_preview.clear();
                 self.draft.clear();
+                self.author.clear_draft();
                 self.drawing = false;
                 self.planting_open = false;
                 self.proposal = None;
@@ -3028,7 +3137,8 @@ impl State {
             }
             Action::Undo | Action::Redo => {
                 if self.scene_primary
-                    && (!self.draft.is_empty()
+                    && (self.geometry_operation_active()
+                        || !self.draft.is_empty()
                         || self.drawing
                         || self.contour_drag.is_some()
                         || !self.brush_preview.is_empty())
@@ -3050,8 +3160,12 @@ impl State {
                 )?;
                 self.clear_drag();
                 self.contour_grip = None;
+                self.author.selected = None;
+                self.author.pick_candidates.clear();
+                self.author.pick_revision = None;
                 self.wire = None;
                 self.draft.clear();
+                self.author.clear_draft();
                 self.prune(&e.doc.model);
                 self.source.prune(&e.doc.model);
                 self.source.data_ready = false;
@@ -3063,6 +3177,9 @@ impl State {
                 self.confirm_reload = false;
             }
             Action::Fit => {
+                if self.author.drag.is_some() {
+                    return Err("Сначала завершите перетаскивание".into());
+                }
                 self.clear_drag();
                 if self.scene_primary && self.scene_visible(space) && !self.detail_3d {
                     self.top_view = None;
@@ -3408,7 +3525,11 @@ impl State {
                 e.status = "Проектный рельеф возвращён к исходным отметкам".into();
             }
             Action::GroupMode => {
-                if !self.draft.is_empty() || self.drawing || self.contour_drag.is_some() {
+                if !self.draft.is_empty()
+                    || self.drawing
+                    || self.contour_drag.is_some()
+                    || self.geometry_operation_active()
+                {
                     return Err(
                         "Сначала завершите форму (Enter) или отмените (Esc), затем выберите группу"
                             .into(),
@@ -3465,6 +3586,7 @@ impl State {
             }
             Action::BrushCancel => {
                 self.draft.clear();
+                self.author.clear_draft();
                 self.brush_preview.clear();
                 self.brush_revision = None;
                 self.drawing = false;
@@ -3488,6 +3610,7 @@ impl State {
                 self.brush_revision = None;
                 self.brush_preview.clear();
                 self.draft.clear();
+                self.author.clear_draft();
                 self.confirm_reload = false;
                 e.status = format!("Создано {} условных объектов одной операцией", ids.len());
             }
@@ -3735,6 +3858,9 @@ impl State {
             }
             Action::AdjustPlant(f, delta) => self.adjust_plant(e, f, delta)?,
             Action::DetailView(on) => {
+                if self.author.drag.is_some() {
+                    return Err("Сначала завершите перетаскивание".into());
+                }
                 self.detail_3d = on;
                 self.cursor = None;
                 self.clear_drag();
@@ -4009,6 +4135,9 @@ impl State {
             return None;
         }
         let target = self.selected(space)?;
+        if geometry_author::canonical(model, Some(target)).is_some() {
+            return None;
+        }
         // Detail's concept ghosts are not actual detail geometry; never edit an
         // independent concept boundary by mistake in the Detail workspace.
         if space == Space::Detail
@@ -4380,6 +4509,13 @@ impl State {
         viewport: Rect,
         local: Vec2,
     ) -> Result<(), String> {
+        if geometry_author::enabled(self, e) {
+            let (point, _) =
+                geometry_author::snapped(self, &e.doc.model, projection, viewport, local, None)
+                    .ok_or("Нет точки на рельефе")?;
+            self.cursor = Some(local);
+            return geometry_author::press(self, e, point);
+        }
         let (point, _) = self
             .scene_draft_point(&e.doc.model, projection, viewport, local)
             .ok_or("Нет точки на видимом рельефе")?;
@@ -4832,6 +4968,7 @@ impl State {
                 self.finish_draft(e)?;
             } else {
                 self.draft.clear();
+                self.author.clear_draft();
             }
         }
         Ok(())
@@ -4995,6 +5132,7 @@ impl State {
             }
             if self.guided.resume.take().is_some() {
                 self.draft.clear();
+                self.author.clear_draft();
                 self.drawing = false;
                 self.tool = Tool::Pick;
                 self.guided.open = true;
@@ -5092,12 +5230,37 @@ impl State {
                         && !self.draft.is_empty()
                         && matches!(self.tool, Tool::Path | Tool::Area | Tool::Mask) =>
                 {
-                    self.draft.pop();
+                    if geometry_author::enabled(self, e) && self.tool == Tool::Path {
+                        self.author.backspace();
+                        self.draft = self.author.click_points();
+                    } else {
+                        self.draft.pop();
+                    }
+                    self.author.error = None;
                     e.status = format!(
                         "{} точек черновика · история проекта не менялась",
                         self.draft.len()
                     );
                     None
+                }
+                KeyCode::Delete | KeyCode::Backspace
+                    if self.author.selected.is_some() && !self.geometry_operation_active() =>
+                {
+                    Some(Action::Geometry(GeometryAction::Delete))
+                }
+                KeyCode::Delete
+                    if geometry_author::enabled(self, e)
+                        && e.doc.active == Space::Concept
+                        && self.tool == Tool::Pick
+                        && !self.geometry_operation_active()
+                        && self.author.selected.is_none()
+                        && geometry_author::canonical(
+                            &e.doc.model,
+                            self.selected(e.doc.active),
+                        )
+                        .is_some() =>
+                {
+                    Some(Action::Geometry(GeometryAction::DeleteAuthor))
                 }
                 KeyCode::Delete | KeyCode::Backspace
                     if self
@@ -5119,7 +5282,8 @@ impl State {
                     Some(Action::Finish)
                 }
                 KeyCode::Escape => {
-                    let active = self.drag.is_some()
+                    let active = self.geometry_operation_active()
+                        || self.drag.is_some()
                         || self.wire.is_some()
                         || !self.draft.is_empty()
                         || self.drawing
@@ -5129,6 +5293,7 @@ impl State {
                     self.clear_drag();
                     self.wire = None;
                     self.draft.clear();
+                    self.author.clear_draft();
                     self.drawing = false;
                     self.tool = Tool::Pick;
                     self.brush_revision = None;
@@ -5404,6 +5569,9 @@ fn stop_camera_input(pointer: &mut PointerState) {
 fn picked_path(p: &Project, at: Point2) -> Option<EntityId> {
     p.concept_paths()
         .filter_map(|(id, path)| {
+            if p.geometry_v2_view().is_some_and(|v| v.path(id).is_some()) {
+                return None;
+            }
             let Shape::Polyline { vertices } = &p.get(path.axis)?.shape else {
                 return None;
             };
@@ -5446,6 +5614,7 @@ fn sync_layout(s: &mut State, pointer: &mut PointerState, size: Vec2) -> (Layout
         } else if s.drawing {
             s.drawing = false;
             s.draft.clear();
+            s.author.clear_draft();
             s.brush_preview.clear();
             s.brush_revision = None;
         }
@@ -5703,6 +5872,18 @@ pub(super) fn input(
                 }
                 if state.scene_visible(e.doc.active) {
                     if let Some(drag) = &pointer.scene_drag {
+                        if state.author.drag.is_some() {
+                            let delta = drag.delta(local, viewport, e.doc.model.revision());
+                            geometry_author::motion(
+                                &mut state,
+                                &e,
+                                &drag.projection,
+                                viewport,
+                                local,
+                                delta,
+                            );
+                            continue;
+                        }
                         if state.contour_drag.is_some() {
                             state.update_scene_contour(&e.doc.model, drag, local, viewport);
                             continue;
@@ -5866,6 +6047,7 @@ pub(super) fn input(
                     if pointer.scene_drag.is_none()
                         && state.editing.is_none()
                         && state.contour_drag.is_none()
+                        && state.author.drag.is_none()
                     {
                         pointer.pan = ev.state.is_pressed()
                             && if e.doc.active == Space::Detail && state.detail_3d {
@@ -6012,11 +6194,13 @@ pub(super) fn input(
                                             .ground(uv)
                                             .and_then(|p| picked_path(&e.doc.model, p))
                                     })
-                                    .map(Selection::Record);
+                                    .and_then(|id| {
+                                        geometry_author::selection_for_id(&e.doc.model, id)
+                                    });
                                 e.status = "ДНК · пространственный выбор сохранён, исходники не редактируются здесь".into();
                                 continue;
                             }
-                            if e.doc.active == Space::Concept
+                            if (e.doc.active == Space::Concept || state.author.hole.is_some())
                                 && matches!(state.tool, Tool::Path | Tool::Area | Tool::Mask)
                             {
                                 if let Err(error) =
@@ -6024,6 +6208,28 @@ pub(super) fn input(
                                 {
                                     e.status = error;
                                 }
+                                continue;
+                            }
+                            if geometry_author::begin_drag(
+                                &mut state,
+                                &mut e,
+                                &projection,
+                                viewport,
+                                local,
+                            ) && let Some(d) = state.author.drag.as_ref()
+                                && let Some(start) = projection.ground(uv)
+                            {
+                                let drag = SceneDrag {
+                                    projection: projection.clone(),
+                                    viewport,
+                                    id: d.id,
+                                    start,
+                                    screen: local,
+                                    revision: e.doc.model.revision(),
+                                };
+                                stop_camera_input(&mut pointer);
+                                pointer.scene_drag = Some(drag);
+                                pointer.canvas_press = true;
                                 continue;
                             }
                             if let Some(drag) =
@@ -6049,7 +6255,14 @@ pub(super) fn input(
                                 }
                                 continue;
                             }
-                            let object = projection.pick(uv, &e.doc.model, state.detail_age);
+                            let object = if e.doc.model.geometry_v2_view().is_some() {
+                                state.author.pick_candidates =
+                                    projection.pick_candidates(uv, &e.doc.model, state.detail_age);
+                                state.author.pick_revision = Some(e.doc.model.revision());
+                                state.author.pick_candidates.first().copied()
+                            } else {
+                                projection.pick(uv, &e.doc.model, state.detail_age)
+                            };
                             let id = if e.doc.active == Space::Concept {
                                 object
                                     .and_then(|id| match e.doc.model.record(id) {
@@ -6071,6 +6284,14 @@ pub(super) fn input(
                                             | Artifact::Symbol { .. }
                                             | Artifact::ConceptPath { .. },
                                         ) => Some(id),
+                                        _ if e
+                                            .doc
+                                            .model
+                                            .geometry_v2_view()
+                                            .is_some_and(|v| v.owns_object(id)) =>
+                                        {
+                                            Some(id)
+                                        }
                                         _ => None,
                                     })
                                     .or_else(|| at.and_then(|p| picked_path(&e.doc.model, p)))
@@ -6088,8 +6309,17 @@ pub(super) fn input(
                                     }
                                     continue;
                                 }
-                                state.choose(space, Some(Selection::Record(id)));
+                                let selection = geometry_author::selection_for_id(&e.doc.model, id)
+                                    .unwrap_or(Selection::Record(id));
+                                state.choose(space, Some(selection));
                                 state.group[space as usize].clear();
+                                if geometry_author::canonical(&e.doc.model, Some(selection))
+                                    .is_some()
+                                {
+                                    pointer.canvas_press = false;
+                                    e.status="Авторская геометрия выбрана · ручки контура и свойства справа".into();
+                                    continue;
+                                }
                                 if (space == Space::Concept
                                     && (!matches!(
                                         e.doc.model.record(id),
@@ -6200,6 +6430,23 @@ pub(super) fn input(
                             }
                             continue;
                         }
+                        if state.author.drag.is_some()
+                            && let Some(drag) = pointer.scene_drag.take()
+                        {
+                            let delta = drag.delta(local, viewport, e.doc.model.revision());
+                            geometry_author::motion(
+                                &mut state,
+                                &e,
+                                &drag.projection,
+                                viewport,
+                                local,
+                                delta,
+                            );
+                            if let Err(err) = geometry_author::release(&mut state, &mut e) {
+                                e.status = err;
+                            }
+                            continue;
+                        }
                         if state.contour_drag.is_some()
                             && let Some(drag) = pointer.scene_drag.take()
                         {
@@ -6261,7 +6508,10 @@ pub(super) fn input(
                     }
                     continue;
                 }
-                if state.editing.is_some() || state.contour_drag.is_some() {
+                if state.editing.is_some()
+                    || state.contour_drag.is_some()
+                    || state.author.drag.is_some()
+                {
                     continue;
                 }
                 if let Some(cursor) = pointer.cursor.or_else(|| w.cursor_position())
@@ -6374,6 +6624,7 @@ pub(super) fn input(
                 } else if state.drawing {
                     state.drawing = false;
                     state.draft.clear();
+                    state.author.clear_draft();
                     state.brush_preview.clear();
                     state.brush_revision = None;
                 }

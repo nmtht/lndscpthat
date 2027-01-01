@@ -156,7 +156,7 @@ fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
     let doc = match if demo || home {
         Document::new()
     } else {
-        Document::open(&path)
+        Document::open_native(&path)
     } {
         Ok(doc) => doc,
         Err(e) => {

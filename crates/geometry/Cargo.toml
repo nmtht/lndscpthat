@@ -7,3 +7,7 @@ rust-version.workspace = true
 [dependencies]
 serde.workspace = true
 earcutr.workspace = true
+geo = { version = "=0.32.0", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true

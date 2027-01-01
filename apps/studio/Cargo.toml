@@ -11,6 +11,7 @@ image = { version = "=0.25.10", default-features = false, features = ["png"] }
 zune-core = "=0.5.4"
 zune-jpeg = "=0.5.15"
 serde_json.workspace = true
+sha2 = "=0.10.9"
 render-3d = { path = "../../crates/render-3d" }
 geometry = { path = "../../crates/geometry" }
 spatial = { path = "../../crates/spatial" }

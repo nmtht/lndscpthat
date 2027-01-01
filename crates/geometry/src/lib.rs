@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use std::{error::Error, f64::consts::TAU, fmt};
 
+pub mod v2;
+
 pub const TOLERANCE_M: f64 = 0.001;
 const MAX_ARC_SEGMENTS: usize = 200_000;
 

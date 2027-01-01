@@ -40,7 +40,7 @@ pub(super) fn home(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: V
     );
     let cw = (w - 16.) * 0.5;
     for (i, (title, caption, a)) in [
-        ("Новый проект", "Пустой участок · начать с Видения", P::New),
+        ("Новый проект", "Пустой участок · начать с ДНК", P::New),
         (
             "Открыть проект",
             "Выбрать существующий файл .lndscp.json",
@@ -133,9 +133,17 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
     );
     p.cmd.entity(overlay).insert(GlobalZIndex(1000));
     let (w, h): (f32, f32) = match s.session.modal {
-        Modal::Menu => (480., 424.),
+        Modal::Menu => (
+            480.,
+            if e.doc.model.geometry_v2_view().is_none() {
+                470.
+            } else {
+                424.
+            },
+        ),
         Modal::Path { .. } => (720., 276.),
         Modal::Dirty(_) => (600., 246.),
+        Modal::Migration { .. } => (740., 355.),
         Modal::Overwrite { .. } => (620., 246.),
         Modal::None => unreachable!(),
     };
@@ -152,7 +160,7 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
     match &s.session.modal {
         Modal::Menu => {
             p.text(panel, 22., 12., w - 90., 38., "Файл проекта", 23., LIGHT);
-            let list = [
+            let mut list = vec![
                 ("Новый проект", "Ctrl/⌘ N", P::New),
                 ("Открыть…", "Ctrl/⌘ O", P::Open),
                 ("Сохранить", "Ctrl/⌘ S", P::Save),
@@ -161,6 +169,12 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 ("На главный экран", "Недавние проекты", P::Home),
                 ("Закрыть приложение", "", P::Close),
             ];
+            if e.doc.model.geometry_v2_view().is_none() {
+                list.insert(
+                    4,
+                    ("Создать копию Geometry 2.0", "Новый формат", P::Migrate),
+                );
+            }
             for (i, (name, shortcut, action)) in list.into_iter().enumerate() {
                 let y = 65. + i as f32 * 46.;
                 p.button(
@@ -227,6 +241,45 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 true,
             );
         }
+        Modal::Migration {
+            summary,
+            source_digest,
+        } => {
+            p.text(
+                panel,
+                22.,
+                14.,
+                w - 90.,
+                38.,
+                "Копия Geometry 2.0",
+                23.,
+                LIGHT,
+            );
+            p.text(panel, 22., 58., w - 44., 50., "Новые кривые, узлы и контуры. Исходный файл останется неизменным; потребуется новое имя.", 15., LIGHT);
+            p.text(panel, 22., 112., w - 44., 126., summary.clone(), 14., LIGHT);
+            p.text(
+                panel,
+                22.,
+                243.,
+                w - 44.,
+                38.,
+                format!("SHA-256 исходника: {source_digest}"),
+                11.,
+                MUTE,
+            );
+            let bw = (w - 56.) * 0.5;
+            p.button(panel, 22., 290., bw, 44., "Отмена", act(P::Cancel), false);
+            p.button(
+                panel,
+                34. + bw,
+                290.,
+                bw,
+                44.,
+                "Выбрать новый файл…",
+                act(P::ConfirmMigration),
+                true,
+            );
+        }
         Modal::Path {
             purpose,
             text,
@@ -234,6 +287,7 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
             browsing,
         } => {
             let opening = *purpose == Purpose::Open;
+            let migrating = *purpose == Purpose::Migrate;
             p.text(
                 panel,
                 22.,
@@ -242,6 +296,8 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 38.,
                 if opening {
                     "Открыть проект"
+                } else if migrating {
+                    "Сохранить копию Geometry 2.0"
                 } else {
                     "Сохранить проект как"
                 },
@@ -256,6 +312,8 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 34.,
                 if *browsing {
                     "Открывается системное окно выбора файла…"
+                } else if migrating {
+                    "Укажите новый файл. Перезапись любого существующего файла запрещена."
                 } else {
                     "Выберите файл или введите полный путь вручную"
                 },

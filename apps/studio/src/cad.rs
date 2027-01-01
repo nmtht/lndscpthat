@@ -81,6 +81,7 @@ fn project_error_ru(error: &project::ProjectError) -> String {
             G::Triangulation => "Не удалось построить поверхность",
         }
         .into(),
+        P::GeometryV2(reason) => reason.clone(),
         P::InvalidMetadata => "Недопустимые параметры объекта".into(),
         P::InvalidSite(_) => "Недопустимое описание участка".into(),
         P::UnsupportedVersion(v) => format!("Неподдерживаемая версия проекта: {v}"),

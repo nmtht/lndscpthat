@@ -293,6 +293,40 @@ fn segment_interval(a: DVec2, b: DVec2, face: [DVec2; 3]) -> Option<[f64; 2]> {
     (hi - lo > 1e-10).then_some([lo.clamp(0., 1.), hi.clamp(0., 1.)])
 }
 
+/// Drape a source/boundary segment on actual TIN intervals. Outside portions
+/// are omitted, not extrapolated. Flat datum only when no survey exists.
+pub(super) fn drape_segment(
+    a: Point2,
+    b: Point2,
+    anchor: Point2,
+    frame: &TerrainFrame,
+    faces: &[[DVec3; 3]],
+) -> Vec<[DVec3; 2]> {
+    let a = xz(local64(a, anchor));
+    let b = xz(local64(b, anchor));
+    if a.distance_squared(b) <= 1e-20 {
+        return Vec::new();
+    }
+    if frame.tin.is_none() {
+        return vec![[a, b].map(|p| DVec3::new(p.x, 0., p.y))];
+    }
+    let mut segments: Vec<_> = faces
+        .iter()
+        .filter_map(|f| segment_interval(a, b, f.map(xz)).map(|t| (t, *f)))
+        .collect();
+    segments.sort_by(|(a, _), (b, _)| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    let mut end = 0.0_f64;
+    let mut result = Vec::new();
+    for ([lo, hi], face) in segments {
+        let lo = lo.max(end);
+        if hi - lo <= 1e-10 {
+            continue;
+        }
+        result.push([a + (b - a) * lo, a + (b - a) * hi].map(|p| height_on(face, p)));
+        end = hi;
+    }
+    result
+}
 /// Exact footprint in XY, subdivided at terrain-triangle boundaries; the
 /// vertical assembly thickness is only a visual drape, not a grading design.
 #[derive(Clone, Debug)]
@@ -364,6 +398,153 @@ impl DrapedFootprint {
             uv_origin: xz(corners[0]),
             ccw: polygon_area(vertices) > 0.,
         })
+    }
+    /// Canonical author triangles already validated and triangulated by the
+    /// project geometry kernel. Never triangulate a compatibility Shape here.
+    /// A partially covered render keeps its actual XY intersection and reports
+    /// covered area; source geometry/quantities remain untouched.
+    // Explicit cached source triangles, coordinate frame and coverage policy.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_cached_region(
+        region: &geometry::v2::Region2,
+        triangles: &[[Point2; 3]],
+        expected: f64,
+        anchor: Point2,
+        uv_origin: Point2,
+        frame: &TerrainFrame,
+        faces: &[[DVec3; 3]],
+        allow_partial: bool,
+    ) -> Option<Self> {
+        if !expected.is_finite() || expected <= 0. || triangles.is_empty() {
+            return None;
+        }
+        let mut tops = Vec::new();
+        for triangle in triangles {
+            let subject = triangle.map(|p| xz(local64(p, anchor)));
+            if frame.tin.is_some() {
+                clip_top(subject, faces, &mut tops);
+            } else {
+                tops.push(subject.map(|p| DVec3::new(p.x, 0., p.y)));
+            }
+        }
+        let covered = top_area(&tops);
+        let tolerance = 1e-7 * expected.max(1.);
+        if covered <= 1e-12
+            || covered > expected + tolerance
+            || (!allow_partial && (covered - expected).abs() > tolerance)
+        {
+            return None;
+        }
+        let mut sides = Vec::new();
+        // Canonicalize only the derived ring traversal, not authored bytes;
+        // B may retain legacy winding. Outer CCW/hole CW put material to the
+        // same side of each directed ring. Cached triangles remain unchanged.
+        let region = region.canonicalized().ok()?;
+        for ring in std::iter::once(&region.outer).chain(region.holes.iter()) {
+            for i in 0..ring.len() {
+                let a = xz(local64(ring[i], anchor));
+                let b = xz(local64(ring[(i + 1) % ring.len()], anchor));
+                if frame.tin.is_none() {
+                    sides.push([a, b].map(|p| DVec3::new(p.x, 0., p.y)));
+                    continue;
+                }
+                let mut segments: Vec<_> = faces
+                    .iter()
+                    .filter_map(|f| segment_interval(a, b, f.map(xz)).map(|t| (t, *f)))
+                    .collect();
+                segments.sort_by(|(a, _), (b, _)| {
+                    a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1]))
+                });
+                let mut end = 0.0_f64;
+                for ([lo, hi], face) in segments {
+                    if !allow_partial && lo > end + 1e-8 {
+                        return None;
+                    }
+                    let lo = lo.max(end);
+                    if hi - lo <= 1e-10 {
+                        continue;
+                    }
+                    sides.push([a + (b - a) * lo, a + (b - a) * hi].map(|p| height_on(face, p)));
+                    end = hi;
+                }
+                if !allow_partial && end < 1. - 1e-8 {
+                    return None;
+                }
+            }
+        }
+        Some(Self {
+            tops,
+            sides,
+            uv_origin: xz(local64(uv_origin, anchor)),
+            ccw: true,
+        })
+    }
+    pub fn covered_m2(&self) -> f64 {
+        top_area(&self.tops)
+    }
+    /// Test representability in the actual lifted GPU coordinate frame.
+    fn gpu_top_valid(tri: &[DVec3; 3], lift: f64) -> bool {
+        let t = tri.map(|v| v + DVec3::Y * lift);
+        let gpu = t.map(|p| p.as_vec3());
+        let q = gpu.map(|p| p.as_dvec3());
+        let exact = area2(xz(t[0]), xz(t[1]), xz(t[2]));
+        let rounded = area2(xz(q[0]), xz(q[1]), xz(q[2]));
+        gpu.iter().all(|p| p.is_finite())
+            && exact * rounded > 0.
+            && (gpu[1] - gpu[0]).cross(gpu[2] - gpu[0]).length_squared() > 0.
+    }
+    /// Reject meaningful precision loss; discard only genuinely collapsed
+    /// sub-resolution source triangles, within remaining *whole network*
+    /// budget. Retained f64 tops are the very same triangle set sent to mesh
+    /// creation and ray picking; semantic plan/region geometry is untouched.
+    pub fn discard_subresolution_tops(
+        &mut self,
+        lift: f64,
+        remaining_m2: f64,
+    ) -> Result<(usize, f64), (usize, f64)> {
+        let mut count = 0;
+        let mut area = 0.;
+        for tri in &self.tops {
+            if !Self::gpu_top_valid(tri, lift) {
+                count += 1;
+                area += top_area(std::slice::from_ref(tri));
+            }
+        }
+        if count == self.tops.len() || !area.is_finite() || area > remaining_m2 {
+            return Err((count, area));
+        }
+        if count > 0 {
+            self.tops.retain(|t| Self::gpu_top_valid(t, lift));
+        }
+        Ok((count, area))
+    }
+    /// Path material partition is a single surface, not overlapping sides or
+    /// stacked per-path ribbons. All faces have the same explicit visual lift.
+    pub fn top_mesh(&self, top: f64, format: Vec2) -> Option<Mesh> {
+        let mut mesh = Geometry::default();
+        for tri in &self.tops {
+            let t = tri.map(|v| v + DVec3::Y * top);
+            // The caller must filter strictly bounded sub-resolution losses
+            // before mesh creation; all retained triangles must represent.
+            if !Self::gpu_top_valid(tri, top) {
+                return None;
+            }
+            let uv = t.map(|v| {
+                let p = xz(v) - self.uv_origin;
+                [
+                    (p.x / f64::from(format.x.max(0.001))) as f32,
+                    (p.y / f64::from(format.y.max(0.001))) as f32,
+                ]
+            });
+            mesh.triangle(t, uv, true);
+        }
+        mesh.finish(true)
+    }
+    pub fn hit_top(&self, ray: DetailRay, height: f64) -> Option<f64> {
+        self.tops
+            .iter()
+            .filter_map(|tri| ray_triangle(ray, tri.map(|p| p + DVec3::Y * height)))
+            .min_by(f64::total_cmp)
     }
     pub fn mesh(&self, bottom: f64, top: f64, format: Vec2, top_face: bool) -> Option<Mesh> {
         let mut mesh = Geometry::default();
@@ -479,6 +660,198 @@ mod tests {
             anchor,
             TerrainFrame::from_tin(Arc::new(src.build().unwrap())),
         )
+    }
+    /// Optional bounded independent oracle export, from the exact production
+    /// cached-region -> TIN clip path (f64 before renderer float conversion).
+    #[test]
+    fn export_p2_terrain_oracle_cases() {
+        let Ok(out) = std::env::var("P2_TERRAIN_QA_OUT") else {
+            return;
+        };
+        let reference = std::env::var_os("P2_TERRAIN_QA_REFERENCE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/p2/reference.json")
+            });
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(reference).unwrap()).unwrap();
+        let mut results = Vec::new();
+        for case in doc["terrain_cases"].as_array().unwrap() {
+            let input: Vec<[[f64; 3]; 3]> =
+                serde_json::from_value(case["terrain_triangles_xyz"].clone()).unwrap();
+            let mut samples: Vec<Sample> = Vec::new();
+            let mut edges = std::collections::BTreeSet::new();
+            let mut expected_faces = std::collections::BTreeSet::new();
+            for triangle in input {
+                let mut ids = triangle.map(|[x, y, z]| {
+                    let at = Point2::new(x, y);
+                    if let Some(i) = samples.iter().position(|s| s.at == at) {
+                        assert_eq!(samples[i].elevation, z);
+                        i
+                    } else {
+                        samples.push(Sample { at, elevation: z });
+                        samples.len() - 1
+                    }
+                });
+                for i in 0..3 {
+                    let mut e = [ids[i], ids[(i + 1) % 3]];
+                    e.sort_unstable();
+                    edges.insert(e);
+                }
+                ids.sort_unstable();
+                expected_faces.insert(ids);
+            }
+            let tin = TerrainSource {
+                samples,
+                breaklines: edges.into_iter().map(|e| e.to_vec()).collect(),
+            }
+            .build()
+            .unwrap();
+            let actual_faces = tin
+                .triangles
+                .iter()
+                .map(|t| {
+                    let mut t = *t;
+                    t.sort_unstable();
+                    t
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(actual_faces, expected_faces, "fixture TIN topology");
+            let to_ring = |v: &serde_json::Value| {
+                serde_json::from_value::<Vec<[f64; 2]>>(v.clone())
+                    .unwrap()
+                    .into_iter()
+                    .map(|[x, y]| Point2::new(x, y))
+                    .collect::<Vec<_>>()
+            };
+            let region = geometry::v2::Region2 {
+                outer: to_ring(&case["footprint"]["outer"]),
+                holes: case["footprint"]["holes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(to_ring)
+                    .collect(),
+            };
+            let triangles = geometry::v2::triangulate(&geometry::v2::MultiRegion2 {
+                regions: vec![region.clone()],
+            })
+            .unwrap();
+            let anchor = Point2::new(0., 0.);
+            let frame = TerrainFrame::from_tin(Arc::new(tin));
+            let faces = frame.faces(anchor).collect::<Vec<_>>();
+            let foot = DrapedFootprint::from_cached_region(
+                &region,
+                &triangles,
+                region.area_m2(),
+                anchor,
+                anchor,
+                &frame,
+                &faces,
+                false,
+            )
+            .unwrap();
+            let lift = 0.025;
+            assert!(foot.top_mesh(lift, Vec2::ONE).is_some());
+            let xyz = foot
+                .tops
+                .iter()
+                .map(|t| t.map(|p| [p.x + anchor.x, anchor.y - p.z, p.y + frame.datum + lift]))
+                .collect::<Vec<_>>();
+            results.push(
+                serde_json::json!({"case":case["name"],"visual_lift_m":lift,"triangles_xyz":xyz}),
+            );
+        }
+        std::fs::write(
+            out,
+            serde_json::to_vec_pretty(&serde_json::json!({"cases":results})).unwrap(),
+        )
+        .unwrap();
+    }
+    #[test]
+    fn canonical_hole_exact_mesh_and_ray_share_same_triangles() {
+        let origin = Point2::new(500_000., 6_000_000.);
+        let ring = |xy: &[(f64, f64)]| {
+            xy.iter()
+                .map(|(x, y)| origin.offset(*x, *y))
+                .collect::<Vec<_>>()
+        };
+        let region = geometry::v2::Region2 {
+            outer: ring(&[(1., 1.), (9., 1.), (9., 9.), (1., 9.)]),
+            holes: vec![ring(&[(3., 3.), (3., 7.), (7., 7.), (7., 3.)])],
+        };
+        let triangles = geometry::v2::triangulate(&geometry::v2::MultiRegion2 {
+            regions: vec![region.clone()],
+        })
+        .unwrap();
+        let (_, terrain) = fixture();
+        let faces = terrain.faces(origin).collect::<Vec<_>>();
+        let foot = DrapedFootprint::from_cached_region(
+            &region, &triangles, 48., origin, origin, &terrain, &faces, false,
+        )
+        .unwrap();
+        assert!((foot.covered_m2() - 48.).abs() < 1e-8);
+        let ray = |x: f64, y: f64| DetailRay {
+            origin: DVec3::new(x, 20., -y),
+            direction: DVec3::NEG_Y,
+        };
+        assert!(
+            foot.hit_top(ray(5., 5.), 0.025).is_none(),
+            "hole must remain empty"
+        );
+        let t = foot.hit_top(ray(2., 2.), 0.025).unwrap();
+        let hit = ray(2., 2.).origin + ray(2., 2.).direction * t;
+        assert!((hit.y - terrain.elevation(origin.offset(2., 2.)).unwrap() - 0.025).abs() < 1e-9);
+        assert!(foot.top_mesh(0.025, Vec2::ONE).is_some());
+        assert!(
+            foot.sides
+                .iter()
+                .any(|e| (e[0].x - 3.).abs() < 1e-9 && (e[1].x - 3.).abs() < 1e-9),
+            "hole has its own draped side boundary"
+        );
+    }
+    #[test]
+    fn canonical_coverage_reports_partial_tin_not_silent_fill() {
+        let (origin, terrain) = fixture();
+        let faces = terrain.faces(origin).collect::<Vec<_>>();
+        let region = geometry::v2::Region2 {
+            outer: [(-2., 2.), (2., 2.), (2., 8.), (-2., 8.)]
+                .map(|(x, y)| origin.offset(x, y))
+                .to_vec(),
+            holes: vec![],
+        };
+        let triangles = geometry::v2::triangulate(&geometry::v2::MultiRegion2 {
+            regions: vec![region.clone()],
+        })
+        .unwrap();
+        let partial = DrapedFootprint::from_cached_region(
+            &region, &triangles, 24., origin, origin, &terrain, &faces, true,
+        )
+        .unwrap();
+        assert!((partial.covered_m2() - 12.).abs() < 1e-8);
+        assert!(
+            DrapedFootprint::from_cached_region(
+                &region, &triangles, 24., origin, origin, &terrain, &faces, false
+            )
+            .is_none()
+        );
+        let edge = drape_segment(
+            origin.offset(-2., 5.),
+            origin.offset(2., 5.),
+            origin,
+            &terrain,
+            &faces,
+        );
+        assert!(
+            (edge
+                .iter()
+                .map(|s| xz(s[0]).distance(xz(s[1])))
+                .sum::<f64>()
+                - 2.)
+                .abs()
+                < 1e-8
+        );
     }
     #[test]
     fn native_path_flat_and_survey_edge_uses_real_width_and_datum() {

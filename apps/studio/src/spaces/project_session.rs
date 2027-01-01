@@ -18,6 +18,8 @@ pub(super) enum Action {
     Open,
     Save,
     SaveAs,
+    Migrate,
+    ConfirmMigration,
     Home,
     Reload,
     Close,
@@ -42,6 +44,7 @@ pub(super) enum After {
 pub(super) enum Purpose {
     Open,
     Save(Option<After>),
+    Migrate,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub(super) enum Modal {
@@ -49,6 +52,10 @@ pub(super) enum Modal {
     None,
     Menu,
     Dirty(After),
+    Migration {
+        summary: String,
+        source_digest: String,
+    },
     Path {
         purpose: Purpose,
         text: String,
@@ -78,6 +85,14 @@ struct Request {
     purpose: Purpose,
     suggested: PathBuf,
 }
+#[derive(Clone, Debug, PartialEq)]
+struct MigrationPlan {
+    source: PathBuf,
+    source_digest: [u8; 32],
+    source_schema: u32,
+    source_size_bytes: u64,
+    revision: u64,
+}
 #[derive(Clone, Default, Debug, PartialEq)]
 pub(super) struct Session {
     pub home: bool,
@@ -90,6 +105,7 @@ pub(super) struct Session {
     config: Option<PathBuf>,
     epoch: u64,
     request: Option<Request>,
+    migration: Option<MigrationPlan>,
 }
 fn config_dir() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("LANDSCAPETHAT_SESSION_CONFIG") {
@@ -152,6 +168,7 @@ impl Session {
                     | Action::Open
                     | Action::Save
                     | Action::SaveAs
+                    | Action::Migrate
                     | Action::Home
                     | Action::Reload
                     | Action::Close
@@ -160,6 +177,7 @@ impl Session {
             Modal::Dirty(_) => {
                 matches!(action, Action::SaveThen | Action::Discard | Action::Cancel)
             }
+            Modal::Migration { .. } => matches!(action, Action::ConfirmMigration | Action::Cancel),
             Modal::Path { browsing, .. } => {
                 action == Action::Cancel
                     || (!browsing && matches!(action, Action::Browse | Action::SubmitPath))
@@ -222,6 +240,7 @@ impl Session {
     fn cancel(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.request = None;
+        self.migration = None;
         self.modal = Modal::None;
     }
     fn recent(&mut self, path: &Path) {
@@ -291,7 +310,7 @@ fn normalized_target(text: &str, purpose: Purpose) -> Result<PathBuf, String> {
         return Err("Укажите путь к проекту".into());
     }
     let mut path = absolute(Path::new(text))?;
-    if matches!(purpose, Purpose::Save(_)) && path.extension().is_none() {
+    if matches!(purpose, Purpose::Save(_) | Purpose::Migrate) && path.extension().is_none() {
         path.set_extension("lndscp.json");
     }
     if path.is_dir() {
@@ -361,7 +380,7 @@ fn replace(e: &mut Editor, s: &mut State, after: After) -> Result<(), String> {
             install(
                 e,
                 s,
-                Document::new()?,
+                Document::new_v2()?,
                 None,
                 false,
                 "Новый проект · сохраните его в свою папку",
@@ -453,6 +472,196 @@ fn start_save(
         save(e, s, absolute(&e.path)?, after, false)
     }
 }
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+fn digest_text(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn migration_source(e: &Editor, s: &State) -> Result<(PathBuf, Vec<u8>), String> {
+    if s.session.home || !s.session.bound {
+        return Err("Сначала сохраните исходный проект".into());
+    }
+    if s.session.dirty(e) {
+        return Err("Сначала сохраните изменения в отдельной копии исходного формата".into());
+    }
+    if e.doc.model.geometry_v2_view().is_some() {
+        return Err("Проект уже в Geometry 2.0".into());
+    }
+    let source = absolute(&e.path)?;
+    let bytes =
+        std::fs::read(&source).map_err(|e| format!("Не удалось прочитать исходный файл: {e}"))?;
+    let raw = std::str::from_utf8(&bytes).map_err(|_| "Исходный файл не UTF-8")?;
+    // Do not convert a stale editor snapshot even if metadata/length happen to
+    // match. Preserve actual on-disk bytes, including formatting and old header.
+    let disk = project::Project::from_json(raw)
+        .map_err(|e| format!("Исходник изменён или повреждён: {e}"))?;
+    if disk.to_json().map_err(|e| e.to_string())?
+        != e.doc.model.to_json().map_err(|e| e.to_string())?
+    {
+        return Err("Исходный файл изменился · откройте его заново".into());
+    }
+    Ok((source, bytes))
+}
+fn begin_migration(e: &Editor, s: &mut State) -> Result<(), String> {
+    let (source, bytes) = migration_source(e, s)?;
+    let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let version = raw
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or("У исходника нет версии формата")?;
+    let source_schema = u32::try_from(version).map_err(|_| "Недопустимая версия исходника")?;
+    let (_, report) = e
+        .doc
+        .model
+        .migrate_geometry_copy()
+        .map_err(|e| format!("Конвертация невозможна: {e}"))?;
+    let sha = digest(&bytes);
+    let summary = format!(
+        "Формат {version} → {} · {} дорожек, {} областей\n{} узлов · {} рёбер · {} граней · {} ссылок\nСохраняются {} геометрий и {} записей.\nПредупреждений: {}.",
+        report.to_schema,
+        report.paths,
+        report.regions,
+        report.nodes,
+        report.edges,
+        report.faces,
+        report.alias_count,
+        report.preserved_entities,
+        report.preserved_records,
+        report.warnings.len()
+    );
+    let summary = if report.warnings.is_empty() {
+        summary
+    } else {
+        // Full diagnostics stay in the application log; show the first concrete
+        // warning here as well as total number, never imply a clean conversion.
+        for warning in &report.warnings {
+            eprintln!("Geometry 2.0 migration warning: {warning}");
+        }
+        format!("{summary}\nПервое: {}", report.warnings[0])
+    };
+    s.session.migration = Some(MigrationPlan {
+        source,
+        source_digest: sha,
+        source_schema,
+        source_size_bytes: bytes.len() as u64,
+        revision: e.doc.model.revision(),
+    });
+    s.session.modal = Modal::Migration {
+        summary,
+        source_digest: digest_text(&sha),
+    };
+    Ok(())
+}
+fn migration_suggested(source: &Path) -> PathBuf {
+    let file = source.file_name().unwrap_or_default().to_string_lossy();
+    let stem = file
+        .trim_end_matches(".lndscp.json")
+        .trim_end_matches(".json");
+    source.with_file_name(format!("{stem}-geometry2.lndscp.json"))
+}
+fn write_migration_copy(path: &Path, json: &str, plan: &MigrationPlan) -> Result<(), String> {
+    use std::{fs::OpenOptions, io::Write};
+    // A rename may overwrite on Unix even after a prior existence check.
+    // Install a fully synced temp via hard link: destination creation is
+    // exclusive and atomic. If the filesystem lacks hard links, fail safely.
+    let parent = path
+        .parent()
+        .filter(|p| p.is_dir())
+        .ok_or("Выберите существующую папку")?;
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err("Копия должна быть новым файлом · существующий файл не заменяется".into());
+    }
+    let epoch = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let tmp = parent.join(format!(
+        ".lndscp-migrate-{}-{epoch}.tmp",
+        std::process::id()
+    ));
+    let mut created = false;
+    let result = (|| -> Result<(), String> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        created = true;
+        f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        drop(f);
+        let current = std::fs::read(&plan.source).map_err(|e| e.to_string())?;
+        if digest(&current) != plan.source_digest {
+            return Err(
+                "Исходный файл изменился после предпросмотра · начните конвертацию заново".into(),
+            );
+        }
+        std::fs::hard_link(&tmp, path).map_err(|e| format!("Не удалось безопасно создать новый файл без перезаписи: {e}. Выберите новый файл на локальном диске."))?;
+        Ok(())
+    })();
+    if created
+        && let Err(e) = std::fs::remove_file(&tmp)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("Не удалось удалить временный файл миграции: {e}");
+    }
+    result
+}
+fn save_migration(e: &mut Editor, s: &mut State, path: PathBuf) -> Result<(), String> {
+    let plan = s
+        .session
+        .migration
+        .clone()
+        .ok_or("Сначала просмотрите отчёт о конвертации")?;
+    let (source, bytes) = migration_source(e, s)?;
+    if source != plan.source
+        || digest(&bytes) != plan.source_digest
+        || e.doc.model.revision() != plan.revision
+    {
+        return Err("Исходник или модель изменились · начните конвертацию заново".into());
+    }
+    let (candidate, _) = e
+        .doc
+        .model
+        .migrate_geometry_copy_with_receipt(project::geometry_v2::MigrationReceipt {
+            source_schema: plan.source_schema,
+            source_sha256: digest_text(&plan.source_digest),
+            source_size_bytes: plan.source_size_bytes,
+        })
+        .map_err(|e| format!("Конвертация невозможна: {e}"))?;
+    let json = candidate.to_json().map_err(|e| e.to_string())?;
+    let reopened = project::Project::from_json(&json)
+        .map_err(|e| format!("Проверка копии не пройдена: {e}"))?;
+    if reopened.to_json().map_err(|e| e.to_string())? != json {
+        return Err("Проверка копии не пройдена: нестабильная сериализация".into());
+    }
+    write_migration_copy(&path, &json, &plan)?;
+    let actual = std::fs::read(&path)
+        .map_err(|e| format!("Копия создана, но не удалось прочитать её для проверки: {e}"))?;
+    if actual != json.as_bytes() {
+        // Never install an unverified on-disk copy. Do not remove a path that
+        // another process may have changed; the legacy source is still intact.
+        return Err(
+            "Копия создана, но проверка записанных байтов не пройдена. Исходник не изменён.".into(),
+        );
+    }
+    let doc = Document {
+        model: reopened,
+        active: e.doc.active,
+        drafts: Default::default(),
+    };
+    install(
+        e,
+        s,
+        doc,
+        Some(path),
+        false,
+        "Копия Geometry 2.0 сохранена · исходник не изменён",
+    );
+    Ok(())
+}
 fn request_replace(e: &mut Editor, s: &mut State, a: After) -> Result<(), String> {
     if s.session.dirty(e) {
         s.session.modal = Modal::Dirty(a);
@@ -467,7 +676,8 @@ pub(super) fn dispatch(e: &mut Editor, s: &mut State, a: Action) -> Result<(), S
     }
     // Explicit drafts remain non-persistent until Apply/Finish; don't silently
     // lose them even if the underlying project currently has no changes.
-    let draft = s.editing.is_some()
+    let draft = s.geometry_operation_active()
+        || s.editing.is_some()
         || s.drawing
         || !s.draft.is_empty()
         || s.contour_drag.is_some()
@@ -485,6 +695,8 @@ pub(super) fn dispatch(e: &mut Editor, s: &mut State, a: Action) -> Result<(), S
                 | Action::Open
                 | Action::Save
                 | Action::SaveAs
+                | Action::Migrate
+                | Action::ConfirmMigration
                 | Action::Home
                 | Action::Reload
                 | Action::Recent(_)
@@ -509,6 +721,18 @@ pub(super) fn dispatch(e: &mut Editor, s: &mut State, a: Action) -> Result<(), S
         Action::Recent(i) => request_replace(e, s, After::Recent(i))?,
         Action::Save => start_save(e, s, None, false)?,
         Action::SaveAs => start_save(e, s, None, true)?,
+        Action::Migrate => begin_migration(e, s)?,
+        Action::ConfirmMigration => {
+            if matches!(s.session.modal, Modal::Migration { .. }) {
+                let plan = s
+                    .session
+                    .migration
+                    .as_ref()
+                    .ok_or("Сначала просмотрите отчёт")?;
+                let proposed = migration_suggested(&plan.source);
+                s.session.prompt(Purpose::Migrate, proposed, true);
+            }
+        }
         Action::Cancel => s.session.cancel(),
         Action::SaveThen => {
             if let Modal::Dirty(a) = s.session.modal {
@@ -563,6 +787,7 @@ pub(super) fn dispatch(e: &mut Editor, s: &mut State, a: Action) -> Result<(), S
                         install(e, s, d, Some(p), false, "Проект открыт");
                     }
                     Purpose::Save(after) => save(e, s, p, after, false)?,
+                    Purpose::Migrate => save_migration(e, s, p)?,
                 }
             }
         }
@@ -629,11 +854,16 @@ impl Worker {
                 }
                 let result = match req.purpose {
                     Purpose::Open => d.set_title("Открыть проект landscapethat").pick_file(),
-                    Purpose::Save(_) => {
+                    Purpose::Save(_) | Purpose::Migrate => {
                         if let Some(n) = req.suggested.file_name().and_then(|n| n.to_str()) {
                             d = d.set_file_name(n);
                         }
-                        d.set_title("Сохранить проект landscapethat").save_file()
+                        d.set_title(if req.purpose == Purpose::Migrate {
+                            "Создать новую копию Geometry 2.0"
+                        } else {
+                            "Сохранить проект landscapethat"
+                        })
+                        .save_file()
                     }
                 };
                 let _ = tx.send(result);
@@ -704,6 +934,8 @@ mod tests {
             Action::Recent(0),
             Action::Save,
             Action::SaveAs,
+            Action::Migrate,
+            Action::ConfirmMigration,
             Action::SaveThen,
             Action::Discard,
             Action::Overwrite,
@@ -758,6 +990,98 @@ mod tests {
         let recent: Vec<PathBuf> =
             serde_json::from_slice(&std::fs::read(dir.join("recents.json")).unwrap()).unwrap();
         assert_eq!(recent, [a.clone(), b.clone()]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn p2_migration_preview_cancel_exclusive_copy_and_reopen() {
+        let (mut e, mut s, dir) = fixture();
+        let source = dir.join("legacy.lndscp.json");
+        let occupied = dir.join("occupied.lndscp.json");
+        let target = dir.join("new-geometry2.lndscp.json");
+        let raw = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/p0/P0-01-flat-junctions.lndscp.json"
+        ));
+        std::fs::write(&source, raw).unwrap();
+        std::fs::write(&occupied, b"sentinel").unwrap();
+        path(&mut e, &mut s, Purpose::Open, &source).unwrap();
+        let before = e.doc.model.to_json().unwrap();
+        let revision = e.doc.model.revision();
+        assert!(e.doc.model.geometry_v2_view().is_none());
+        dispatch(&mut e, &mut s, Action::Migrate).unwrap();
+        assert!(matches!(s.session.modal, Modal::Migration { .. }));
+        assert_eq!(e.doc.model.to_json().unwrap(), before);
+        assert_eq!(e.doc.model.revision(), revision);
+        assert!(!target.exists());
+        dispatch(&mut e, &mut s, Action::Cancel).unwrap();
+        assert!(s.session.migration.is_none());
+        assert_eq!(std::fs::read(&source).unwrap(), raw);
+        dispatch(&mut e, &mut s, Action::Migrate).unwrap();
+        dispatch(&mut e, &mut s, Action::ConfirmMigration).unwrap();
+        // Bypass the asynchronous native picker in this localized file-session
+        // test; no original or existing destination may ever be overwritten.
+        assert!(path(&mut e, &mut s, Purpose::Migrate, &source).is_err());
+        assert!(path(&mut e, &mut s, Purpose::Migrate, &occupied).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), raw);
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"sentinel");
+        assert_eq!(e.doc.model.to_json().unwrap(), before);
+        // Whitespace alone changes the exact source SHA-256 but not its model.
+        let mut changed = raw.to_vec();
+        changed.extend_from_slice(b"\n ");
+        std::fs::write(&source, &changed).unwrap();
+        assert!(path(&mut e, &mut s, Purpose::Migrate, &target).is_err());
+        assert!(!target.exists());
+        assert_eq!(e.doc.model.to_json().unwrap(), before);
+        std::fs::write(&source, raw).unwrap();
+        dispatch(&mut e, &mut s, Action::Cancel).unwrap();
+        dispatch(&mut e, &mut s, Action::Migrate).unwrap();
+        dispatch(&mut e, &mut s, Action::ConfirmMigration).unwrap();
+        path(&mut e, &mut s, Purpose::Migrate, &target).unwrap();
+        assert_eq!(e.path, target);
+        assert_eq!(std::fs::read(&source).unwrap(), raw);
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"sentinel");
+        assert!(e.doc.model.geometry_v2_view().is_some());
+        assert_eq!(e.doc.model.schema_version(), 16);
+        assert!(!s.dirty(&e));
+        let migrated = std::fs::read_to_string(&target).unwrap();
+        path(&mut e, &mut s, Purpose::Open, &target).unwrap();
+        assert_eq!(e.doc.model.to_json().unwrap(), migrated);
+        let receipt = e
+            .doc
+            .model
+            .geometry_v2_view()
+            .unwrap()
+            .migration_receipt
+            .as_ref()
+            .unwrap();
+        assert_eq!(receipt.source_schema, 13);
+        assert_eq!(receipt.source_size_bytes, raw.len() as u64);
+        assert_eq!(receipt.source_sha256, digest_text(&digest(raw)));
+        assert_eq!(
+            receipt.source_sha256,
+            "aac2afb4b37134a112b74842662b0eaefe49d9c01d048416e338a8f4b7466194"
+        );
+        assert!(!s.dirty(&e));
+        assert!(
+            !std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|p| p
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".lndscp-migrate-"))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn p2_native_new_creates_geometry_v2_without_changing_legacy_constructor() {
+        let (mut e, mut s, dir) = fixture();
+        assert!(e.doc.model.geometry_v2_view().is_none());
+        dispatch(&mut e, &mut s, Action::New).unwrap();
+        assert_eq!(e.doc.model.schema_version(), 16);
+        assert!(e.doc.model.geometry_v2_view().is_some());
+        assert!(!s.session.bound);
+        assert!(!s.dirty(&e));
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

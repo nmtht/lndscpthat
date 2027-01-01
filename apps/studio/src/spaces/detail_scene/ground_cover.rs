@@ -1,6 +1,6 @@
 //! Project-owned field vegetation. Sampling is deterministic in project metres;
 //! a field has one semantic ID, not thousands of unrelated plant records.
-use super::{DetailMesh, DetailObject, LAYER, TerrainFrame, polygon_contains};
+use super::{DetailMesh, DetailObject, LAYER, TerrainFrame, canonical, polygon_contains};
 use crate::grove::{ProjectCover, ProjectLodPolicy, grass_tufts};
 use bevy::{
     asset::RenderAssetUsages, camera::visibility::RenderLayers, mesh::Indices, prelude::*,
@@ -59,6 +59,8 @@ fn unit(seed: u64) -> f64 {
 fn distance(a: Point2, b: Point2) -> f64 {
     (a.x - b.x).hypot(a.y - b.y)
 }
+// Separate authored source, legacy masks and canonical scene context.
+#[allow(clippy::too_many_arguments)]
 fn sample(
     cover: &GroundCover,
     polygon: &[Point2],
@@ -67,6 +69,7 @@ fn sample(
     paths: &[(EntityId, PathDesign)],
     paved: &[&[Point2]],
     roots: &[Root],
+    canonical: Option<(&canonical::Frame, EntityId, &[EntityId])>,
 ) -> Vec<Patch> {
     if !cover.visible || cover.density <= 0. || polygon.len() < 3 {
         return vec![];
@@ -107,18 +110,43 @@ fn sample(
                 x0 + (ix as f64 + 0.12 + 0.76 * unit(cell ^ 0x2c0)) * spacing,
                 y0 + (iy as f64 + 0.12 + 0.76 * unit(cell ^ 0x381)) * spacing,
             );
-            if !polygon_contains(polygon, p) || boundary.is_some_and(|b| !polygon_contains(b, p)) {
+            let inside = canonical
+                .and_then(|(frame, id, _)| frame.region_contains(id, p))
+                .unwrap_or_else(|| polygon_contains(polygon, p));
+            if !inside || boundary.is_some_and(|b| !polygon_contains(b, p)) {
                 continue;
             }
             if paved.iter().any(|poly| polygon_contains(poly, p)) {
                 continue;
             }
             let clearance = (spacing * 0.24).min(0.12);
-            if paths.iter().any(|(_, path)| {
-                path.axis.windows(2).any(|s| {
-                    distance(p, closest_on_segment(p, s[0], s[1])) < path.width * 0.5 + clearance
+            if let Some((frame, id, previous)) = canonical {
+                // Reject root centers in real site/region holes, previously
+                // occupied canonical surfaces, and actual material partition.
+                let margin =
+                    clearance + 0.5 * (cover.spacing_m * 1.08).min(cover.height_m * 1.8) * 1.09;
+                if !frame.allowed_site(p)
+                    || frame.path_contains(p, margin)
+                    || previous
+                        .iter()
+                        .any(|other| frame.region_contains(*other, p).unwrap_or(false))
+                    || frame.region(id).is_some_and(|r| {
+                        r.region.nearest(p).is_some_and(|q| q.distance(p) < margin)
+                    })
+                {
+                    continue;
+                }
+            }
+            if paths
+                .iter()
+                .filter(|(id, _)| canonical.is_none_or(|(frame, _, _)| !frame.is_path(*id)))
+                .any(|(_, path)| {
+                    path.axis.windows(2).any(|s| {
+                        distance(p, closest_on_segment(p, s[0], s[1]))
+                            < path.width * 0.5 + clearance
+                    })
                 })
-            }) {
+            {
                 continue;
             }
             if roots
@@ -260,11 +288,14 @@ pub(super) fn spawn(
     anchor: Point2,
     eye: Vec3,
     policy: ProjectLodPolicy,
+    canonical: &canonical::Frame,
 ) -> (usize, usize) {
     let paved = objects
         .iter()
         .filter_map(|o| match o {
-            DetailObject::Paving(_, _, points) => Some(points.as_slice()),
+            DetailObject::Paving(id, _, points) if canonical.region(*id).is_none() => {
+                Some(points.as_slice())
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -283,16 +314,38 @@ pub(super) fn spawn(
     // Do not duplicate geometry when fields overlap: first valid authored field
     // remains visible; later field samples are clipped by prior visible masks.
     let mut previous = paved;
+    let mut previous_canonical = objects
+        .iter()
+        .filter_map(|o| match o {
+            DetailObject::Paving(id, _, _) if canonical.region(*id).is_some() => Some(*id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     for o in objects {
         let DetailObject::Cover(id, cover, poly) = o else {
             continue;
         };
-        let positions = sample(cover, poly, boundary, terrain, paths, &previous, &roots);
+        let positions = sample(
+            cover,
+            poly,
+            boundary,
+            terrain,
+            paths,
+            &previous,
+            &roots,
+            canonical
+                .active
+                .then_some((canonical, *id, previous_canonical.as_slice())),
+        );
         if !cover.visible {
             continue;
         }
         if cover.density > 0. {
-            previous.push(poly);
+            if canonical.region(*id).is_some() {
+                previous_canonical.push(*id)
+            } else {
+                previous.push(poly)
+            }
         }
         count += positions.len();
         if positions.is_empty() {
@@ -388,8 +441,26 @@ mod tests {
             at: p(7., 7.),
             radius: 0.5,
         }];
-        let a = sample(&cover, &mask, None, &terrain, &paths, &[&paved], &roots);
-        let b = sample(&cover, &mask, None, &terrain, &paths, &[&paved], &roots);
+        let a = sample(
+            &cover,
+            &mask,
+            None,
+            &terrain,
+            &paths,
+            &[&paved],
+            &roots,
+            None,
+        );
+        let b = sample(
+            &cover,
+            &mask,
+            None,
+            &terrain,
+            &paths,
+            &[&paved],
+            &roots,
+            None,
+        );
         assert_eq!(a, b);
         assert!(a.len() > 700 && a.len() < 1400);
         for pt in &a {

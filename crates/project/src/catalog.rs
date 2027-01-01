@@ -617,7 +617,11 @@ impl Project {
         let Artifact::Paving { paving } = self.record(id)? else {
             return None;
         };
-        let area_m2 = self.get(paving.boundary)?.shape.area()?;
+        let area_m2 = if let Some(region) = self.geometry_v2_view().and_then(|g| g.region(id)) {
+            region.area_m2
+        } else {
+            self.get(paving.boundary)?.shape.area()?
+        };
         let profile = self.catalog_binding(id).and_then(|b| match &b.snapshot {
             CatalogSnapshot::Paving { entry } => Some(&entry.profile),
             _ => None,

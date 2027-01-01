@@ -192,7 +192,7 @@ impl GeneratedRecord {
         result
     }
     fn unchanged(&self, p: &Project) -> bool {
-        self.active && self.expected.iter().all(|(id,a)|p.record(*id)==Some(a))
+        self.active && !p.geometry_v2_view().is_some_and(|g| g.modified_ids.contains(&self.object_id) || self.boundary_id.is_some_and(|id|g.modified_ids.contains(&id))) && self.expected.iter().all(|(id,a)|p.record(*id)==Some(a))
             && self.boundary_id.is_none_or(|id|
                 p.get(id).map(|e|&e.shape)==self.expected_boundary.as_ref()
                 && !p.site().is_some_and(|s|s.references(id))
@@ -890,6 +890,11 @@ impl Project {
         self.commit_graph(graph, vec![], vec![], self.file.next_id)
     }
     pub fn preview_design_graph(&self, output: NodeId) -> Result<GraphPreview, String> {
+        if self.geometry_v2_view().is_some() {
+            return Err(
+                "Генерация Geometry 2.0 ожидает P3; исходный граф доступен для просмотра".into(),
+            );
+        }
         let graph = self.design_graph();
         let order = graph.ancestors(output)?;
         if !matches!(
@@ -1780,6 +1785,11 @@ impl Project {
         Ok(diff)
     }
     pub fn apply_design_graph(&mut self, preview: &GraphPreview) -> Result<Delta, ProjectError> {
+        if self.geometry_v2_view().is_some() {
+            return Err(ProjectError::GeometryV2(
+                "Применение старого генератора к Geometry 2.0 запрещено; ожидает P3".into(),
+            ));
+        }
         if self
             .design_graph()
             .node(preview.output)
@@ -1960,6 +1970,9 @@ impl Project {
         entities: Vec<(EntityId, Option<Entity>)>,
         next: EntityId,
     ) -> Result<Delta, ProjectError> {
+        if self.geometry_v2_view().is_some() && (!records.is_empty() || !entities.is_empty()) {
+            return Err(ProjectError::GeometryV2("Старая операция меняет авторские объекты Geometry 2.0; используйте типизированную команду".into()));
+        }
         let rev = self.next_revision()?;
         graph.validate().map_err(ProjectError::InvalidSite)?;
         if graph == self.file.design_graph && records.is_empty() && entities.is_empty() {
@@ -2978,6 +2991,103 @@ mod pattern_tests {
         assert!(p.design_graph().node(axis).is_some());
         assert!(p.site().is_none());
         let saved = p.to_json().unwrap();
+        assert_eq!(
+            Project::from_json(&saved).unwrap().to_json().unwrap(),
+            saved
+        );
+    }
+
+    #[test]
+    fn v2_migration_preserves_generated_passports_locks_and_marks_canonical_edit() {
+        use crate::geometry_v2::{GeometryCommand, MaterialRef};
+        let (mut original, source) = base();
+        let (graph, output) = pattern(
+            source,
+            GraphNodeKind::ZonePattern {
+                pattern: ZonePattern::Rectangular,
+                options: PatternOptions {
+                    spacing_m: 10.,
+                    ..PatternOptions::default()
+                },
+            },
+        );
+        original.set_design_graph(graph).unwrap();
+        let preview = original.preview_design_graph(output).unwrap();
+        original.apply_design_graph(&preview).unwrap();
+        let ids = active(&original, output)
+            .values()
+            .copied()
+            .collect::<Vec<_>>();
+        assert!(ids.len() > 2);
+        original.set_generated_lock(output, ids[0], true).unwrap();
+        let original_json = original.to_json().unwrap();
+        let old_graph = original.design_graph().clone();
+        let (mut copy, _) = original.migrate_geometry_copy().unwrap();
+        assert_eq!(copy.design_graph(), &old_graph);
+        assert_eq!(copy.file.entities, original.file.entities);
+        assert_eq!(copy.file.records, original.file.records);
+        assert!(copy.preview_design_graph(output).is_err());
+        let record = copy
+            .design_graph()
+            .generated
+            .iter()
+            .find(|r| r.object_id == ids[1])
+            .unwrap()
+            .clone();
+        assert!(record.unchanged(&copy));
+        copy.commit_geometry(
+            copy.revision(),
+            GeometryCommand::SetMaterialPriority {
+                object_id: ids[1],
+                material: MaterialRef::Conceptual {
+                    name: "Custom stone".into(),
+                },
+                priority: 0,
+            },
+        )
+        .unwrap();
+        assert!(!record.unchanged(&copy));
+        assert_eq!(copy.design_graph(), &old_graph);
+        assert_eq!(copy.file.entities, original.file.entities);
+        assert_eq!(copy.file.records, original.file.records);
+        copy.undo().unwrap();
+        assert!(record.unchanged(&copy));
+        let mut region = copy
+            .geometry_v2_view()
+            .unwrap()
+            .region(ids[1])
+            .unwrap()
+            .region
+            .clone();
+        let center = Point2::new(
+            region.outer.iter().map(|p| p.x).sum::<f64>() / region.outer.len() as f64,
+            region.outer.iter().map(|p| p.y).sum::<f64>() / region.outer.len() as f64,
+        );
+        region.holes.push(vec![
+            Point2::new(center.x - 0.1, center.y - 0.1),
+            Point2::new(center.x - 0.1, center.y + 0.1),
+            Point2::new(center.x + 0.1, center.y + 0.1),
+            Point2::new(center.x + 0.1, center.y - 0.1),
+        ]);
+        copy.commit_geometry(
+            copy.revision(),
+            GeometryCommand::ReplaceRegion {
+                object_id: ids[1],
+                region,
+            },
+        )
+        .unwrap();
+        assert!(!record.unchanged(&copy));
+        assert_eq!(copy.design_graph(), &old_graph);
+        assert_eq!(copy.file.entities, original.file.entities);
+        assert_eq!(copy.file.records, original.file.records);
+        copy.undo().unwrap();
+        assert!(record.unchanged(&copy));
+        copy.redo().unwrap();
+        assert!(!record.unchanged(&copy));
+        copy.undo().unwrap();
+        assert_eq!(original.to_json().unwrap(), original_json);
+        let saved = copy.to_json().unwrap();
         assert_eq!(
             Project::from_json(&saved).unwrap().to_json().unwrap(),
             saved
