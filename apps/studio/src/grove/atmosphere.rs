@@ -148,7 +148,7 @@ pub(super) fn clouds(
     let direction = solar(weather.minutes, weather.season);
     let twilight = smooth(-0.15, 0.07, direction.y);
     let warm = (1. - smooth(0., 0.55, direction.y)) * twilight;
-    let sky_brightness = (12500. * direction.y.max(0.).sqrt() + 250. * twilight).max(0.65);
+    let sky_brightness = (11200. * direction.y.max(0.).sqrt() + 250. * twilight).max(0.65);
     if let Some(mut material) = materials.get_mut(&dome.2.0) {
         material.params = SkyParams {
             camera: camera.0.translation.extend(0.),

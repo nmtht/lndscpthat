@@ -224,11 +224,6 @@ pub(crate) fn project_plant_materials(
     model: ProjectPlantModel,
     images: &mut Assets<Image>,
 ) -> Vec<StandardMaterial> {
-    let wood = StandardMaterial {
-        base_color: Color::linear_rgb(0.18, 0.12, 0.08),
-        perceptual_roughness: 0.98,
-        ..default()
-    };
     let snow = StandardMaterial {
         base_color: Color::linear_rgb(0.93, 0.96, 1.),
         cull_mode: None,
@@ -242,15 +237,23 @@ pub(crate) fn project_plant_materials(
             let bark = if model == ProjectPlantModel::Birch {
                 maps::surface(images, true)
             } else {
-                wood
+                maps::wood(images)
             };
             let foliage = StandardMaterial {
                 base_color: Color::linear_rgb(0.22, 0.41, 0.075),
-                base_color_texture: Some(maps::leaf_texture(images)),
+                base_color_texture: Some(if model == ProjectPlantModel::Birch {
+                    maps::leaf_texture(images)
+                } else {
+                    maps::shrub_leaf(images)
+                }),
                 alpha_mode: AlphaMode::Mask(0.43),
                 double_sided: true,
                 cull_mode: None,
-                diffuse_transmission: 0.46,
+                diffuse_transmission: if model == ProjectPlantModel::Birch {
+                    0.42
+                } else {
+                    0.32
+                },
                 perceptual_roughness: 0.78,
                 reflectance: 0.24,
                 ..default()
@@ -258,7 +261,7 @@ pub(crate) fn project_plant_materials(
             vec![bark, foliage, snow]
         }
         ProjectPlantModel::Spruce => vec![
-            wood,
+            maps::wood(images),
             StandardMaterial {
                 base_color_texture: Some(maps::fir_twig(images)),
                 alpha_mode: AlphaMode::Mask(0.45),
@@ -409,19 +412,24 @@ fn season_assets(
                         Color::linear_rgb(1. - wet * 0.25, 1. - wet * 0.25, 1. - wet * 0.24);
                 }
                 PlantPart::Leaf(_) | PlantPart::ShrubLeaf(_) => {
-                    let summer = Vec3::new(0.22, 0.41, 0.075)
-                        .lerp(Vec3::new(0.31, 0.43, 0.075), phenology.spring);
-                    let c = summer.lerp(Vec3::new(0.80, 0.46, 0.045), phenology.autumn)
-                        * (1. - wet * 0.2);
+                    let shrub = matches!(*part, PlantPart::ShrubLeaf(_));
+                    let summer = if shrub {
+                        Vec3::new(0.37, 0.56, 0.20)
+                    } else {
+                        Vec3::new(0.24, 0.40, 0.11)
+                    }
+                    .lerp(Vec3::new(0.34, 0.48, 0.12), phenology.spring);
+                    let c = summer.lerp(Vec3::new(0.84, 0.46, 0.08), phenology.autumn)
+                        * (1. - wet * 0.20);
                     mat.base_color = Color::linear_rgb(c.x, c.y, c.z);
                     mat.perceptual_roughness = 0.78 - wet * 0.34;
                     mat.reflectance = 0.24 + wet * 0.12;
                 }
                 PlantPart::Wood => {
                     mat.base_color = Color::linear_rgb(
-                        0.18 * (1. - wet * 0.25),
-                        0.12 * (1. - wet * 0.25),
-                        0.08 * (1. - wet * 0.25),
+                        0.87 * (1. - wet * 0.25),
+                        0.81 * (1. - wet * 0.25),
+                        0.72 * (1. - wet * 0.25),
                     );
                     mat.perceptual_roughness = 0.98 - wet * 0.35;
                 }
@@ -454,7 +462,7 @@ fn season_assets(
             let c = if phenology.snow > 0.56 {
                 Vec3::ONE
             } else {
-                Vec3::new(0.115, 0.155, 0.064).lerp(Vec3::new(0.18, 0.126, 0.065), phenology.autumn)
+                Vec3::new(0.126, 0.184, 0.093).lerp(Vec3::new(0.19, 0.137, 0.083), phenology.autumn)
             } * (1. - 0.25 * wet);
             m.base_color = Color::linear_rgb(c.x, c.y, c.z);
             m.base_color_texture = source.base_color_texture.clone();
@@ -479,12 +487,12 @@ fn season_assets(
         }
         if let Some(mut m) = materials.get_mut(&handle.0) {
             let summer = if cover.meadow {
-                Vec3::new(0.76, 0.79, 0.42)
+                Vec3::new(1.00, 1.00, 0.89)
             } else {
-                Vec3::new(0.64, 0.83, 0.36)
+                Vec3::new(0.96, 1., 0.90)
             };
-            let c = summer.lerp(Vec3::new(0.80, 0.55, 0.25), phenology.autumn * 0.72)
-                * (1. - 0.24 * wet);
+            let c =
+                summer.lerp(Vec3::new(1., 0.72, 0.47), phenology.autumn * 0.72) * (1. - 0.24 * wet);
             m.base_color = Color::linear_rgb(c.x, c.y, c.z);
             m.perceptual_roughness = 0.90 - wet * 0.24;
             m.reflectance = 0.21 + 0.12 * wet;

@@ -58,6 +58,8 @@ jobs:
           GROVE_QUALITY=low timeout 1200 target/debug/studio --dense-demo benchmarks/output/dense-demo.json 2>&1 | tee benchmarks/output/dense-demo.log
           python3 scripts/verify_dense_demo.py benchmarks/output/dense-demo
           grep -q 'Actual project field mesh QA: 2 field IDs' benchmarks/output/dense-demo.log
+          grep -q 'Project surface MineralPath: three shared' benchmarks/output/dense-demo.log
+          grep -q 'Project surface RunningBond: three shared' benchmarks/output/dense-demo.log
       - name: Grove tech demo / seasonal screenshots (Linux software Vulkan)
         if: runner.os == 'Linux'
         shell: bash

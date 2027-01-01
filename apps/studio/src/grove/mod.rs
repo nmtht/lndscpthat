@@ -2,7 +2,7 @@ mod atmosphere;
 mod fern;
 mod graphics;
 mod maps;
-pub(crate) use maps::mip_chain as detail_texture_mips;
+pub(crate) use maps::{grass_tufts, mip_chain as detail_texture_mips};
 mod panel;
 mod planting;
 mod precipitation;
@@ -460,8 +460,8 @@ fn lighting(
     let day = smooth(-0.04, 0.22, direction.y);
     let warm = (1. - smooth(0.0, 0.55, direction.y)) * twilight;
     let cloud = w.cover as f32 / 10.;
-    let sky_brightness = (12500. * altitude.sqrt() + 250. * twilight).max(0.65);
-    let ibl = (18500. * day + 700. * twilight + 0.9) * (w.ibl as f32 / 5.);
+    let sky_brightness = (11200. * altitude.sqrt() + 250. * twilight).max(0.65);
+    let ibl = (17800. * day + 700. * twilight + 0.9) * (w.ibl as f32 / 5.) * (1. + 0.20 * cloud);
     let (entity, sky, environment, generated, exposure) = &mut *camera;
     if w.is_changed() || quality.is_changed() {
         let direct = (95000. * altitude.sqrt()) * (1. - 0.93 * cloud.powf(1.7));
@@ -472,6 +472,10 @@ fn lighting(
             direct
         };
         sun.0.shadow_maps_enabled = w.shadow && quality.shadow != 0;
+        // Medium/high have depth prepass and AO, so keep nearby foliage
+        // shadows attached to the ground; low preserves the cheap path.
+        sun.0.contact_shadows_enabled = sun.0.shadow_maps_enabled && quality.ao != 0 && w.ao > 0;
+        sun.0.shadow_normal_bias = if quality.shadow >= 2 { 1.25 } else { 1.8 };
         sun.0.color = if moon {
             Color::srgb(0.64, 0.76, 1.)
         } else {
@@ -479,7 +483,7 @@ fn lighting(
         };
         let light_dir = if moon { -direction } else { direction };
         *sun.1 = Transform::from_translation(light_dir).looking_at(Vec3::ZERO, Vec3::Y);
-        exposure.ev100 = 1.8 + day * 10.6 + twilight * (1. - day) * 6.0;
+        exposure.ev100 = 1.8 + day * (10.72 - 0.12 * cloud) + twilight * (1. - day) * 6.0;
         if let Some(sky) = sky {
             sky.brightness = sky_brightness;
         }
@@ -490,7 +494,7 @@ fn lighting(
             env.intensity = ibl;
         }
         let fog_color = Vec3::new(0.009, 0.018, 0.045).lerp(
-            Vec3::new(1.14, 1.30, 1.48).lerp(Vec3::new(1.45, 0.91, 0.48), warm * 0.45),
+            Vec3::new(0.83, 0.96, 1.13).lerp(Vec3::new(1.22, 0.82, 0.48), warm * 0.45),
             twilight,
         );
         let mut cam = commands.entity(*entity);

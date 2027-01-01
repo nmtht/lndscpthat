@@ -1,7 +1,7 @@
 //! Project-owned field vegetation. Sampling is deterministic in project metres;
 //! a field has one semantic ID, not thousands of unrelated plant records.
 use super::{DetailMesh, DetailObject, LAYER, TerrainFrame, polygon_contains};
-use crate::grove::{ProjectCover, ProjectLodPolicy};
+use crate::grove::{ProjectCover, ProjectLodPolicy, grass_tufts};
 use bevy::{
     asset::RenderAssetUsages, camera::visibility::RenderLayers, mesh::Indices, prelude::*,
     render::render_resource::PrimitiveTopology,
@@ -18,7 +18,7 @@ const TILE_M: f64 = 5.;
 // Bounded render-only density per field: an enormous mask must not allocate
 // unlimited GPU geometry. Spacing is never silently changed in the document.
 const MAX_CELLS: f64 = 100_000.;
-const BLADE_COUNTS: [usize; 3] = [9, 5, 3];
+const TUFT_CARDS: [usize; 3] = [5, 3, 2];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Patch {
@@ -143,37 +143,56 @@ struct Batch {
     p: Vec<[f32; 3]>,
     n: Vec<[f32; 3]>,
     c: Vec<[f32; 4]>,
+    uv: Vec<[f32; 2]>,
     idx: Vec<u32>,
 }
 impl Batch {
-    fn blade(&mut self, p: Vec3, angle: f32, height: f32, breadth: f32, lean: f32, tint: f32) {
-        let side = Vec3::new(angle.cos(), 0., angle.sin()) * breadth;
-        let bend = Vec3::new(-angle.sin(), 0., angle.cos()) * lean;
-        let mid = p + Vec3::Y * height * 0.57 + bend * 0.32;
-        let end = p + Vec3::Y * height + bend;
-        let normal = (Vec3::new(-angle.sin(), 0., angle.cos()) + Vec3::Y * 0.32).normalize();
-        let points = [
-            p - side,
-            p + side,
-            mid - side * 0.63,
-            mid + side * 0.63,
-            end,
-        ];
-        let colors = [
-            Vec3::new(0.22, 0.30, 0.12),
-            Vec3::new(0.22, 0.30, 0.12),
-            Vec3::new(0.45, 0.63, 0.21),
-            Vec3::new(0.45, 0.63, 0.21),
-            Vec3::new(0.71, 0.82, 0.30),
-        ];
+    // Crossed photographic tufts with a bent upper row and upward-facing
+    // normals approximate fine live blades without allocating individual plants.
+    #[allow(clippy::too_many_arguments)]
+    fn tuft(
+        &mut self,
+        p: Vec3,
+        angle: f32,
+        h: f32,
+        width: f32,
+        lean: f32,
+        tint: Vec3,
+        tile: usize,
+    ) {
+        let side = Vec3::new(angle.cos(), 0., angle.sin());
+        let bend = Vec3::new(-angle.sin(), 0., angle.cos());
+        let uv0 = Vec2::new((tile % 2) as f32, (tile / 2) as f32) * 0.5;
         let k = self.p.len() as u32;
-        for (q, c) in points.into_iter().zip(colors) {
-            self.p.push(q.into());
-            self.n.push(normal.into());
-            self.c.push((c * tint).extend(1.).into());
+        for (t, w) in [(0., 0.78), (0.56, 1.), (1., 0.93)] {
+            // Optical bend keeps near cards three-dimensional, not vertical signs.
+            let center = p + Vec3::Y * h * t + bend * lean * t * t;
+            let n = (bend + Vec3::Y * (0.62 + t * 0.63)).normalize();
+            let c = tint * (0.76 + t * 0.24);
+            for u in [0., 1.] {
+                let q = center + side * (u - 0.5) * width * w;
+                self.p.push(q.into());
+                self.n.push(n.into());
+                self.c.push(c.extend(1.).into());
+                // atlas cells have an eight-pixel transparent safe margin.
+                self.uv
+                    .push((uv0 + Vec2::new(0.012 + u * 0.476, 0.012 + t * 0.476)).into());
+            }
         }
-        self.idx
-            .extend([k, k + 1, k + 3, k, k + 3, k + 2, k + 2, k + 3, k + 4]);
+        self.idx.extend([
+            k,
+            k + 1,
+            k + 3,
+            k,
+            k + 3,
+            k + 2,
+            k + 2,
+            k + 3,
+            k + 5,
+            k + 2,
+            k + 5,
+            k + 4,
+        ]);
     }
     fn mesh(self) -> Mesh {
         Mesh::new(
@@ -183,6 +202,7 @@ impl Batch {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.p)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.n)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.c)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
         .with_inserted_indices(Indices::U32(self.idx))
     }
 }
@@ -196,25 +216,31 @@ fn mesh(patches: &[Patch], cover: &GroundCover, anchor: Point2, center: Vec3, lo
             (anchor.y - patch.at.y) as f32,
         ) - center;
         let h = cover.height_m as f32;
-        let meadow = cover.kind == GroundCoverKind::Meadow;
-        let width = (cover.spacing_m as f32 * 0.05).clamp(0.006, 0.017);
-        let spread = (cover.spacing_m as f32 * 0.37).min(0.19);
-        let patch_tint = (0.70 + 0.55 * unit(patch.seed ^ 0xe03)) as f32;
-        for blade in 0..BLADE_COUNTS[lod] {
-            let seed = hash(patch.seed ^ hash(blade as u64));
-            let a = (unit(seed) * std::f64::consts::TAU) as f32;
-            let pos =
-                at + Vec3::new(a.cos(), 0., a.sin()) * spread * (unit(seed ^ 0x98) as f32).sqrt();
-            let height =
-                h * (0.52 + 0.48 * unit(seed ^ 0xb3) as f32) * (if meadow { 1.15 } else { 1. });
-            let breadth = width * [1., 1.4, 1.9][lod] * (0.55 + 0.45 * unit(seed ^ 0x02) as f32);
-            b.blade(
+        let spread = (cover.spacing_m as f32 * 0.24).min(0.12);
+        let tone = unit(patch.seed ^ 0xe03) as f32;
+        let patch_tint = Vec3::new(0.78, 0.85, 0.65).lerp(Vec3::new(1.03, 1.06, 0.94), tone);
+        let angle = (unit(patch.seed ^ 0x701) * std::f64::consts::TAU) as f32;
+        let patch_height = h * (0.76 + 0.24 * unit(patch.seed ^ 0x52) as f32);
+        for tuft in 0..TUFT_CARDS[lod] {
+            let seed = hash(patch.seed ^ hash(tuft as u64));
+            let a = angle
+                + tuft as f32 * std::f32::consts::PI / TUFT_CARDS[lod] as f32
+                + (unit(seed) as f32 - 0.5) * 0.35;
+            let pos = at + Vec3::new(a.cos(), 0., a.sin()) * spread * unit(seed ^ 0x98) as f32;
+            let height = patch_height * (0.92 + 0.08 * unit(seed ^ 0xb3) as f32);
+            // Fine cards at high LOD, wider clusters at distance. Actual patch
+            // positions and density remain exactly those in the authored mask.
+            let width = (cover.spacing_m as f32 * [0.84, 0.98, 1.08][lod]).min(height * 1.8)
+                * (0.85 + 0.24 * unit(seed ^ 0x02) as f32);
+            let tile = ((hash(seed ^ 0x943) >> 12) % 4) as usize;
+            b.tuft(
                 pos,
                 a,
                 height,
-                breadth,
-                height * (0.13 + unit(seed ^ 0xd0) as f32 * 0.34),
+                width,
+                height * (0.10 + unit(seed ^ 0xd0) as f32 * 0.22),
                 patch_tint,
+                tile,
             );
         }
     }
@@ -225,6 +251,7 @@ pub(super) fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
     material_cache: &mut [Option<Handle<StandardMaterial>>; 2],
     objects: &[DetailObject],
     paths: &[(EntityId, PathDesign)],
@@ -272,15 +299,21 @@ pub(super) fn spawn(
             continue;
         }
         let kind = usize::from(cover.kind == GroundCoverKind::Meadow);
+        let existing_atlas = material_cache
+            .iter()
+            .flatten()
+            .find_map(|m| materials.get(m).and_then(|m| m.base_color_texture.clone()));
         let mat = material_cache[kind]
             .get_or_insert_with(|| {
                 materials.add(StandardMaterial {
-                    base_color: Color::linear_rgb(0.62, 0.78, 0.36),
+                    base_color_texture: Some(existing_atlas.unwrap_or_else(|| grass_tufts(images))),
+                    alpha_mode: AlphaMode::Mask(0.46),
+                    base_color: Color::linear_rgb(0.92, 1., 0.88),
                     double_sided: true,
                     cull_mode: None,
                     perceptual_roughness: 0.92,
                     reflectance: 0.21,
-                    diffuse_transmission: 0.18,
+                    diffuse_transmission: 0.31,
                     ..default()
                 })
             })
@@ -366,7 +399,7 @@ mod tests {
         }
         let m = mesh(&a, &cover, p(0., 0.), Vec3::ZERO, 0);
         let far = mesh(&a, &cover, p(0., 0.), Vec3::ZERO, 2);
-        assert_eq!(m.count_vertices(), a.len() * BLADE_COUNTS[0] * 5);
-        assert_eq!(far.count_vertices(), a.len() * BLADE_COUNTS[2] * 5);
+        assert_eq!(m.count_vertices(), a.len() * TUFT_CARDS[0] * 6);
+        assert_eq!(far.count_vertices(), a.len() * TUFT_CARDS[2] * 6);
     }
 }

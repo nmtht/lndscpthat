@@ -101,6 +101,39 @@ impl Batch {
         self.vertex(p + d - w, n, [0., 1.], c);
         self.idx.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
     }
+    // Folded lamina: smooth lighting across the midrib instead of one flat
+    // normal per polygon. UVs use the full cutout, with no baked mesh outline.
+    fn folded_leaf(&mut self, p: Vec3, d: Vec3, w: Vec3, c: Vec3, far: bool) {
+        if far {
+            self.card(p, d, w, c);
+            return;
+        }
+        let k = self.p.len() as u32;
+        let normal = w.cross(d).normalize_or(Vec3::Y);
+        let ridge = normal * w.length() * 0.22;
+        let side = w.normalize_or(Vec3::X);
+        for (v, sag) in [(0., 0.), (1., -0.18)] {
+            for u in [-1., 0., 1.] {
+                let q = p + d * v + w * u + ridge * (1. - u.abs() + sag);
+                let n = (normal + side * u * 0.42 + Vec3::Y * 0.12).normalize_or(Vec3::Y);
+                self.vertex(q, n, [u * 0.5 + 0.5, v], c);
+            }
+        }
+        self.idx.extend([
+            k,
+            k + 1,
+            k + 4,
+            k,
+            k + 4,
+            k + 3,
+            k + 1,
+            k + 2,
+            k + 5,
+            k + 1,
+            k + 5,
+            k + 4,
+        ]);
+    }
     pub(super) fn leaf(&mut self, p: Vec3, d: Vec3, w: Vec3, c: Vec3) {
         let k = self.p.len() as u32;
         let n = (w.cross(d).normalize_or_zero() + Vec3::Y * 0.45).normalize_or(Vec3::Y);
@@ -238,14 +271,15 @@ pub(super) fn project_birch(seed: u32, detail: usize) -> (Mesh, [Mesh; LEAF_GROU
         .iter()
         .enumerate()
         .take(58)
-        .skip(15)
-        .step_by([1, 2, 4][detail])
+        .skip(12)
+        .step_by([1, 2, 3][detail])
     {
         let mut rnd = scoped_random(seed, &[i, 0]);
-        let t = (i - 15) as f32 / 45.;
+        let t = (i - 12) as f32 / 48.;
         let a = i as f32 * 2.4 + rnd() * 0.56;
-        let length = (0.45 + 2.94 * (1. - t.powf(1.8))) * (0.65 + 0.45 * rnd());
-        let lift = length * (0.46 + rnd() * 0.48 + t * 0.65);
+        let crown = (t * 0.60 + 0.40).sqrt() * (1. - t.powf(1.9));
+        let length = (0.38 + 3.9 * crown) * (0.72 + 0.52 * rnd());
+        let lift = length * (0.25 + rnd() * 0.62 + t * 0.55);
         let branch: Vec<_> = (0..=10)
             .map(|j| {
                 let f = j as f32 * 0.1;
@@ -270,7 +304,7 @@ pub(super) fn project_birch(seed: u32, detail: usize) -> (Mesh, [Mesh; LEAF_GROU
             wood.limb(&shoot, 0.012, [5, 4, 3][detail], 0.12);
             for (k, start) in shoot.iter().enumerate().skip(2).step_by([1, 2, 2][detail]) {
                 let mut rnd = scoped_random(seed, &[i, j, k, 2]);
-                let span = 0.34 + rnd() * 0.92;
+                let span = 0.42 + rnd() * 1.16;
                 let out = radial(angle + rnd() * 2. - 1.) * (0.23 + rnd() * 0.46);
                 let twig: Vec<_> = (0..=10)
                     .map(|s| {
@@ -284,20 +318,27 @@ pub(super) fn project_birch(seed: u32, detail: usize) -> (Mesh, [Mesh; LEAF_GROU
                 if detail < 2 {
                     wood.limb(&twig, 0.004, 3, 0.);
                 }
-                let tint =
-                    Vec3::new(0.38, 0.50, 0.30).lerp(Vec3::new(0.99, 0.91, 0.60), rnd() * 0.80);
+                let tint = Vec3::new(0.45, 0.58, 0.34).lerp(Vec3::new(0.93, 0.95, 0.72), rnd());
                 for (leaf_index, p) in twig.iter().enumerate().skip(1).step_by([1, 1, 2][detail]) {
-                    for leaf_variant in 0..[4, 4, 6][detail] {
+                    for leaf_variant in 0..[4, 4, 5][detail] {
                         let mut rnd = scoped_random(seed, &[i, j, k, leaf_index, leaf_variant, 3]);
                         let b = rnd() * TAU;
                         let d = (radial(b) - Vec3::Y * (rnd() * 1.7 - 0.38)).normalize()
                             * (0.055 + 0.040 * rnd());
-                        let scale = [1.0, 1.62, 2.75][detail];
-                        let w = (radial(b + 1.571) + Vec3::Y * (rnd() - 0.5)) * 0.039 * scale;
+                        let scale = [1.0, 1.52, 2.15][detail];
+                        let w = (radial(b + 1.571) + Vec3::Y * (rnd() - 0.5))
+                            * (0.033 + rnd() * 0.009)
+                            * scale;
                         let offset = radial(rnd() * TAU) * (0.035 + rnd() * 0.16)
                             + Vec3::Y * (rnd() - 0.5) * 0.22;
                         let group = (i + leaf_index + leaf_variant) % LEAF_GROUPS;
-                        leaves[group].leaf(*p + offset, d * scale, w, tint * (0.70 + rnd() * 0.36));
+                        leaves[group].folded_leaf(
+                            *p + offset,
+                            d * scale,
+                            w,
+                            tint * (0.76 + rnd() * 0.30),
+                            detail == 2,
+                        );
                     }
                 }
             }
@@ -316,14 +357,14 @@ pub(super) fn shrub(seed: u32, detail: usize) -> (Mesh, [Mesh; LEAF_GROUPS], Mes
         let mut rnd = scoped_random(seed, &[i, 7]);
         let a = i as f32 * 2.399 + 0.33 * rnd();
         let length = 0.65 + 0.42 * rnd();
-        let height = 0.40 + 0.67 * rnd();
+        let height = 0.36 + 0.76 * rnd();
         let stem = (0..=6)
             .map(|j| {
                 let f = j as f32 / 6.;
-                radial(a) * length * f * f + Vec3::Y * height * f
+                radial(a) * length * f.powf(1.65) + Vec3::Y * height * f
             })
             .collect::<Vec<_>>();
-        wood.limb(&stem, 0.017, [6, 5, 4][detail], 0.5);
+        wood.limb(&stem, 0.012 + length * 0.004, [6, 5, 4][detail], 0.5);
         for (j, p) in stem.iter().enumerate().skip(2).step_by([1, 2, 2][detail]) {
             for side in 0..2 {
                 let mut rnd = scoped_random(seed, &[i, j, side, 8]);
@@ -336,12 +377,13 @@ pub(super) fn shrub(seed: u32, detail: usize) -> (Mesh, [Mesh; LEAF_GROUPS], Mes
                     let mut rnd = scoped_random(seed, &[i, j, side, k, 9]);
                     let b = rnd() * TAU;
                     let p = *p + d * (k as f32 / 18.) + radial(b) * (0.03 + rnd() * 0.07);
-                    let size = [1., 1.54, 2.05][detail];
-                    leaves[(i + j + side + k) % LEAF_GROUPS].leaf(
+                    let size = [1., 1.50, 1.83][detail] * (0.78 + rnd() * 0.44);
+                    leaves[(i + j + side + k) % LEAF_GROUPS].folded_leaf(
                         p,
-                        (radial(b) + Vec3::Y * (0.3 + rnd() * 0.4)) * 0.09 * size,
-                        radial(b + 1.57) * 0.035 * size,
-                        Vec3::splat(0.65 + 0.35 * rnd()),
+                        (radial(b) + Vec3::Y * (rnd() * 1.3 - 0.38)) * 0.13 * size,
+                        (radial(b + 1.57) + Vec3::Y * (rnd() - 0.5) * 0.5) * 0.028 * size,
+                        Vec3::new(0.55, 0.68, 0.44).lerp(Vec3::new(0.95, 0.96, 0.79), rnd()),
+                        detail == 2,
                     );
                 }
             }
@@ -362,7 +404,7 @@ pub(super) fn spruce(mut seed: u32) -> [Mesh; 2] {
     let trunk = (0..=24)
         .map(|i| Vec3::new(i as f32 * 0.006, i as f32 * 0.61, 0.))
         .collect::<Vec<_>>();
-    wood.limb(&trunk, 0.19, 7, 0.);
+    wood.limb(&trunk, 0.19, 7, 0.65);
     for level in 0..24 {
         let t = level as f32 / 24.;
         let height = 0.95 + t * 13.0;
@@ -381,7 +423,7 @@ pub(super) fn spruce(mut seed: u32) -> [Mesh; 2] {
                     Vec3::Y * origin + dir * len * f + Vec3::Y * (0.27 * f * f - droop * f)
                 })
                 .collect::<Vec<_>>();
-            wood.limb(&points, 0.026 * (1. - t) + 0.004, 4, 0.);
+            wood.limb(&points, 0.026 * (1. - t) + 0.004, 4, 0.45);
             let cross = radial(angle + 1.57);
             for (j, p) in points.iter().enumerate().skip(1) {
                 let f = j as f32 / 7.;
@@ -407,7 +449,7 @@ pub(super) fn spruce(mut seed: u32) -> [Mesh; 2] {
             }
         }
     }
-    [wood.mesh(), needles.mesh()]
+    [wood.bark_mesh(), needles.mesh()]
 }
 
 #[cfg(test)]
@@ -415,6 +457,22 @@ mod tests {
     use super::*;
     fn triangle_count(mesh: &Mesh) -> usize {
         mesh.indices().map_or(0, |i| i.len() / 3)
+    }
+    #[test]
+    fn folded_plant_meshes_reduce_detail_without_empty_season_slots() {
+        type PlantGenerator = fn(u32, usize) -> (Mesh, [Mesh; LEAF_GROUPS], Mesh);
+        let generators: [PlantGenerator; 2] = [project_birch, shrub];
+        for generator in generators {
+            let counts: Vec<_> = (0..3)
+                .map(|lod| {
+                    let (wood, leaves, _) = generator(7721, lod);
+                    assert!(wood.count_vertices() > 0);
+                    assert!(leaves.iter().all(|m| m.count_vertices() > 0));
+                    triangle_count(&wood) + leaves.iter().map(triangle_count).sum::<usize>()
+                })
+                .collect();
+            assert!(counts[0] > counts[1] && counts[1] > counts[2]);
+        }
     }
     #[test]
     fn lod_reduces_geometry() {

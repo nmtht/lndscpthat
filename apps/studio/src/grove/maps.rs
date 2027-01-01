@@ -38,11 +38,19 @@ pub(super) fn surface(images: &mut Assets<Image>, bark: bool) -> StandardMateria
             let g = height(p);
             let a = noise(p * 8., 8);
             let rgb = if bark {
-                let scar = noise(p * Vec2::new(23., 143.), 512);
-                let v = if scar > 0.76 || noise(p * Vec2::new(35., 12.), 512) + a * 0.65 > 1.25 {
-                    0.16 + g * 0.16
+                let rows = (p.y * 113.).floor();
+                let stagger = noise(Vec2::new(rows * 0.71, rows * 0.33), 512);
+                let horizontal = ((p.y * 113.).fract() - 0.53 - 0.15 * stagger).abs();
+                let lens = noise(Vec2::new(p.x * 24. + stagger * 8., rows), 512);
+                let lenticel = horizontal < 0.13 + 0.09 * lens && lens > 0.60;
+                let scar = noise(p * Vec2::new(13., 170.), 512);
+                let v = if lenticel
+                    || scar > 0.83
+                    || noise(p * Vec2::new(30., 9.), 512) + a * 0.65 > 1.28
+                {
+                    0.11 + g * 0.18
                 } else {
-                    0.73 + g * 0.23
+                    0.76 + g * 0.24
                 };
                 Vec3::new(241., 236., 222.) * v
             } else {
@@ -308,7 +316,8 @@ pub(super) fn leaf_texture(images: &mut Assets<Image>) -> Handle<Image> {
             let phase = (v - u.abs() * 0.8) * 10.0 + if u < 0. { 0.47 } else { 0. };
             let veins = (-((phase.fract() - 0.5) * 12.).powi(2)).exp() * (1. - v * 0.44);
             let d = noise(Vec2::new(u + 0.5, v) * 19., 19);
-            let base = (0.76 + 0.14 * d + 0.10 * veins + 0.17 * midrib).clamp(0., 1.);
+            let fine = noise(Vec2::new(u + 0.5, v) * 57., 57);
+            let base = (0.57 + 0.25 * d + 0.10 * fine + 0.12 * veins + 0.17 * midrib).clamp(0., 1.);
             // Birch: broad serrated shoulder, pointed apex. The geometry
             // approximates the silhouette; a real alpha-tested leaf trims
             // the small notches, so no transparent sorting is required.
@@ -346,6 +355,46 @@ pub(super) fn leaf_texture(images: &mut Assets<Image>) -> Handle<Image> {
     images.add(image)
 }
 
+pub(super) fn shrub_leaf(images: &mut Assets<Image>) -> Handle<Image> {
+    ground_map(
+        images,
+        include_bytes!("../../../../assets/grove/shrub_leaf.png"),
+        true,
+    )
+}
+pub(crate) fn grass_tufts(images: &mut Assets<Image>) -> Handle<Image> {
+    ground_map(
+        images,
+        include_bytes!("../../../../assets/grove/grass_tufts.png"),
+        true,
+    )
+}
+pub(super) fn wood(images: &mut Assets<Image>) -> StandardMaterial {
+    let diffuse = ground_map(
+        images,
+        include_bytes!("../../../../assets/grove/pine_bark_diff.png"),
+        true,
+    );
+    let normal = ground_map(
+        images,
+        include_bytes!("../../../../assets/grove/pine_bark_nor.png"),
+        false,
+    );
+    let arm = ground_map(
+        images,
+        include_bytes!("../../../../assets/grove/pine_bark_arm.png"),
+        false,
+    );
+    StandardMaterial {
+        base_color_texture: Some(diffuse),
+        normal_map_texture: Some(normal),
+        occlusion_texture: Some(arm.clone()),
+        metallic_roughness_texture: Some(arm),
+        perceptual_roughness: 0.98,
+        reflectance: 0.25,
+        ..default()
+    }
+}
 pub(super) fn fern(images: &mut Assets<Image>) -> StandardMaterial {
     let diffuse = ground_map(
         images,

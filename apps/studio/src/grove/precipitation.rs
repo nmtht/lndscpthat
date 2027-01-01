@@ -54,11 +54,11 @@ fn streaks(kind: i32, near: bool, span: f32, height: f32) -> Mesh {
             (rng(&mut random) - 0.5) * span,
         );
         if kind == 1 {
-            let d = Vec3::new(0.055, -0.33 - rng(&mut random) * 0.34, 0.023);
+            let d = Vec3::new(0.044, -0.26 - rng(&mut random) * 0.28, 0.018);
             let width = if near {
-                0.006 + rng(&mut random) * 0.008
+                0.0028 + rng(&mut random) * 0.0038
             } else {
-                0.008 + rng(&mut random) * 0.009
+                0.004 + rng(&mut random) * 0.0045
             };
             let middle = p + d * 0.52;
             let tint = Vec3::splat(0.70 + rng(&mut random) * 0.30);
@@ -72,7 +72,7 @@ fn streaks(kind: i32, near: bool, span: f32, height: f32) -> Mesh {
                 );
             }
         } else {
-            let size = 0.012 + rng(&mut random) * 0.022;
+            let size = 0.006 + rng(&mut random) * 0.014;
             batch.leaf(p, Vec3::Y * size * 2., Vec3::X * size, Vec3::ONE);
             batch.leaf(p, Vec3::Y * size * 2., Vec3::Z * size, Vec3::ONE);
         }
@@ -170,7 +170,7 @@ pub(super) fn spawn_for_scene(
     project_layer: Option<usize>,
 ) {
     let rain = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.68, 0.78, 0.91, 0.48),
+        base_color: Color::srgba(0.68, 0.78, 0.91, 0.43),
         double_sided: true,
         cull_mode: None,
         unlit: true,
@@ -178,7 +178,7 @@ pub(super) fn spawn_for_scene(
         ..default()
     });
     let snow = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.95, 0.97, 1., 0.82),
+        base_color: Color::srgba(0.95, 0.97, 1., 0.72),
         double_sided: true,
         cull_mode: None,
         unlit: true,

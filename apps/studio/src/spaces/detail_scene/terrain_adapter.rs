@@ -350,7 +350,7 @@ impl DrapedFootprint {
             mesh.triangle([v[0], v[1], v[2]], [[0., 0.], [l, 0.], [l, h]], false);
             mesh.triangle([v[0], v[2], v[3]], [[0., 0.], [l, h], [0., h]], false);
         }
-        mesh.finish(false)
+        mesh.finish(top_face)
     }
     pub fn hit(&self, ray: DetailRay, height: f64) -> Option<f64> {
         let top = self

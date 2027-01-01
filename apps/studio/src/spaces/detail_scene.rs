@@ -5,17 +5,17 @@ use crate::grove::{
 };
 mod dense_fixture;
 mod ground_cover;
+mod surface_materials;
 mod terrain_adapter;
 mod wet_path;
 use bevy::{
     asset::RenderAssetUsages,
     camera::{Exposure, Hdr, RenderTarget, visibility::RenderLayers},
     core_pipeline::tonemapping::Tonemapping,
-    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     math::{DQuat, DVec3},
     mesh::{Indices, VertexAttributeValues},
     prelude::*,
-    render::render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat},
+    render::render_resource::{PrimitiveTopology, TextureFormat},
 };
 pub(super) use dense_fixture::dense_project;
 use geometry::{Point2, Shape};
@@ -448,6 +448,7 @@ pub(super) struct DetailCache {
     omitted: usize,
     ground: Option<(Handle<StandardMaterial>, ProjectGround)>,
     terrain_mesh: Option<(Point2, Handle<Mesh>)>,
+    surface_library: surface_materials::Library,
     cover_materials: [Option<Handle<StandardMaterial>>; 2],
     cover_bounds: Arc<BTreeMap<EntityId, Vec<Point2>>>,
     site_boundary: Option<Vec<Point2>>,
@@ -714,59 +715,13 @@ fn material_color(key: &str) -> Color {
     }
 }
 
-fn tile_texture(images: &mut Assets<Image>, paving: &DetailedPaving) -> Handle<Image> {
-    let size = 128usize;
-    let running = paving.pattern.to_lowercase().contains("running")
-        || paving.pattern.to_lowercase().contains("stagger");
-    let loose = paving.kind == project::PavingKind::LooseAggregate;
-    let deck = paving.kind == project::PavingKind::Deck;
-    let mut bytes = Vec::with_capacity(size * size * 4);
-    for y in 0..size {
-        for x in 0..size {
-            let row = y / (size / 2);
-            let yy = y % (size / 2);
-            let xx = (x + if running && row == 1 { size / 2 } else { 0 }) % size;
-            let seam = if loose {
-                false
-            } else if deck {
-                yy < 2 || yy > size / 2 - 3
-            } else {
-                xx < 2 || xx > size - 3 || yy < 2 || yy > size / 2 - 3
-            };
-            let noise = ((x as u32)
-                .wrapping_mul(374761393)
-                .wrapping_add((y as u32).wrapping_mul(668265263))
-                >> 23) as u8;
-            let tone = if seam { 62 } else { 180 + noise % 45 };
-            bytes.extend_from_slice(&[tone, tone, tone, 255]);
-        }
-    }
-    let mut im = Image::new(
-        Extent3d {
-            width: size as u32,
-            height: size as u32,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        bytes,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    );
-    im.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        anisotropy_clamp: 4,
-        ..ImageSamplerDescriptor::linear()
-    });
-    crate::grove::detail_texture_mips(&mut im);
-    images.add(im)
-}
 #[allow(clippy::too_many_arguments)]
 fn spawn_paving(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
+    surfaces: &mut surface_materials::Library,
     paving: &DetailedPaving,
     footprint: &DrapedFootprint,
     id: EntityId,
@@ -800,14 +755,15 @@ fn spawn_paving(
     let top = y + paving.thickness_mm / 1000.;
     if let Some(mesh) = footprint.mesh(y, top, format, true) {
         let dry_color = material_color(&paving.material);
-        let mat = materials.add(StandardMaterial {
-            base_color: dry_color,
-            base_color_texture: Some(tile_texture(images, paving)),
-            perceptual_roughness: 0.83,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        });
+        let mut m = surfaces.material(
+            images,
+            surface_materials::Style::paving(paving),
+            dry_color,
+            0.83,
+        );
+        m.double_sided = true;
+        m.cull_mode = None;
+        let mat = materials.add(m);
         commands.spawn((
             DetailMesh,
             DetailPaving(id, y, top, format, true),
@@ -1364,6 +1320,7 @@ pub(super) fn update(
                             &mut meshes,
                             &mut images,
                             &mut materials,
+                            &mut cache.surface_library,
                             &paving,
                             &footprint,
                             id,
@@ -1413,12 +1370,13 @@ pub(super) fn update(
             ));
         }
         if !cache.paths.is_empty() {
-            let path_color = Color::srgb(0.38, 0.34, 0.27);
-            let path_material = materials.add(StandardMaterial {
-                base_color: path_color,
-                perceptual_roughness: 0.91,
-                ..default()
-            });
+            let path_color = Color::srgb(0.56, 0.55, 0.53);
+            let path_material = materials.add(cache.surface_library.material(
+                &mut images,
+                surface_materials::Style::MineralPath,
+                path_color,
+                0.91,
+            ));
             for (id, path) in &cache.paths {
                 if let Some(mesh) = terrain.path_mesh(path, anchor) {
                     commands.spawn((
@@ -1454,6 +1412,7 @@ pub(super) fn update(
                 &mut commands,
                 &mut meshes,
                 &mut materials,
+                &mut images,
                 &mut c.cover_materials,
                 &c.objects,
                 &c.paths,
