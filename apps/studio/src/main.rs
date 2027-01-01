@@ -51,6 +51,8 @@ fn main() -> AppExit {
                 | "--sources-demo"
                 | "--dwg-demo"
                 | "--site-demo"
+                | "--dense-demo"
+                | "--dense-stress-demo"
         )
     }) {
         let mode = match args[0].as_str() {
@@ -59,6 +61,8 @@ fn main() -> AppExit {
             "--sources-demo" => spaces::DemoMode::Sources,
             "--dwg-demo" => spaces::DemoMode::Dwg,
             "--site-demo" => spaces::DemoMode::Site,
+            "--dense-demo" => spaces::DemoMode::Dense,
+            "--dense-stress-demo" => spaces::DemoMode::DenseStress,
             _ => spaces::DemoMode::Native,
         };
         let path = args.get(1).map_or_else(
@@ -69,6 +73,8 @@ fn main() -> AppExit {
                 spaces::DemoMode::Sources => "benchmarks/output/sources-demo.json".into(),
                 spaces::DemoMode::Dwg => "benchmarks/output/dwg-demo.json".into(),
                 spaces::DemoMode::Site => "benchmarks/output/site-demo.json".into(),
+                spaces::DemoMode::Dense => "benchmarks/output/dense-demo.json".into(),
+                spaces::DemoMode::DenseStress => "benchmarks/output/dense-stress-demo.json".into(),
             },
             std::path::PathBuf::from,
         );

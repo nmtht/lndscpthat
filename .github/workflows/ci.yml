@@ -55,6 +55,9 @@ jobs:
           python3 scripts/verify_dwg_demo.py benchmarks/output
           GROVE_QUALITY=low timeout 900 target/debug/studio --site-demo benchmarks/output/site-demo.json
           python3 scripts/verify_site_demo.py benchmarks/output
+          GROVE_QUALITY=low timeout 1200 target/debug/studio --dense-demo benchmarks/output/dense-demo.json 2>&1 | tee benchmarks/output/dense-demo.log
+          python3 scripts/verify_dense_demo.py benchmarks/output/dense-demo
+          grep -q 'Actual project field mesh QA: 2 field IDs' benchmarks/output/dense-demo.log
       - name: Grove tech demo / seasonal screenshots (Linux software Vulkan)
         if: runner.os == 'Linux'
         shell: bash
@@ -153,6 +156,7 @@ jobs:
             benchmarks/output/sources-demo.*
             benchmarks/output/dwg-demo.*
             benchmarks/output/site-demo.*
+            benchmarks/output/dense-demo.*
             docs/licenses/
             docs/adr/003-casual-workspaces.md
             docs/SPRINT_02.md

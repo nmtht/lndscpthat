@@ -3,20 +3,26 @@ use super::{Editor, Space, visual::State};
 use crate::grove::{
     Environment, PlantPart, ProjectGround, ProjectLodPolicy, ProjectPlantModel, ProjectWetSurface,
 };
+mod dense_fixture;
+mod ground_cover;
 mod terrain_adapter;
+mod wet_path;
 use bevy::{
     asset::RenderAssetUsages,
     camera::{Exposure, Hdr, RenderTarget, visibility::RenderLayers},
     core_pipeline::tonemapping::Tonemapping,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    math::DVec3,
+    math::{DQuat, DVec3},
     mesh::{Indices, VertexAttributeValues},
     prelude::*,
     render::render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat},
 };
+pub(super) use dense_fixture::dense_project;
 use geometry::{Point2, Shape};
 #[cfg(test)]
 use geometry::{polygon_area, triangulate};
+use ground_cover::CoverChunk;
+use project::planting::GroundCover;
 use project::{Artifact, DetailedPaving, DetailedPlant, EntityId, Project};
 use std::{collections::BTreeMap, sync::Arc};
 use terrain::{PathDesign, TerrainSource};
@@ -45,6 +51,7 @@ pub(super) struct DetailProjection {
     terrain: TerrainFrame,
     plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
     paving_bounds: Arc<BTreeMap<EntityId, DrapedFootprint>>,
+    cover_bounds: Arc<BTreeMap<EntityId, Vec<Point2>>>,
     season: i32,
     omitted: usize,
 }
@@ -62,6 +69,7 @@ impl Default for DetailProjection {
             terrain: default(),
             plant_bounds: default(),
             paving_bounds: default(),
+            cover_bounds: default(),
             season: 175,
             omitted: 0,
         }
@@ -143,6 +151,7 @@ impl DetailProjection {
             .filter_map(|(id, artifact)| {
                 let t = match artifact {
                     Artifact::Plant { plant } => plant_hit(
+                        *id,
                         ray,
                         plant,
                         age,
@@ -171,6 +180,13 @@ impl DetailProjection {
             })
             .min_by(|(a, ida), (b, idb)| a.total_cmp(b).then_with(|| ida.cmp(idb)))
             .map(|(_, id)| id)
+            .or_else(|| {
+                let ground = self.ground(uv)?;
+                self.cover_bounds
+                    .iter()
+                    .find(|(_, points)| polygon_contains(points, ground))
+                    .map(|(id, _)| *id)
+            })
     }
 }
 fn local64(p: Point2, anchor: Point2) -> DVec3 {
@@ -223,6 +239,7 @@ fn trunk_hit(ray: DetailRay, origin: DVec3, radius: f64, height: f64) -> Option<
     hits.into_iter().min_by(f64::total_cmp)
 }
 fn plant_hit(
+    id: EntityId,
     ray: DetailRay,
     p: &DetailedPlant,
     age: f32,
@@ -231,6 +248,13 @@ fn plant_hit(
     season: i32,
 ) -> Option<f64> {
     let (h, c) = dimensions(p, age);
+    // Transform the ray into the same stable per-record orientation used by
+    // the shared plant mesh. The ray parameter remains in world metres.
+    let inverse = DQuat::from_rotation_y(-f64::from(plant_yaw(id)));
+    let ray = DetailRay {
+        origin: at + inverse * (ray.origin - at),
+        direction: inverse * ray.direction,
+    };
     if !model_resolved(p) {
         return ellipse_hit(
             ray,
@@ -384,17 +408,18 @@ impl PlantLibrary {
 enum DetailObject {
     Plant(EntityId, DetailedPlant),
     Paving(EntityId, DetailedPaving, Vec<Point2>),
+    Cover(EntityId, GroundCover, Vec<Point2>),
 }
 impl DetailObject {
     fn id(&self) -> EntityId {
         match self {
-            Self::Plant(id, _) | Self::Paving(id, _, _) => *id,
+            Self::Plant(id, _) | Self::Paving(id, _, _) | Self::Cover(id, _, _) => *id,
         }
     }
     fn points(&self) -> Vec<Point2> {
         match self {
             Self::Plant(_, p) => vec![p.position],
-            Self::Paving(_, _, p) => p.clone(),
+            Self::Paving(_, _, p) | Self::Cover(_, _, p) => p.clone(),
         }
     }
 }
@@ -421,12 +446,20 @@ pub(super) struct DetailCache {
     omitted: usize,
     ground: Option<(Handle<StandardMaterial>, ProjectGround)>,
     terrain_mesh: Option<(Point2, Handle<Mesh>)>,
+    cover_materials: [Option<Handle<StandardMaterial>>; 2],
+    cover_bounds: Arc<BTreeMap<EntityId, Vec<Point2>>>,
+    site_boundary: Option<Vec<Point2>>,
 }
 
 pub(super) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let (width, height) = if std::env::var_os("PROJECT_RENDER_1080").is_some() {
+        (1440, 1080)
+    } else {
+        (1024, 768)
+    };
     let image = images.add(Image::new_target_texture(
-        1024,
-        768,
+        width,
+        height,
         TextureFormat::Rgba8UnormSrgb,
         None,
     ));
@@ -471,10 +504,17 @@ fn dimensions(plant: &DetailedPlant, age: f32) -> (f32, f32) {
         (plant.planting_crown_m + (plant.mature_crown_m - plant.planting_crown_m) * t) as f32,
     )
 }
+fn plant_yaw(id: EntityId) -> f32 {
+    let h = id.wrapping_mul(0x9e3779b97f4a7c15).rotate_left(19);
+    ((h >> 40) as f32 / (1_u32 << 24) as f32) * std::f32::consts::TAU
+}
 fn tree_transform(tree: &DetailTree, age: f32) -> Transform {
     let (h, c) = dimensions(&tree.plant, age);
     let scale = Vec3::new(c / tree.crown, h / tree.height, c / tree.crown);
-    Transform::from_translation(tree.pos - tree.base * scale).with_scale(scale)
+    let rotation = Quat::from_rotation_y(plant_yaw(tree.id));
+    Transform::from_translation(tree.pos - rotation * (tree.base * scale))
+        .with_scale(scale)
+        .with_rotation(rotation)
 }
 pub(super) fn model_resolved(plant: &DetailedPlant) -> bool {
     ProjectPlantModel::from_key(&plant.model_key).is_some()
@@ -787,6 +827,12 @@ fn objects(project: &Project) -> Vec<DetailObject> {
         .iter()
         .filter_map(|(id, artifact)| match artifact {
             Artifact::Plant { plant } => Some(DetailObject::Plant(*id, plant.clone())),
+            Artifact::GroundCover { cover } => match &project.get(cover.boundary)?.shape {
+                Shape::Polygon { vertices } => {
+                    Some(DetailObject::Cover(*id, cover.clone(), vertices.clone()))
+                }
+                _ => None,
+            },
             Artifact::Paving { paving } => match &project.get(paving.boundary)?.shape {
                 Shape::Polygon { vertices } => {
                     Some(DetailObject::Paving(*id, paving.clone(), vertices.clone()))
@@ -819,6 +865,14 @@ fn extents(
                 lo = lo.min(a - Vec3::new(r, 0., r));
                 hi = hi.max(a + Vec3::new(r, p.mature_height_m as f32, r));
             }
+            DetailObject::Cover(_, _, points) => {
+                for pt in points {
+                    if let Some(a) = terrain.position(*pt, anchor).map(|p| p.as_vec3()) {
+                        lo = lo.min(a);
+                        hi = hi.max(a);
+                    }
+                }
+            }
             DetailObject::Paving(_, p, points) => {
                 let height = ((p.thickness_mm
                     + p.layers.iter().map(|l| l.thickness_mm).sum::<f64>())
@@ -850,6 +904,52 @@ fn extents(
     ((lo + hi) * 0.5, (hi - lo).length().max(3.) * 0.6)
 }
 
+/// Fixed eye-level camera on the actual document path. All target heights come
+/// from the same TIN used for placement / picking, never an invented terrain.
+fn eye_camera(
+    preset: u8,
+    paths: &[(EntityId, PathDesign)],
+    objects: &[DetailObject],
+    terrain: &TerrainFrame,
+    anchor: Point2,
+) -> Option<Transform> {
+    let first = paths.first()?.1.axis.as_slice();
+    let start = *first.first()?;
+    let next = *first.get(1)?;
+    let dx = next.x - start.x;
+    let dy = next.y - start.y;
+    let length = dx.hypot(dy);
+    if length < 0.05 {
+        return None;
+    }
+    let eye_at = start.offset(
+        dx / length * (length * 0.52).min(1.5),
+        dy / length * (length * 0.52).min(1.5),
+    );
+    let eye = terrain.position(eye_at, anchor)?.as_vec3() + Vec3::Y * 1.65;
+    let target = if preset == 2 {
+        objects
+            .iter()
+            .find_map(|o| match o {
+                DetailObject::Paving(_, _, pts) => {
+                    let sum = pts.iter().fold((0., 0.), |a, p| {
+                        (a.0 + p.x - eye_at.x, a.1 + p.y - eye_at.y)
+                    });
+                    let center = eye_at.offset(sum.0 / pts.len() as f64, sum.1 / pts.len() as f64);
+                    terrain
+                        .position(center, anchor)
+                        .map(|p| p.as_vec3() + Vec3::Y * 1.25)
+                }
+                _ => None,
+            })
+            .unwrap_or(terrain.position(next, anchor)?.as_vec3() + Vec3::Y * 1.3)
+    } else {
+        let aim = first.get(2).copied().unwrap_or(next);
+        terrain.position(aim, anchor)?.as_vec3() + Vec3::Y * 1.4
+    };
+    (eye.distance(target) > 0.1)
+        .then(|| Transform::from_translation(eye).looking_at(target, Vec3::Y))
+}
 fn preview_point(state: &State, id: EntityId, p: Point2) -> Point2 {
     state
         .detail_preview_world
@@ -950,6 +1050,18 @@ fn spawn_marker(
             };
             (points, 0.065)
         }
+        DetailObject::Cover(_, _, points) => {
+            let Some(foot) = DrapedFootprint::from_polygon(points, anchor, terrain) else {
+                return;
+            };
+            (
+                foot.sides
+                    .iter()
+                    .map(|s| s[0].as_vec3() + Vec3::Y * 0.06)
+                    .collect(),
+                0.06,
+            )
+        }
         DetailObject::Paving(id, p, points) => {
             let Some(foot) = preview_footprint(state, *id, points, anchor, terrain) else {
                 return;
@@ -1005,6 +1117,7 @@ pub(super) fn update(
         (
             Option<&mut DetailTree>,
             Option<&DetailPaving>,
+            Option<&mut CoverChunk>,
             &mut Transform,
             &mut Mesh3d,
             &mut Visibility,
@@ -1031,11 +1144,25 @@ pub(super) fn update(
     let mut terrain_changed = false;
     let mut paths_changed = false;
     let mut objects_changed = false;
+    let mut boundary_changed = false;
     if data_changed {
         let next = objects(&e.doc.model);
         objects_changed = next != cache.objects;
         if objects_changed {
             cache.objects = next;
+        }
+        let boundary = e
+            .doc
+            .model
+            .site()
+            .and_then(|site| e.doc.model.get(site.boundary))
+            .and_then(|entity| match &entity.shape {
+                Shape::Polygon { vertices } => Some(vertices.clone()),
+                _ => None,
+            });
+        boundary_changed = boundary != cache.site_boundary;
+        if boundary_changed {
+            cache.site_boundary = boundary;
         }
         let terrain_source = e.doc.model.site().map(|site| &site.terrain);
         if cache.terrain_source.as_ref() != terrain_source {
@@ -1087,24 +1214,26 @@ pub(super) fn update(
         || terrain_changed
         || cache.focus_id != state.detail_focus
         || cache.focus_epoch != state.detail_focus_epoch;
-    let rebuild =
-        !cache.valid || focus_changed || objects_changed || terrain_changed || paths_changed;
+    let old_anchor = cache.anchor;
     let selected_changed = cache.selected != selected;
     let preview_changed = cache.preview != state.detail_preview_world;
     let age_changed = (cache.age - state.detail_age).abs() > 1e-6;
     if focus_changed {
+        // A surveyed site's stable f64 datum is independent of camera focus.
+        // Revisiting or changing a view no longer recreates hundreds of plant
+        // entities and complete field batches merely to reframe the same data.
         let anchor = cache
-            .objects
-            .iter()
-            .find(|o| Some(o.id()) == state.detail_focus)
-            .or_else(|| cache.objects.first())
-            .and_then(|o| o.points().first().copied())
+            .terrain
+            .tin
+            .as_ref()
+            .and_then(|t| t.samples.first().map(|s| s.at))
             .or_else(|| {
                 cache
-                    .terrain
-                    .tin
-                    .as_ref()
-                    .and_then(|t| t.samples.first().map(|s| s.at))
+                    .objects
+                    .iter()
+                    .find(|o| Some(o.id()) == state.detail_focus)
+                    .or_else(|| cache.objects.first())
+                    .and_then(|o| o.points().first().copied())
             })
             .unwrap_or(e.doc.model.frame().origin);
         let (focus, radius) = extents(&cache.objects, state.detail_focus, anchor, &cache.terrain);
@@ -1117,15 +1246,38 @@ pub(super) fn update(
     if focus_changed || state.is_changed() {
         let yaw = state.detail_orbit.x;
         let pitch = state.detail_orbit.y.clamp(0.08, 1.48);
-        let distance = (cache.radius * 2.7 * state.detail_distance.clamp(0.3, 4.)).max(0.6);
+        let fit = if state.detail_focus.is_some() {
+            2.7
+        } else {
+            1.94
+        };
+        let distance = (cache.radius * fit * state.detail_distance.clamp(0.3, 4.)).max(0.6);
         let offset = Vec3::new(
             yaw.cos() * pitch.cos(),
             pitch.sin(),
             yaw.sin() * pitch.cos(),
         ) * distance;
-        *camera.1 =
+        let orbit =
             Transform::from_translation(cache.focus + offset).looking_at(cache.focus, Vec3::Y);
+        *camera.1 = if state.detail_camera_preset != 0 {
+            eye_camera(
+                state.detail_camera_preset,
+                &cache.paths,
+                &cache.objects,
+                &cache.terrain,
+                cache.anchor,
+            )
+            .unwrap_or(orbit)
+        } else {
+            orbit
+        };
     }
+    let rebuild = !cache.valid
+        || old_anchor != cache.anchor
+        || objects_changed
+        || terrain_changed
+        || paths_changed
+        || boundary_changed;
     let anchor = cache.anchor;
     let eye = camera.1.translation;
     let terrain = cache.terrain.clone();
@@ -1137,6 +1289,7 @@ pub(super) fn update(
         cache.omitted = 0;
         Arc::make_mut(&mut cache.plant_bounds).clear();
         Arc::make_mut(&mut cache.paving_bounds).clear();
+        Arc::make_mut(&mut cache.cover_bounds).clear();
         // Clone authored descriptors once per document edit; no procedural
         // SiteSnapshot evaluation or unmanaged scatter in the project renderer.
         for object in cache.objects.clone() {
@@ -1188,6 +1341,11 @@ pub(super) fn update(
                         if let Some(part) = part {
                             entity.insert((*part, Visibility::Hidden));
                         }
+                    }
+                }
+                DetailObject::Cover(id, cover, points) => {
+                    if cover.visible && cover.density > 0. {
+                        Arc::make_mut(&mut cache.cover_bounds).insert(id, points);
                     }
                 }
                 DetailObject::Paving(id, paving, points) => {
@@ -1253,8 +1411,9 @@ pub(super) fn update(
             ));
         }
         if !cache.paths.is_empty() {
+            let path_color = Color::srgb(0.38, 0.34, 0.27);
             let path_material = materials.add(StandardMaterial {
-                base_color: Color::srgb(0.38, 0.34, 0.27),
+                base_color: path_color,
                 perceptual_roughness: 0.91,
                 ..default()
             });
@@ -1265,12 +1424,46 @@ pub(super) fn update(
                         DetailMesh,
                         Mesh3d(meshes.add(mesh)),
                         MeshMaterial3d(path_material.clone()),
+                        ProjectWetSurface {
+                            dry_color: path_color,
+                            dry_roughness: 0.91,
+                        },
                         Transform::IDENTITY,
                         RenderLayers::layer(LAYER),
                     ));
                 }
             }
         }
+        let puddles = wet_path::spawn(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &cache.paths,
+            &terrain,
+            anchor,
+        );
+        info!(
+            "Project rain: {puddles} shallow visual wet spots on draped path; not engineering drainage"
+        );
+        let (patches, chunks) = {
+            let c = &mut *cache;
+            ground_cover::spawn(
+                &mut commands,
+                &mut meshes,
+                &mut materials,
+                &mut c.cover_materials,
+                &c.objects,
+                &c.paths,
+                c.site_boundary.as_deref(),
+                &terrain,
+                anchor,
+                eye,
+                *lod_policy,
+            )
+        };
+        info!(
+            "Project fields: {patches} visual patches, {chunks} active chunk batches; no additional plant records"
+        );
         let counts =
             cache
                 .objects
@@ -1282,6 +1475,7 @@ pub(super) fn update(
                         paving,
                     ),
                     DetailObject::Paving(..) => (plants, resolved, paving + 1),
+                    DetailObject::Cover(..) => (plants, resolved, paving),
                 });
         info!(
             "Project 3D: {} detailed plant records ({} modelled, {} unresolved), {} paving records; {} outside terrain/omitted, actual TIN={}, {} draped paths; no demo plants",
@@ -1300,7 +1494,7 @@ pub(super) fn update(
             );
         }
     } else if state.is_changed() || lod_policy.is_changed() {
-        for (tree, paving, mut transform, mut mesh, mut visibility) in &mut transforms {
+        for (tree, paving, cover, mut transform, mut mesh, mut visibility) in &mut transforms {
             if let Some(mut tree) = tree {
                 let target = plant_lod(
                     *lod_policy,
@@ -1331,6 +1525,12 @@ pub(super) fn update(
                     }
                 }
                 *transform = rendered_transform(&tree, &state, &terrain, anchor);
+            } else if let Some(mut cover) = cover {
+                let next = cover.target(eye, *lod_policy);
+                if next != cover.lod {
+                    cover.lod = next;
+                    *mesh = Mesh3d(cover.meshes[next as usize].clone());
+                }
             } else if let Some(paving) = paving
                 && preview_changed
                 && (cache.preview.is_some_and(|(id, _)| id == paving.0)
@@ -1392,6 +1592,7 @@ pub(super) fn update(
             terrain,
             plant_bounds: cache.plant_bounds.clone(),
             paving_bounds: cache.paving_bounds.clone(),
+            cover_bounds: cache.cover_bounds.clone(),
             season: state.detail_environment.season,
             omitted: cache.omitted,
         };
@@ -1414,6 +1615,7 @@ pub(super) fn verify_project_render(
         &Mesh3d,
     )>,
     paving: Query<(&DetailPaving, &Transform, &Mesh3d)>,
+    covers: Query<(&CoverChunk, &Mesh3d, &Visibility)>,
     ground: Query<(&Transform, &Mesh3d), With<ProjectGround>>,
     meshes: Res<Assets<Mesh>>,
     mut previous: Local<Option<(u64, u32, i32, u8)>>,
@@ -1446,6 +1648,10 @@ pub(super) fn verify_project_render(
     let mut lod_counts = [0usize; 3];
     for (tree, transform, visibility, part, mesh) in &trees {
         let key = (tree.model, tree.lod, tree.slot);
+        assert!(
+            meshes.get(&mesh.0).is_some_and(|m| m.count_vertices() > 0),
+            "empty authored plant mesh part"
+        );
         if let Some(previous) = shared.insert(key, mesh.0.id()) {
             assert_eq!(previous, mesh.0.id(), "mesh not shared");
         }
@@ -1466,7 +1672,7 @@ pub(super) fn verify_project_render(
             .position(plant.position, projection.anchor)
             .expect("rendered plant outside terrain")
             .as_vec3();
-        let placement = transform.translation + tree.base * transform.scale;
+        let placement = transform.translation + transform.rotation * (tree.base * transform.scale);
         assert!(placement.distance(anchor) < 1e-4);
         let (height, crown) = dimensions(plant, state.detail_age);
         assert!((transform.scale.y * tree.height - height).abs() < 1e-4);
@@ -1600,6 +1806,32 @@ pub(super) fn verify_project_render(
     if state.detail_environment.season == 175 {
         assert_eq!(visible_snow, 0);
     }
+    let mut fields = BTreeMap::<EntityId, usize>::new();
+    let mut visible_cover = 0;
+    let mut cover_lod = [0usize; 3];
+    for (chunk, mesh, visibility) in &covers {
+        assert!(
+            matches!(e.doc.model.record(chunk.field),Some(Artifact::GroundCover{cover}) if cover.visible)
+        );
+        assert_eq!(mesh.0, chunk.meshes[chunk.lod as usize]);
+        assert!(meshes.get(&mesh.0).is_some_and(|m| m.count_vertices() > 0));
+        *fields.entry(chunk.field).or_default() += chunk.patches;
+        cover_lod[chunk.lod as usize] += 1;
+        if *visibility != Visibility::Hidden {
+            visible_cover += chunk.patches;
+        }
+    }
+    if state.detail_environment.season == 18 {
+        assert_eq!(visible_cover, 0);
+    }
+    println!(
+        "Actual project field mesh QA: {} field IDs {:?}; {} visual patches, {} visible, chunk LOD {:?}; no plant records fabricated",
+        fields.len(),
+        fields.keys().collect::<Vec<_>>(),
+        fields.values().sum::<usize>(),
+        visible_cover,
+        cover_lod
+    );
     println!(
         "Actual project mesh QA: {} plant IDs {:?}; {} visible foliage groups; {} visible snow groups; exact source/model/position/height/crown; age {:.2}; season {}; weather {}; TIN triangles {}; shared active model-part assets {}; LOD counts {:?}; outside/omitted {}",
         ids.len(),

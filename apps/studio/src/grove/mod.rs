@@ -9,9 +9,9 @@ mod precipitation;
 mod project_scene;
 mod tree;
 pub(crate) use project_scene::{
-    Environment, EnvironmentStage, PlantPart, ProjectGround, ProjectLodPolicy, ProjectPlantModel,
-    ProjectWetSurface, ground_assets, install as install_project_environment,
-    project_plant_materials, project_plant_meshes,
+    Environment, EnvironmentStage, PlantPart, ProjectCover, ProjectGround, ProjectLodPolicy,
+    ProjectPlantModel, ProjectRainPatch, ProjectWetSurface, ground_assets,
+    install as install_project_environment, project_plant_materials, project_plant_meshes,
 };
 
 use bevy::{

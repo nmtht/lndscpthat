@@ -245,12 +245,12 @@ pub(crate) fn project_plant_materials(
                 wood
             };
             let foliage = StandardMaterial {
-                base_color: Color::linear_rgb(0.18, 0.36, 0.055),
+                base_color: Color::linear_rgb(0.22, 0.41, 0.075),
                 base_color_texture: Some(maps::leaf_texture(images)),
                 alpha_mode: AlphaMode::Mask(0.43),
                 double_sided: true,
                 cull_mode: None,
-                diffuse_transmission: 0.35,
+                diffuse_transmission: 0.46,
                 perceptual_roughness: 0.78,
                 reflectance: 0.24,
                 ..default()
@@ -334,18 +334,45 @@ pub(crate) struct ProjectWetSurface {
     pub dry_color: Color,
     pub dry_roughness: f32,
 }
-#[allow(clippy::type_complexity)]
+/// Season state for a render-only authored field. All tiles share two material
+/// handles and their visibility never changes authored project records.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct ProjectRainPatch;
+#[derive(Component, Clone, Copy)]
+pub(crate) struct ProjectCover {
+    pub meadow: bool,
+}
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn season_assets(
     weather: Res<Weather>,
     simulation: Res<atmosphere::Simulation>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut plants: Query<(
-        Ref<PlantPart>,
-        &MeshMaterial3d<StandardMaterial>,
-        &mut Visibility,
-    )>,
+    mut plants: Query<
+        (
+            Ref<PlantPart>,
+            &MeshMaterial3d<StandardMaterial>,
+            &mut Visibility,
+        ),
+        (Without<ProjectCover>, Without<ProjectRainPatch>),
+    >,
     ground: Query<(Ref<ProjectGround>, &MeshMaterial3d<StandardMaterial>)>,
     paving: Query<(Ref<ProjectWetSurface>, &MeshMaterial3d<StandardMaterial>)>,
+    mut covers: Query<
+        (
+            Ref<ProjectCover>,
+            &MeshMaterial3d<StandardMaterial>,
+            &mut Visibility,
+        ),
+        (Without<PlantPart>, Without<ProjectRainPatch>),
+    >,
+    mut rain_patches: Query<
+        (
+            Ref<ProjectRainPatch>,
+            &MeshMaterial3d<StandardMaterial>,
+            &mut Visibility,
+        ),
+        (Without<PlantPart>, Without<ProjectCover>),
+    >,
     mut previous: Local<Option<(i32, i32, i32)>>,
 ) {
     let key = (
@@ -382,7 +409,7 @@ fn season_assets(
                         Color::linear_rgb(1. - wet * 0.25, 1. - wet * 0.25, 1. - wet * 0.24);
                 }
                 PlantPart::Leaf(_) | PlantPart::ShrubLeaf(_) => {
-                    let summer = Vec3::new(0.19, 0.35, 0.046)
+                    let summer = Vec3::new(0.22, 0.41, 0.075)
                         .lerp(Vec3::new(0.31, 0.43, 0.075), phenology.spring);
                     let c = summer.lerp(Vec3::new(0.80, 0.46, 0.045), phenology.autumn)
                         * (1. - wet * 0.2);
@@ -436,6 +463,46 @@ fn season_assets(
             m.metallic_roughness_texture = source.metallic_roughness_texture.clone();
             m.perceptual_roughness = 0.97 - wet * 0.45;
             m.reflectance = 0.30 + wet * 0.12;
+        }
+    }
+    for (cover, handle, mut visibility) in &mut covers {
+        if !changed && !cover.is_added() {
+            continue;
+        }
+        *visibility = if phenology.snow > 0.56 {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        if !adjusted.insert(handle.0.id()) {
+            continue;
+        }
+        if let Some(mut m) = materials.get_mut(&handle.0) {
+            let summer = if cover.meadow {
+                Vec3::new(0.76, 0.79, 0.42)
+            } else {
+                Vec3::new(0.64, 0.83, 0.36)
+            };
+            let c = summer.lerp(Vec3::new(0.80, 0.55, 0.25), phenology.autumn * 0.72)
+                * (1. - 0.24 * wet);
+            m.base_color = Color::linear_rgb(c.x, c.y, c.z);
+            m.perceptual_roughness = 0.90 - wet * 0.24;
+            m.reflectance = 0.21 + 0.12 * wet;
+        }
+    }
+    for (patch, handle, mut visibility) in &mut rain_patches {
+        if !changed && !patch.is_added() {
+            continue;
+        }
+        *visibility = if wet > 0.36 && phenology.snow < 0.56 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if adjusted.insert(handle.0.id())
+            && let Some(mut m) = materials.get_mut(&handle.0)
+        {
+            m.base_color = Color::linear_rgba(0.09, 0.12, 0.13, 0.24 + wet * 0.48);
         }
     }
     for (p, handle) in &paving {

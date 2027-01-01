@@ -1,0 +1,372 @@
+//! Project-owned field vegetation. Sampling is deterministic in project metres;
+//! a field has one semantic ID, not thousands of unrelated plant records.
+use super::{DetailMesh, DetailObject, LAYER, TerrainFrame, polygon_contains};
+use crate::grove::{ProjectCover, ProjectLodPolicy};
+use bevy::{
+    asset::RenderAssetUsages, camera::visibility::RenderLayers, mesh::Indices, prelude::*,
+    render::render_resource::PrimitiveTopology,
+};
+use geometry::{Point2, closest_on_segment};
+use project::{
+    EntityId,
+    planting::{GroundCover, GroundCoverKind},
+};
+use std::collections::BTreeMap;
+use terrain::PathDesign;
+
+const TILE_M: f64 = 5.;
+// Bounded render-only density per field: an enormous mask must not allocate
+// unlimited GPU geometry. Spacing is never silently changed in the document.
+const MAX_CELLS: f64 = 100_000.;
+const BLADE_COUNTS: [usize; 3] = [9, 5, 3];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Patch {
+    at: Point2,
+    y: f32,
+    seed: u64,
+}
+#[derive(Clone, Copy, Debug)]
+struct Root {
+    at: Point2,
+    radius: f64,
+}
+#[derive(Component)]
+pub(in crate::spaces) struct CoverChunk {
+    pub field: EntityId,
+    pub patches: usize,
+    pub lod: u8,
+    pub center: Vec3,
+    pub meshes: [Handle<Mesh>; 3],
+}
+impl CoverChunk {
+    pub fn target(&self, eye: Vec3, policy: ProjectLodPolicy) -> u8 {
+        // Use the same hysteretic policy as the project plants. Here size=8m
+        // represents a whole patch tile rather than a single blade.
+        policy.choose(eye.distance(self.center), 8., Some(self.lod))
+    }
+}
+
+fn hash(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e3779b97f4a7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    x ^ (x >> 31)
+}
+fn unit(seed: u64) -> f64 {
+    (hash(seed) >> 11) as f64 / ((1_u64 << 53) as f64)
+}
+fn distance(a: Point2, b: Point2) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+fn sample(
+    cover: &GroundCover,
+    polygon: &[Point2],
+    boundary: Option<&[Point2]>,
+    terrain: &TerrainFrame,
+    paths: &[(EntityId, PathDesign)],
+    paved: &[&[Point2]],
+    roots: &[Root],
+) -> Vec<Patch> {
+    if !cover.visible || cover.density <= 0. || polygon.len() < 3 {
+        return vec![];
+    }
+    let x0 = polygon.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+    let y0 = polygon.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+    let x1 = polygon
+        .iter()
+        .map(|p| p.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let y1 = polygon
+        .iter()
+        .map(|p| p.y)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let spacing = cover
+        .spacing_m
+        .max(((x1 - x0) * (y1 - y0) / MAX_CELLS).sqrt());
+    if !(spacing.is_finite() && spacing > 0.) {
+        return vec![];
+    }
+    // Anchored to mask bbox, independent of viewport, anchor and LOD. Stable
+    // random sequence per cell; quality changes geometry, never point layout.
+    let nx = (((x1 - x0) / spacing).ceil() as usize).min(MAX_CELLS as usize);
+    let ny = (((y1 - y0) / spacing).ceil() as usize).min(MAX_CELLS as usize);
+    // Very narrow/long unusual geometry must still have bounded work.
+    if nx.saturating_mul(ny) > MAX_CELLS as usize * 2 {
+        return vec![];
+    }
+    let mut patches = Vec::new();
+    for iy in 0..ny {
+        for ix in 0..nx {
+            let cell =
+                hash(cover.seed ^ hash(ix as u64) ^ hash((iy as u64).wrapping_mul(0x4a4b39)));
+            if unit(cell ^ 0x187) >= cover.density {
+                continue;
+            }
+            let p = Point2::new(
+                x0 + (ix as f64 + 0.12 + 0.76 * unit(cell ^ 0x2c0)) * spacing,
+                y0 + (iy as f64 + 0.12 + 0.76 * unit(cell ^ 0x381)) * spacing,
+            );
+            if !polygon_contains(polygon, p) || boundary.is_some_and(|b| !polygon_contains(b, p)) {
+                continue;
+            }
+            if paved.iter().any(|poly| polygon_contains(poly, p)) {
+                continue;
+            }
+            let clearance = (spacing * 0.24).min(0.12);
+            if paths.iter().any(|(_, path)| {
+                path.axis.windows(2).any(|s| {
+                    distance(p, closest_on_segment(p, s[0], s[1])) < path.width * 0.5 + clearance
+                })
+            }) {
+                continue;
+            }
+            if roots
+                .iter()
+                .any(|root| distance(p, root.at) < root.radius + clearance)
+            {
+                continue;
+            }
+            if let Some(y) = terrain.elevation(p) {
+                patches.push(Patch {
+                    at: p,
+                    y: y as f32,
+                    seed: cell,
+                });
+            }
+        }
+    }
+    patches
+}
+#[derive(Default)]
+struct Batch {
+    p: Vec<[f32; 3]>,
+    n: Vec<[f32; 3]>,
+    c: Vec<[f32; 4]>,
+    idx: Vec<u32>,
+}
+impl Batch {
+    fn blade(&mut self, p: Vec3, angle: f32, height: f32, breadth: f32, lean: f32, tint: f32) {
+        let side = Vec3::new(angle.cos(), 0., angle.sin()) * breadth;
+        let bend = Vec3::new(-angle.sin(), 0., angle.cos()) * lean;
+        let mid = p + Vec3::Y * height * 0.57 + bend * 0.32;
+        let end = p + Vec3::Y * height + bend;
+        let normal = (Vec3::new(-angle.sin(), 0., angle.cos()) + Vec3::Y * 0.32).normalize();
+        let points = [
+            p - side,
+            p + side,
+            mid - side * 0.63,
+            mid + side * 0.63,
+            end,
+        ];
+        let colors = [
+            Vec3::new(0.22, 0.30, 0.12),
+            Vec3::new(0.22, 0.30, 0.12),
+            Vec3::new(0.45, 0.63, 0.21),
+            Vec3::new(0.45, 0.63, 0.21),
+            Vec3::new(0.71, 0.82, 0.30),
+        ];
+        let k = self.p.len() as u32;
+        for (q, c) in points.into_iter().zip(colors) {
+            self.p.push(q.into());
+            self.n.push(normal.into());
+            self.c.push((c * tint).extend(1.).into());
+        }
+        self.idx
+            .extend([k, k + 1, k + 3, k, k + 3, k + 2, k + 2, k + 3, k + 4]);
+    }
+    fn mesh(self) -> Mesh {
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.p)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.n)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.c)
+        .with_inserted_indices(Indices::U32(self.idx))
+    }
+}
+fn mesh(patches: &[Patch], cover: &GroundCover, anchor: Point2, center: Vec3, lod: u8) -> Mesh {
+    let lod = lod.min(2) as usize;
+    let mut b = Batch::default();
+    for patch in patches {
+        let at = Vec3::new(
+            (patch.at.x - anchor.x) as f32,
+            patch.y + 0.004,
+            (anchor.y - patch.at.y) as f32,
+        ) - center;
+        let h = cover.height_m as f32;
+        let meadow = cover.kind == GroundCoverKind::Meadow;
+        let width = (cover.spacing_m as f32 * 0.05).clamp(0.006, 0.017);
+        let spread = (cover.spacing_m as f32 * 0.37).min(0.19);
+        let patch_tint = (0.70 + 0.55 * unit(patch.seed ^ 0xe03)) as f32;
+        for blade in 0..BLADE_COUNTS[lod] {
+            let seed = hash(patch.seed ^ hash(blade as u64));
+            let a = (unit(seed) * std::f64::consts::TAU) as f32;
+            let pos =
+                at + Vec3::new(a.cos(), 0., a.sin()) * spread * (unit(seed ^ 0x98) as f32).sqrt();
+            let height =
+                h * (0.52 + 0.48 * unit(seed ^ 0xb3) as f32) * (if meadow { 1.15 } else { 1. });
+            let breadth = width * [1., 1.4, 1.9][lod] * (0.55 + 0.45 * unit(seed ^ 0x02) as f32);
+            b.blade(
+                pos,
+                a,
+                height,
+                breadth,
+                height * (0.13 + unit(seed ^ 0xd0) as f32 * 0.34),
+                patch_tint,
+            );
+        }
+    }
+    b.mesh()
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    material_cache: &mut [Option<Handle<StandardMaterial>>; 2],
+    objects: &[DetailObject],
+    paths: &[(EntityId, PathDesign)],
+    boundary: Option<&[Point2]>,
+    terrain: &TerrainFrame,
+    anchor: Point2,
+    eye: Vec3,
+    policy: ProjectLodPolicy,
+) -> (usize, usize) {
+    let paved = objects
+        .iter()
+        .filter_map(|o| match o {
+            DetailObject::Paving(_, _, points) => Some(points.as_slice()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let roots = objects
+        .iter()
+        .filter_map(|o| match o {
+            DetailObject::Plant(_, p) => Some(Root {
+                at: p.position,
+                radius: (p.mature_crown_m * 0.17).clamp(0.12, 0.55),
+            }),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut count = 0;
+    let mut chunks = 0;
+    // Do not duplicate geometry when fields overlap: first valid authored field
+    // remains visible; later field samples are clipped by prior visible masks.
+    let mut previous = paved;
+    for o in objects {
+        let DetailObject::Cover(id, cover, poly) = o else {
+            continue;
+        };
+        let positions = sample(cover, poly, boundary, terrain, paths, &previous, &roots);
+        if !cover.visible {
+            continue;
+        }
+        if cover.density > 0. {
+            previous.push(poly);
+        }
+        count += positions.len();
+        if positions.is_empty() {
+            continue;
+        }
+        let kind = usize::from(cover.kind == GroundCoverKind::Meadow);
+        let mat = material_cache[kind]
+            .get_or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color: Color::linear_rgb(0.62, 0.78, 0.36),
+                    double_sided: true,
+                    cull_mode: None,
+                    perceptual_roughness: 0.92,
+                    reflectance: 0.21,
+                    diffuse_transmission: 0.18,
+                    ..default()
+                })
+            })
+            .clone();
+        let mut tiles = BTreeMap::<(i64, i64), Vec<Patch>>::new();
+        for item in positions {
+            let key = (
+                (item.at.x / TILE_M).floor() as i64,
+                (item.at.y / TILE_M).floor() as i64,
+            );
+            tiles.entry(key).or_default().push(item);
+        }
+        for patch in tiles.values() {
+            let n = patch.len();
+            let center = patch.iter().fold(Vec3::ZERO, |s, p| {
+                s + Vec3::new((p.at.x - anchor.x) as f32, p.y, (anchor.y - p.at.y) as f32)
+            }) / n as f32;
+            let lod = policy.choose(eye.distance(center), 8., None);
+            let levels =
+                std::array::from_fn(|i| meshes.add(mesh(patch, cover, anchor, center, i as u8)));
+            commands.spawn((
+                Name::new(format!("Project field {id}: {n} visual grass patches")),
+                DetailMesh,
+                CoverChunk {
+                    field: *id,
+                    patches: n,
+                    lod,
+                    center,
+                    meshes: levels.clone(),
+                },
+                ProjectCover { meadow: kind != 0 },
+                Mesh3d(levels[lod as usize].clone()),
+                MeshMaterial3d(mat.clone()),
+                Transform::from_translation(center),
+                Visibility::Hidden,
+                RenderLayers::layer(LAYER),
+                bevy::light::NotShadowCaster,
+            ));
+            chunks += 1;
+        }
+    }
+    (count, chunks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn deterministic_masks_exclude_path_paving_and_roots() {
+        let p = |x: f64, y: f64| Point2::new(500_000. + x, 6_000_000. + y);
+        let mask = [p(0., 0.), p(10., 0.), p(10., 10.), p(0., 10.)];
+        let paved = [p(1., 1.), p(3., 1.), p(3., 3.), p(1., 3.)];
+        let cover = GroundCover {
+            source_surface: 1,
+            boundary: 2,
+            kind: GroundCoverKind::Grass,
+            density: 0.9,
+            height_m: 0.2,
+            seed: 42,
+            spacing_m: 0.25,
+            visible: true,
+        };
+        let terrain = TerrainFrame::default();
+        let paths = vec![(
+            3,
+            PathDesign {
+                axis: vec![p(0., 5.), p(10., 5.)],
+                width: 2.,
+            },
+        )];
+        let roots = [Root {
+            at: p(7., 7.),
+            radius: 0.5,
+        }];
+        let a = sample(&cover, &mask, None, &terrain, &paths, &[&paved], &roots);
+        let b = sample(&cover, &mask, None, &terrain, &paths, &[&paved], &roots);
+        assert_eq!(a, b);
+        assert!(a.len() > 700 && a.len() < 1400);
+        for pt in &a {
+            assert!(polygon_contains(&mask, pt.at) && !polygon_contains(&paved, pt.at));
+            assert!((pt.at.y - 6_000_005.).abs() > 1.);
+            assert!(distance(pt.at, roots[0].at) > 0.5);
+        }
+        let m = mesh(&a, &cover, p(0., 0.), Vec3::ZERO, 0);
+        let far = mesh(&a, &cover, p(0., 0.), Vec3::ZERO, 2);
+        assert_eq!(m.count_vertices(), a.len() * BLADE_COUNTS[0] * 5);
+        assert_eq!(far.count_vertices(), a.len() * BLADE_COUNTS[2] * 5);
+    }
+}

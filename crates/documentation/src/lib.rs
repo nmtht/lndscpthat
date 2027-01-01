@@ -160,6 +160,22 @@ impl DetailSchedule {
                         volume_m3: None,
                     });
                 }
+                Artifact::GroundCover { cover } => {
+                    let area = model
+                        .get(cover.boundary)
+                        .and_then(|e| e.shape.area())
+                        .ok_or("Нет контура почвопокровной области")?;
+                    rows.push(DetailRow {
+                        id: *id,
+                        source: cover.source_surface,
+                        item: "Почвопокровное (по контуру)".into(),
+                        material: cover.kind.label().into(),
+                        units: "м²".into(),
+                        amount: area,
+                        thickness_mm: None,
+                        volume_m3: None,
+                    });
+                }
                 Artifact::Paving { paving: record } => {
                     paving_objects += 1;
                     let shape = &model

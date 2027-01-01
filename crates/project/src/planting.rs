@@ -74,6 +74,57 @@ impl PlantType {
         }
     }
 }
+/// A real area-based ground cover specification, not individual decorative blades.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroundCoverKind {
+    #[default]
+    Grass,
+    Meadow,
+}
+impl GroundCoverKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Grass => "Газон",
+            Self::Meadow => "Луг",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroundCover {
+    pub source_surface: EntityId,
+    pub boundary: EntityId,
+    pub kind: GroundCoverKind,
+    pub density: f64,
+    pub height_m: f64,
+    pub seed: u64,
+    pub spacing_m: f64,
+    pub visible: bool,
+}
+#[derive(Clone, Debug)]
+pub struct GroundCoverDraft {
+    pub source_surface: EntityId,
+    pub kind: GroundCoverKind,
+    pub density: f64,
+    pub height_m: f64,
+    pub seed: u64,
+    pub spacing_m: f64,
+}
+impl GroundCover {
+    pub(super) fn valid_fields(&self, file: &ProjectFile) -> bool {
+        matches!(file.record(self.source_surface),Some(Artifact::Surface{surface}) if surface.boundary!=self.boundary)
+            && self.density.is_finite()
+            && (0. ..=1.).contains(&self.density)
+            && self.height_m.is_finite()
+            && (0.02..=1.2).contains(&self.height_m)
+            && self.spacing_m.is_finite()
+            && (0.08..=2.).contains(&self.spacing_m)
+    }
+    pub(super) fn valid(&self, file: &ProjectFile) -> bool {
+        file.polygon(self.boundary) && self.valid_fields(file)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProposalSettings {
@@ -130,6 +181,143 @@ pub struct PlantingProposal {
     pub mask: EntityId,
     pub settings: ProposalSettings,
     pub plants: Vec<ProposedPlant>,
+}
+/// Sample an editable stroke at equal world-space intervals, independent of event rate
+/// for the same polyline. The final short remainder does not produce a duplicate.
+pub fn brush_points(stroke: &[Point2], spacing_m: f64) -> Result<Vec<Point2>, String> {
+    if stroke.is_empty()
+        || stroke.len() > 4096
+        || stroke.iter().any(|p| !p.finite())
+        || !spacing_m.is_finite()
+        || !(0.5..=30.).contains(&spacing_m)
+    {
+        return Err("Неверный штрих или шаг кисти".into());
+    }
+    let mut points = vec![stroke[0]];
+    let mut remainder = spacing_m;
+    for segment in stroke.windows(2) {
+        let [a, b] = [segment[0], segment[1]];
+        let length = a.distance(b);
+        if !length.is_finite() {
+            return Err("Слишком длинный штрих".into());
+        }
+        if length < 1e-10 {
+            continue;
+        }
+        let mut along = remainder;
+        while along <= length + 1e-9 {
+            if points.len() >= 256 {
+                return Err("Не более 256 условных объектов за один штрих".into());
+            }
+            let t = (along / length).clamp(0., 1.);
+            points.push(Point2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+            along += spacing_m;
+        }
+        remainder = along - length;
+    }
+    Ok(points)
+}
+impl Project {
+    /// The brush creates only Concept records, in one history revision.
+    pub fn apply_symbol_brush(
+        &mut self,
+        points: &[Point2],
+        kind: ConceptKind,
+        note: Option<EntityId>,
+    ) -> Result<Vec<EntityId>, ProjectError> {
+        if points.is_empty()
+            || points.len() > 256
+            || points.iter().any(|p| !p.finite())
+            || points
+                .iter()
+                .enumerate()
+                .any(|(i, p)| points[..i].iter().any(|q| p.distance(*q) < 0.001))
+        {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        let (label, diameter_m) = match kind {
+            ConceptKind::Tree => ("Дерево", 5.),
+            ConceptKind::Shrub => ("Куст", 2.),
+            ConceptKind::PlantingMass => ("Посадочная масса", 4.),
+        };
+        let start = self.file.next_id;
+        let ids = (0..points.len())
+            .map(|i| start.checked_add(i as u64).ok_or(ProjectError::IdExhausted))
+            .collect::<Result<Vec<_>, _>>()?;
+        let commands = points
+            .iter()
+            .map(|&position| {
+                Command::Append(Artifact::Symbol {
+                    symbol: ConceptSymbol {
+                        generation: None,
+                        kind,
+                        label: label.into(),
+                        position,
+                        diameter_m,
+                        note,
+                    },
+                })
+            })
+            .collect();
+        self.execute(Command::Batch(commands))?;
+        Ok(ids)
+    }
+    /// Explicit stage transition: exactly one new independent Detail per selected symbol.
+    pub fn detail_symbol_group(
+        &mut self,
+        ids: &[EntityId],
+        typology: PlantType,
+    ) -> Result<Vec<EntityId>, ProjectError> {
+        let distinct = ids.iter().copied().collect::<BTreeSet<_>>();
+        if ids.is_empty() || ids.len() > 256 || distinct.len() != ids.len() {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        let terrain = self
+            .site()
+            .map(|s| s.terrain.build())
+            .transpose()
+            .map_err(|e| ProjectError::InvalidSite(e.to_string()))?;
+        let mut commands = vec![];
+        let mut created = vec![];
+        let start = self.file.next_id;
+        for (i, &id) in ids.iter().enumerate() {
+            let Some(Artifact::Symbol { symbol }) = self.record(id) else {
+                return Err(ProjectError::InvalidMetadata);
+            };
+            if symbol.kind != typology.kind() && symbol.kind != ConceptKind::PlantingMass {
+                return Err(ProjectError::InvalidSite(
+                    "Тип модели не совпадает с условным объектом".into(),
+                ));
+            }
+            if self
+                .records()
+                .iter()
+                .any(|(_, a)| matches!(a,Artifact::Plant{plant} if plant.source_concept==id))
+            {
+                return Err(ProjectError::InvalidSite(
+                    "В группе уже есть детальные экземпляры; выберите только новые замыслы".into(),
+                ));
+            }
+            if terrain
+                .as_ref()
+                .is_some_and(|t| t.sample(symbol.position).is_none())
+            {
+                return Err(ProjectError::InvalidSite(
+                    "Растение находится вне обследованной поверхности".into(),
+                ));
+            }
+            created.push(
+                start
+                    .checked_add(i as u64)
+                    .ok_or(ProjectError::IdExhausted)?,
+            );
+            commands.push(Command::Append(Artifact::Plant {
+                plant: typology.detail(id, symbol.position),
+            }));
+        }
+        self.execute(Command::Batch(commands))?;
+        Ok(created)
+    }
 }
 fn within_clearance(poly: &[Point2], p: Point2, clearance: f64) -> bool {
     spatial::contains_polygon(poly, p)
@@ -386,6 +574,126 @@ impl Project {
 mod tests {
     use super::*;
     use crate::{SurfaceDraft, site::reference_project};
+    #[test]
+    fn brush_sampling_and_group_transition_are_atomic() {
+        let a = Point2::new(0., 0.);
+        let b = Point2::new(10., 0.);
+        let coarse = brush_points(&[a, b], 2.).unwrap();
+        assert_eq!(
+            coarse,
+            brush_points(&[a, Point2::new(3., 0.), Point2::new(7., 0.), b], 2.).unwrap()
+        );
+        let mut p = Project::new(
+            crate::Crs::Local {
+                name: "test".into(),
+            },
+            a,
+        )
+        .unwrap();
+        let ids = p
+            .apply_symbol_brush(&coarse, ConceptKind::Tree, None)
+            .unwrap();
+        assert_eq!(ids.len(), 6);
+        assert!(
+            p.records()
+                .iter()
+                .all(|(_, a)| matches!(a, Artifact::Symbol { .. }))
+        );
+        let after_brush = p.to_json().unwrap();
+        assert!(p.detail_symbol_group(&ids, PlantType::Fern).is_err());
+        assert_eq!(p.to_json().unwrap(), after_brush);
+        let plants = p.detail_symbol_group(&ids, PlantType::Birch).unwrap();
+        assert_eq!(plants.len(), 6);
+        assert!(p.detail_symbol_group(&ids, PlantType::Birch).is_err());
+        let complete = p.to_json().unwrap();
+        assert_eq!(
+            Project::from_json(&complete).unwrap().to_json().unwrap(),
+            complete
+        );
+        p.undo().unwrap();
+        assert_eq!(p.records().len(), 6);
+        p.redo().unwrap();
+        assert_eq!(p.to_json().unwrap(), complete);
+        p.undo().unwrap();
+        p.undo().unwrap();
+        assert!(p.records().is_empty());
+    }
+    #[test]
+    fn ground_cover_owns_boundary_and_schema10_only_when_needed() {
+        let mut p = Project::new(
+            crate::Crs::Local {
+                name: "test".into(),
+            },
+            Point2::default(),
+        )
+        .unwrap();
+        p.execute(Command::CreateConceptSurface(crate::SurfaceDraft {
+            vertices: vec![
+                Point2::new(0., 0.),
+                Point2::new(10., 0.),
+                Point2::new(10., 5.),
+                Point2::new(0., 5.),
+            ],
+            label: "Область".into(),
+            note: None,
+            tint: [95, 135, 75],
+            texture_ref: None,
+        }))
+        .unwrap();
+        let source = p.records().last().unwrap().0;
+        let legacy = p.to_json().unwrap();
+        assert!(legacy.contains("\"schema_version\": 6"));
+        let draft = GroundCoverDraft {
+            source_surface: source,
+            kind: GroundCoverKind::Meadow,
+            density: 0.8,
+            height_m: 0.3,
+            seed: 42,
+            spacing_m: 0.15,
+        };
+        p.execute(Command::CreateGroundCover(draft.clone()))
+            .unwrap();
+        let (id, artifact) = p.records().last().unwrap().clone();
+        let Artifact::GroundCover { mut cover } = artifact else {
+            panic!()
+        };
+        let Artifact::Surface { surface } = p.record(source).unwrap() else {
+            panic!()
+        };
+        assert_ne!(cover.boundary, surface.boundary);
+        assert_eq!(p.get(cover.boundary).unwrap().shape.area(), Some(50.));
+        let json = p.to_json().unwrap();
+        assert!(json.contains("\"schema_version\": 10"));
+        assert!(
+            Project::from_json(&json.replace("\"schema_version\": 10", "\"schema_version\": 9"))
+                .is_err()
+        );
+        assert_eq!(Project::from_json(&json).unwrap().to_json().unwrap(), json);
+        cover.density = 2.;
+        assert!(
+            p.execute(Command::ReplaceRecord {
+                id,
+                item: Artifact::GroundCover {
+                    cover: cover.clone()
+                }
+            })
+            .is_err()
+        );
+        cover.density = 0.5;
+        cover.visible = false;
+        p.execute(Command::ReplaceRecord {
+            id,
+            item: Artifact::GroundCover { cover },
+        })
+        .unwrap();
+        p.undo().unwrap();
+        assert_eq!(p.to_json().unwrap(), json);
+        p.undo().unwrap();
+        assert_eq!(p.records().len(), 1);
+        assert!(p.to_json().unwrap().contains("\"schema_version\": 6"));
+        p.redo().unwrap();
+        assert_eq!(p.to_json().unwrap(), json);
+    }
     #[test]
     fn stable_mask_proposal_bake_one_undo_no_duplicate() {
         let mut project = reference_project().unwrap();

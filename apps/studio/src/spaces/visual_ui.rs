@@ -12,6 +12,7 @@ use geometry::Shape;
 use project::{
     Artifact, ConceptKind, EntityId, Project, ReferencePreview, SourceCoordinates, SourceKind,
     SourceLayer,
+    planting::{GroundCoverKind, PlantType},
 };
 
 const BG: Color = Color::srgb(0., 0., 0.);
@@ -310,17 +311,6 @@ fn ru_symbol(v: &str) -> &str {
         _ => v,
     }
 }
-fn ru_spec(v: &str) -> &str {
-    match v {
-        "Illustrative design sizes; verify nursery stock" => {
-            "Эскизные габариты; уточните параметры посадочного материала"
-        }
-        "Illustrative assembly; not engineered" => {
-            "Эскиз конструкции; инженерный расчёт не выполнен"
-        }
-        _ => v,
-    }
-}
 fn short(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
@@ -395,6 +385,9 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ("Дерево", Action::Tool(Tool::Tree), s.tool == Tool::Tree),
             ("Куст", Action::Tool(Tool::Shrub), s.tool == Tool::Shrub),
             ("Массив", Action::Tool(Tool::Mass), s.tool == Tool::Mass),
+            ("Кисть", Action::Tool(Tool::Brush), s.tool == Tool::Brush),
+            ("Группа", Action::GroupMode, s.group_mode),
+            ("Привязки", Action::Snap, s.snap_on),
             ("Эскиз", Action::Tool(Tool::Sketch), s.tool == Tool::Sketch),
             ("Дорожка", Action::Tool(Tool::Path), s.tool == Tool::Path),
             ("Контур", Action::Tool(Tool::Area), s.tool == Tool::Area),
@@ -404,6 +397,7 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
         ],
         Space::Detail => vec![
             ("Выбор", Action::Tool(Tool::Pick), !s.detail_3d),
+            ("Группа", Action::GroupMode, s.group_mode),
             ("Берёза", Action::DetailBirch, false),
             ("Покрытие", Action::DetailPaving, false),
             ("Источник", Action::GoSource, false),
@@ -411,6 +405,7 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ("Вписать", Action::Fit, false),
             ("План", Action::DetailView(false), !s.detail_3d),
             ("3D", Action::DetailView(true), s.detail_3d),
+            ("Ракурс", Action::DetailCamera, s.detail_camera_preset > 0),
             (
                 "Участок",
                 Action::DetailOverview,
@@ -602,10 +597,10 @@ fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec
 }
 fn shape_record(p: &Project, space: Space, id: EntityId) -> Option<EntityId> {
     if space == Space::Detail
-        && let Some((r, _)) = p
-            .records()
-            .iter()
-            .find(|(_, a)| matches!(a,Artifact::Paving{paving}if paving.boundary==id))
+        && let Some((r, _)) = p.records().iter().find(|(_, a)| {
+            matches!(a,Artifact::Paving{paving}if paving.boundary==id)
+                || matches!(a,Artifact::GroundCover{cover}if cover.boundary==id)
+        })
     {
         return Some(*r);
     }
@@ -1305,16 +1300,16 @@ fn draw_plan(
     }
     for (id, shape) in model.shapes() {
         if space == Space::Concept
-            && model
-                .records()
-                .iter()
-                .any(|(_, a)| matches!(a,Artifact::Paving{paving}if paving.boundary==id))
+            && model.records().iter().any(|(_, a)| {
+                matches!(a,Artifact::Paving{paving}if paving.boundary==id)
+                    || matches!(a,Artifact::GroundCover{cover}if cover.boundary==id)
+            })
         {
             continue;
         }
         let target =
             shape_record(model, space, id).map_or(Selection::Geometry(id), Selection::Record);
-        let chosen = s.selected(space) == Some(target);
+        let chosen = s.is_selected(space, target);
         let color = if chosen { AMBER } else { TEAL };
         let project = |q| s.local_position(model, space, s.preview_world(q, target, space));
         match shape {
@@ -1334,6 +1329,13 @@ fn draw_plan(
                             }
                         }
                         Some(Artifact::Paving { .. }) => Color::srgba(0.70, 0.73, 0.68, 0.72),
+                        Some(Artifact::GroundCover { cover }) => {
+                            if cover.visible {
+                                Color::srgba(0.25, 0.55, 0.23, 0.35)
+                            } else {
+                                Color::srgba(0., 0., 0., 0.)
+                            }
+                        }
                         _ => Color::srgba(0.20, 0.44, 0.35, 0.30),
                     },
                     _ => Color::srgba(0.20, 0.44, 0.35, 0.30),
@@ -1364,6 +1366,12 @@ fn draw_plan(
             }
         }
     }
+    let dense_plan = model
+        .records()
+        .iter()
+        .filter(|(_, a)| matches!(a, Artifact::Symbol { .. }))
+        .count()
+        > 60;
     for (id, a) in model.records() {
         if let Artifact::Symbol { symbol } = a {
             let target = Selection::Record(*id);
@@ -1373,7 +1381,7 @@ fn draw_plan(
                 s.preview_world(symbol.position, target, space),
             );
             let radius = (symbol.diameter_m as f32 * v.zoom / 2.).max(7.);
-            let selected = s.selected(space) == Some(target);
+            let selected = s.is_selected(space, target);
             let fill = if space == Space::Detail {
                 Color::srgba(0.35, 0.59, 0.35, 0.08)
             } else {
@@ -1408,6 +1416,7 @@ fn draw_plan(
                     }
                 }
                 if symbol.kind!=ConceptKind::PlantingMass {p.circle(parent, q, (radius * 0.11).max(2.), PANEL, TEAL, 1.);}
+                if selected || !dense_plan {
                 p.text(
                     parent,
                     q.x - 65.,
@@ -1418,7 +1427,8 @@ fn draw_plan(
                     13.,
                     if selected { AMBER } else { LIGHT },
                 );
-            } else if !model.records().iter().any(|(_,a)|matches!(a,Artifact::Plant{plant}if plant.source_concept==*id&&plant.position.distance(symbol.position)<0.1)) {
+                }
+            } else if (selected || !dense_plan) && !model.records().iter().any(|(_,a)|matches!(a,Artifact::Plant{plant}if plant.source_concept==*id&&plant.position.distance(symbol.position)<0.1)) {
                 p.text(
                     parent,
                     q.x - 75.,
@@ -1430,6 +1440,23 @@ fn draw_plan(
                     MUTE,
                 );
             }
+        }
+    }
+    if space == Space::Concept && s.tool == Tool::Brush {
+        let radius = (if s.brush_kind == ConceptKind::Tree {
+            2.5
+        } else {
+            1.0
+        }) * v.zoom;
+        for at in &s.brush_preview {
+            p.circle(
+                parent,
+                s.local_position(model, space, *at),
+                radius.max(4.),
+                Color::srgba(0.45, 0.75, 0.25, 0.2),
+                LIGHT,
+                1.5,
+            );
         }
     }
     if space == Space::Concept
@@ -1477,7 +1504,7 @@ fn draw_plan(
                     s.local_position(model, space, s.preview_world(plant.position, target, space));
                 let mature = (plant.mature_crown_m as f32 * v.zoom / 2.).max(5.);
                 let planting = (plant.planting_crown_m as f32 * v.zoom / 2.).max(3.);
-                let selected = s.selected(space) == Some(target);
+                let selected = s.is_selected(space, target);
                 p.circle(
                     parent,
                     q,
@@ -1495,16 +1522,18 @@ fn draw_plan(
                     1.5,
                 );
                 p.circle(parent, q, 3., LIGHT, TEAL, 1.);
-                p.text(
-                    parent,
-                    q.x - 75.,
-                    q.y + mature + 3.,
-                    160.,
-                    38.,
-                    short(ru_species(&plant.species), 35),
-                    13.,
-                    if selected { AMBER } else { LIGHT },
-                );
+                if selected || !dense_plan {
+                    p.text(
+                        parent,
+                        q.x - 75.,
+                        q.y + mature + 3.,
+                        160.,
+                        38.,
+                        short(ru_species(&plant.species), 35),
+                        13.,
+                        if selected { AMBER } else { LIGHT },
+                    );
+                }
             }
         }
     }
@@ -1517,6 +1546,34 @@ fn draw_plan(
         if matches!(s.tool, Tool::Area | Tool::Mask | Tool::Path)
             && let Some(cursor) = s.cursor
         {
+            let snapped = if s.snap_on && matches!(s.tool, Tool::Mask | Tool::Path) {
+                spatial::snap(
+                    model.shapes(),
+                    s.world(model, space, cursor),
+                    (if s.tool == Tool::Path { 8. } else { 6. }) / f64::from(v.zoom),
+                )
+                .map(|snap| s.local_position(model, space, snap.at))
+            } else {
+                None
+            };
+            let cursor = snapped.unwrap_or(cursor);
+            if snapped.is_some() {
+                p.circle(parent, cursor, 8., Color::srgba(0., 0., 0., 0.), LIGHT, 2.);
+                p.line(
+                    parent,
+                    cursor + Vec2::new(-11., 0.),
+                    cursor + Vec2::new(11., 0.),
+                    1.,
+                    LIGHT,
+                );
+                p.line(
+                    parent,
+                    cursor + Vec2::new(0., -11.),
+                    cursor + Vec2::new(0., 11.),
+                    1.,
+                    LIGHT,
+                );
+            }
             points.push(cursor);
         }
         p.outline(
@@ -1569,6 +1626,8 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             TextKind::SourceImport | TextKind::SourceExport(_) => "Путь к файлу",
             TextKind::SourceAlignment(..) => "Совмещение DWG",
             TextKind::ScheduleExport => "Путь ведомости",
+            TextKind::PathWidthNumber => "Ширина дорожки",
+            TextKind::PlantText(..) => "Свойства растения",
         };
         label(p, parent, w, 43., title);
         let box_h = (h - 210.).clamp(130., 310.);
@@ -2092,9 +2151,211 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
         p.text(parent,14.,250.,w-28.,90.,"Введите новый путь .csv. Только реальные растения, покрытия и эскизные дорожки; предложения не учитываются.",14.,MUTE);
         return;
     }
+    if let Some(edit) = &s.editing
+        && matches!(
+            edit.kind,
+            TextKind::PathWidthNumber | TextKind::PlantText(..)
+        )
+    {
+        let title = match edit.kind {
+            TextKind::PathWidthNumber => "Ширина (м, см, мм)",
+            TextKind::PlantText(_, 0) => "Вид растения",
+            TextKind::PlantText(_, 1) => "Сорт (необязательно)",
+            _ => "Спецификация",
+        };
+        label(p, parent, w, 52., title);
+        let field = p.panel(parent, bounds(14., 82., w - 28., 105.), BG, true);
+        p.text(
+            field,
+            8.,
+            8.,
+            w - 44.,
+            90.,
+            format!("{}▏", edit.buffer),
+            16.,
+            LIGHT,
+        );
+        full(p, parent, w, 200., "Применить", Action::ApplyText);
+        full(p, parent, w, 242., "Отмена", Action::CancelText);
+        return;
+    }
+    if space == Space::Concept && s.tool == Tool::Brush {
+        label(p, parent, w, 52., "Кисть условных растений");
+        full(
+            p,
+            parent,
+            w,
+            82.,
+            "Деревья",
+            Action::BrushKind(ConceptKind::Tree),
+        );
+        full(
+            p,
+            parent,
+            w,
+            124.,
+            "Кусты",
+            Action::BrushKind(ConceptKind::Shrub),
+        );
+        label(
+            p,
+            parent,
+            w,
+            166.,
+            format!(
+                "Шаг {:.1} м · {}",
+                s.brush_spacing,
+                if s.brush_kind == ConceptKind::Tree {
+                    "дерево"
+                } else {
+                    "куст"
+                }
+            ),
+        );
+        p.button(
+            parent,
+            14.,
+            194.,
+            (w - 34.) / 2.,
+            32.,
+            "− 0,5 м",
+            Action::BrushSpacing(-0.5),
+            false,
+        );
+        p.button(
+            parent,
+            20. + (w - 34.) / 2.,
+            194.,
+            (w - 34.) / 2.,
+            32.,
+            "+ 0,5 м",
+            Action::BrushSpacing(0.5),
+            false,
+        );
+        full(
+            p,
+            parent,
+            w,
+            236.,
+            &format!("Применить: {} шт.", s.brush_preview.len()),
+            Action::BrushApply,
+        );
+        full(p, parent, w, 278., "Отмена", Action::BrushCancel);
+        p.text(
+            parent,
+            14.,
+            324.,
+            w - 28.,
+            96.,
+            "Проведите мышью по плану. До применения это только эскиз; один шаг отмены.",
+            14.,
+            MUTE,
+        );
+        return;
+    }
+    let n = s.group_ids(space).len();
+    if n > 1 {
+        label(p, parent, w, 52., format!("Группа: {n} объектов"));
+        full(
+            p,
+            parent,
+            w,
+            82.,
+            if s.group_mode {
+                "Закончить набор"
+            } else {
+                "Добавить / убрать"
+            },
+            Action::GroupMode,
+        );
+        full(p, parent, w, 124., "Снять выбор", Action::GroupClear);
+        if space == Space::Concept {
+            label(p, parent, w, 166., "Условный размер");
+            p.button(
+                parent,
+                14.,
+                194.,
+                (w - 34.) / 2.,
+                32.,
+                "− 0,5 м",
+                Action::Resize(-0.5),
+                false,
+            );
+            p.button(
+                parent,
+                20. + (w - 34.) / 2.,
+                194.,
+                (w - 34.) / 2.,
+                32.,
+                "+ 0,5 м",
+                Action::Resize(0.5),
+                false,
+            );
+            label(p, parent, w, 237., "Детализировать весь набор");
+            for (i, t) in PlantType::ALL.into_iter().enumerate() {
+                full(
+                    p,
+                    parent,
+                    w,
+                    268. + i as f32 * 39.,
+                    t.label(),
+                    Action::DetailTypology(t),
+                );
+            }
+        } else {
+            adjust_row(
+                p,
+                parent,
+                w,
+                174.,
+                "Зрелая высота",
+                "Δ".into(),
+                PlantField::MatureHeight,
+                1.,
+            );
+            adjust_row(
+                p,
+                parent,
+                w,
+                214.,
+                "Зрелая крона",
+                "Δ".into(),
+                PlantField::MatureCrown,
+                0.5,
+            );
+            adjust_row(
+                p,
+                parent,
+                w,
+                254.,
+                "Рост",
+                "Δ".into(),
+                PlantField::Growth,
+                1.,
+            );
+        }
+        p.text(
+            parent,
+            14.,
+            444.,
+            w - 28.,
+            58.,
+            "Shift+клик · перенос мышью после окончания набора.",
+            12.,
+            MUTE,
+        );
+        return;
+    }
     if space == Space::Concept && s.tool == Tool::Path {
         label(p, parent, w, 52., "Дорожка по оси · шаги на плане");
-        label(p, parent, w, 85., format!("Ширина: {:.1} м", s.path_width));
+        full(
+            p,
+            parent,
+            w,
+            78.,
+            &format!("Ширина: {:.1} м", s.path_width),
+            Action::EditPathWidth,
+        );
         p.button(
             parent,
             14.,
@@ -2456,18 +2717,24 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     PlantField::Growth,
                     1.,
                 );
-                p.text(
+                full(
+                    p,
                     parent,
-                    14.,
+                    w,
                     328.,
-                    w - 28.,
-                    54.,
-                    ru_spec(&plant.specification).to_owned(),
-                    13.,
-                    MUTE,
+                    "Вид растения…",
+                    Action::EditPlantText(0),
                 );
-                full(p, parent, w, 390., "Исходный замысел", Action::GoSource);
-                full(p, parent, w, 430., "Добавить берёзу", Action::DetailBirch);
+                full(p, parent, w, 370., "Сорт…", Action::EditPlantText(1));
+                full(
+                    p,
+                    parent,
+                    w,
+                    412.,
+                    "Спецификация…",
+                    Action::EditPlantText(2),
+                );
+                full(p, parent, w, 454., "Исходный замысел", Action::GoSource);
             }
             Artifact::Surface { surface } => {
                 p.text(
@@ -2555,6 +2822,113 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                         Action::PlantingOpen(true),
                     );
                 }
+                if space == Space::Concept {
+                    p.button(
+                        parent,
+                        14.,
+                        423.,
+                        (w - 34.) / 2.,
+                        32.,
+                        "Газон",
+                        Action::CreateCover(GroundCoverKind::Grass),
+                        false,
+                    );
+                    p.button(
+                        parent,
+                        20. + (w - 34.) / 2.,
+                        423.,
+                        (w - 34.) / 2.,
+                        32.,
+                        "Луг",
+                        Action::CreateCover(GroundCoverKind::Meadow),
+                        false,
+                    );
+                }
+            }
+            Artifact::GroundCover { cover } => {
+                label(
+                    p,
+                    parent,
+                    w,
+                    52.,
+                    format!(
+                        "{} · {:.1} м²",
+                        cover.kind.label(),
+                        m.get(cover.boundary)
+                            .and_then(|x| x.shape.area())
+                            .unwrap_or_default()
+                    ),
+                );
+                p.button(
+                    parent,
+                    14.,
+                    82.,
+                    (w - 34.) / 2.,
+                    32.,
+                    "Газон",
+                    Action::CoverKind(GroundCoverKind::Grass),
+                    cover.kind == GroundCoverKind::Grass,
+                );
+                p.button(
+                    parent,
+                    20. + (w - 34.) / 2.,
+                    82.,
+                    (w - 34.) / 2.,
+                    32.,
+                    "Луг",
+                    Action::CoverKind(GroundCoverKind::Meadow),
+                    cover.kind == GroundCoverKind::Meadow,
+                );
+                for (i, (title, value, minus, plus)) in [
+                    (
+                        "Плотность",
+                        format!("{:.0}%", cover.density * 100.),
+                        Action::CoverDensity(-0.1),
+                        Action::CoverDensity(0.1),
+                    ),
+                    (
+                        "Высота",
+                        format!("{:.2} м", cover.height_m),
+                        Action::CoverHeight(-0.02),
+                        Action::CoverHeight(0.02),
+                    ),
+                    (
+                        "Шаг",
+                        format!("{:.2} м", cover.spacing_m),
+                        Action::CoverSpacing(-0.02),
+                        Action::CoverSpacing(0.02),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = 127. + i as f32 * 48.;
+                    label(p, parent, w, y, format!("{title}: {value}"));
+                    p.button(parent, w - 91., y, 34., 30., "−", minus, false);
+                    p.button(parent, w - 51., y, 34., 30., "+", plus, false);
+                }
+                full(
+                    p,
+                    parent,
+                    w,
+                    272.,
+                    &format!("Рисунок: {}", cover.seed),
+                    Action::CoverSeed,
+                );
+                full(
+                    p,
+                    parent,
+                    w,
+                    314.,
+                    if cover.visible {
+                        "Скрыть растительность"
+                    } else {
+                        "Показать растительность"
+                    },
+                    Action::CoverVisible,
+                );
+                full(p, parent, w, 356., "Исходный контур", Action::GoSource);
+                p.text(parent,14.,402.,w-28.,82.,"Площадной объект. Геометрия редактируется в плане; травинки — визуальные детали, не отдельные позиции.",12.,MUTE);
             }
             Artifact::Paving { paving } => paving_inspector(p, parent, s, w, paving),
             _ => {}
@@ -2611,12 +2985,13 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             && let Some(site) = m.site()
         {
             if let Some(path) = site.paths.iter().find(|p| p.entity == id) {
-                label(
+                full(
                     p,
                     parent,
                     w,
-                    270.,
-                    format!("Дорожка · ширина {:.1} м", path.width),
+                    259.,
+                    &format!("Дорожка · {:.2} м", path.width),
+                    Action::EditPathWidth,
                 );
                 p.button(
                     parent,

@@ -35,6 +35,7 @@ pub(super) enum Tool {
     Path,
     Area,
     Mask,
+    Brush,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TextKind {
@@ -46,6 +47,8 @@ pub(super) enum TextKind {
     SourceExport(EntityId),
     SourceAlignment(EntityId, u8),
     ScheduleExport,
+    PathWidthNumber,
+    PlantText(EntityId, u8),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -113,6 +116,7 @@ pub(super) struct State {
     pub saved_revision: u64,
     pub confirm_reload: bool,
     pub detail_3d: bool,
+    pub detail_camera_preset: u8,
     pub detail_age: f32,
     pub detail_environment: crate::grove::Environment,
     pub detail_orbit: Vec2,
@@ -127,6 +131,13 @@ pub(super) struct State {
     pub planting: project::planting::ProposalSettings,
     pub proposal: Option<project::planting::PlantingProposal>,
     pub path_width: f64,
+    pub group: [Vec<Selection>; 3],
+    pub group_mode: bool,
+    pub snap_on: bool,
+    pub brush_kind: ConceptKind,
+    pub brush_spacing: f64,
+    pub brush_revision: Option<u64>,
+    pub brush_preview: Vec<Point2>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -147,6 +158,7 @@ impl Default for State {
             saved_revision: 0,
             confirm_reload: false,
             detail_3d: false,
+            detail_camera_preset: 0,
             detail_age: 1.,
             detail_environment: default(),
             detail_orbit: Vec2::new(0.65, 0.48),
@@ -161,6 +173,13 @@ impl Default for State {
             planting: Default::default(),
             proposal: None,
             path_width: 3.,
+            group: Default::default(),
+            group_mode: false,
+            snap_on: true,
+            brush_kind: ConceptKind::Tree,
+            brush_spacing: 5.,
+            brush_revision: None,
+            brush_preview: vec![],
         }
     }
 }
@@ -193,6 +212,7 @@ pub(super) enum Action {
     SurfacePattern(Pattern),
     DetailView(bool),
     DetailOverview,
+    DetailCamera,
     DetailAge(f32),
     DetailEnvironment(u8),
     PavingPage(PavingPage),
@@ -229,6 +249,22 @@ pub(super) enum Action {
     DesignReset,
     DetailTypology(project::planting::PlantType),
     ScheduleExport,
+    GroupMode,
+    GroupClear,
+    Snap,
+    BrushKind(ConceptKind),
+    BrushSpacing(f64),
+    BrushApply,
+    BrushCancel,
+    CreateCover(project::planting::GroundCoverKind),
+    CoverKind(project::planting::GroundCoverKind),
+    CoverDensity(f64),
+    CoverHeight(f64),
+    CoverSpacing(f64),
+    CoverSeed,
+    CoverVisible,
+    EditPathWidth,
+    EditPlantText(u8),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlantField {
@@ -268,6 +304,62 @@ impl State {
     pub fn selected(&self, space: Space) -> Option<Selection> {
         self.selections[space as usize]
     }
+    pub fn is_selected(&self, space: Space, target: Selection) -> bool {
+        self.selected(space) == Some(target) || self.group[space as usize].contains(&target)
+    }
+    pub fn group_ids(&self, space: Space) -> Vec<EntityId> {
+        self.group[space as usize]
+            .iter()
+            .filter_map(|s| match s {
+                Selection::Record(id) => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+    fn toggle_group(&mut self, e: &mut Editor, at: Vec2) -> Result<(), String> {
+        let space = e.doc.active;
+        if !matches!(space, Space::Concept | Space::Detail) {
+            return Err("Группы доступны на плане концепции и деталей".into());
+        }
+        let Some(Selection::Record(id)) = self.plan_at(&e.doc.model, space, at) else {
+            return Err("Выберите растение или условный объект".into());
+        };
+        if !matches!(
+            (space, e.doc.model.record(id)),
+            (Space::Concept, Some(Artifact::Symbol { .. }))
+                | (Space::Detail, Some(Artifact::Plant { .. }))
+        ) {
+            return Err("В эту группу входят только условные или детальные растения".into());
+        }
+        let group = &mut self.group[space as usize];
+        if let Some(i) = group.iter().position(|s| *s == Selection::Record(id)) {
+            group.remove(i);
+        } else if group.len() < 256 {
+            group.push(Selection::Record(id));
+        } else {
+            return Err("Максимум 256 объектов в группе".into());
+        }
+        let primary = group.last().copied();
+        self.choose(space, primary);
+        e.status = format!(
+            "Выбрано: {} · Shift+клик: добавить/убрать",
+            self.group[space as usize].len()
+        );
+        Ok(())
+    }
+    fn update_brush(&mut self, e: &Editor) {
+        match project::planting::brush_points(&self.draft, self.brush_spacing) {
+            Ok(points) => self.brush_preview = points,
+            Err(_) => self.brush_preview.clear(),
+        }
+        if let Some(site) = e.doc.model.site()
+            && let Some(Shape::Polygon { vertices }) =
+                e.doc.model.get(site.boundary).map(|e| &e.shape)
+        {
+            self.brush_preview
+                .retain(|p| spatial::contains_polygon(vertices, *p));
+        }
+    }
     pub fn view(&self, space: Space) -> View {
         self.views[space as usize]
     }
@@ -299,6 +391,12 @@ impl State {
         }
     }
     pub fn prune(&mut self, project: &Project) {
+        for group in &mut self.group {
+            group.retain(|s| match s {
+                Selection::Record(id) => project.record(*id).is_some(),
+                Selection::Geometry(id) => project.get(*id).is_some(),
+            });
+        }
         for item in &mut self.selections {
             if item.is_some_and(|s| match s {
                 Selection::Record(id) => project.record(id).is_none(),
@@ -332,7 +430,12 @@ impl State {
     }
     pub fn preview_delta(&self, s: Selection, space: Space) -> Vec2 {
         self.drag
-            .filter(|d| d.target == s && d.space == space)
+            .filter(|d| {
+                d.space == space
+                    && (d.target == s
+                        || (self.group[space as usize].contains(&d.target)
+                            && self.group[space as usize].contains(&s)))
+            })
             .map_or(Vec2::ZERO, |d| d.delta)
     }
     pub fn preview_world(&self, p: Point2, s: Selection, space: Space) -> Point2 {
@@ -483,6 +586,7 @@ impl State {
             let source = match e.doc.model.record(id) {
                 Some(Artifact::Plant { plant }) => Some(plant.source_concept),
                 Some(Artifact::Paving { paving }) => Some(paving.source_surface),
+                Some(Artifact::GroundCover { cover }) => Some(cover.source_surface),
                 _ => None,
             };
             if let Some(id) = source {
@@ -490,6 +594,9 @@ impl State {
             }
         }
         e.doc.active = space;
+        self.group_mode = false;
+        self.brush_revision = None;
+        self.brush_preview.clear();
         self.detail_preview_world = None;
         if space == Space::Detail {
             self.detail_focus = self.choice_record(space);
@@ -584,6 +691,31 @@ impl State {
             },
             TextKind::SourceImport => String::new(),
             TextKind::SourceExport(_) | TextKind::ScheduleExport => String::new(),
+            TextKind::PathWidthNumber => {
+                let width = if self.tool != Tool::Path {
+                    match self.selected(Space::Concept) {
+                        Some(Selection::Geometry(id)) => e
+                            .doc
+                            .model
+                            .site()
+                            .and_then(|s| s.paths.iter().find(|p| p.entity == id))
+                            .map(|p| p.width),
+                        _ => None,
+                    }
+                    .unwrap_or(self.path_width)
+                } else {
+                    self.path_width
+                };
+                format!("{width} м")
+            }
+            TextKind::PlantText(id, field) => match e.doc.model.record(id) {
+                Some(Artifact::Plant { plant }) => match field {
+                    0 => plant.species.clone(),
+                    1 => plant.cultivar.clone().unwrap_or_default(),
+                    _ => plant.specification.clone(),
+                },
+                _ => return,
+            },
             TextKind::SourceAlignment(id, field) => match e.doc.model.record(id) {
                 Some(Artifact::SourceLayer { layer }) => {
                     let Some(setup) = layer.dwg_setup.clone().or_else(|| {
@@ -620,6 +752,8 @@ impl State {
                 TextKind::PavingNumber(..)
                     | TextKind::SourceExport(_)
                     | TextKind::SourceAlignment(..)
+                    | TextKind::PathWidthNumber
+                    | TextKind::PlantText(..)
             ),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
@@ -634,7 +768,7 @@ impl State {
             .clone()
             .ok_or("Поле редактирования не открыто")?;
         let value = edit.buffer.trim().to_owned();
-        if value.is_empty() {
+        if value.is_empty() && !matches!(edit.kind, TextKind::PlantText(_, 1)) {
             return Err("Введите текст или значение".into());
         }
         if matches!(
@@ -675,6 +809,56 @@ impl State {
                 _ => unreachable!(),
             }
             self.editing = None;
+            return Ok(());
+        }
+        if edit.kind == TextKind::PathWidthNumber {
+            let input = if value.chars().any(char::is_alphabetic) {
+                value
+            } else {
+                format!("{value} м")
+            };
+            let width = paving_edit::parse_mm(&input)? / 1000.;
+            if !(0.5..=20.).contains(&width) {
+                return Err("Ширина дорожки от 0,5 до 20 м".into());
+            }
+            if self.tool != Tool::Path
+                && let Some(Selection::Geometry(id)) = self.selected(Space::Concept)
+                && e.doc
+                    .model
+                    .site()
+                    .is_some_and(|s| s.paths.iter().any(|p| p.entity == id))
+            {
+                e.doc
+                    .model
+                    .set_site_path_width(id, width)
+                    .map_err(|x| operation_error("Ширина не изменена", x))?;
+            } else {
+                self.path_width = width;
+            }
+            self.editing = None;
+            self.confirm_reload = false;
+            e.status = "Точная ширина сохранена".into();
+            return Ok(());
+        }
+        if let TextKind::PlantText(id, field) = edit.kind {
+            let Some(Artifact::Plant { plant }) = e.doc.model.record(id) else {
+                return Err("Растение не найдено".into());
+            };
+            let mut plant = plant.clone();
+            match field {
+                0 => plant.species = value,
+                1 => plant.cultivar = (!value.is_empty()).then_some(value),
+                _ => plant.specification = value,
+            };
+            self.change(
+                e,
+                Command::ReplaceRecord {
+                    id,
+                    item: Artifact::Plant { plant },
+                },
+            )?;
+            self.editing = None;
+            e.status = "Характеристики растения сохранены; модель и связь не изменены".into();
             return Ok(());
         }
         if edit.kind == TextKind::ScheduleExport {
@@ -720,7 +904,9 @@ impl State {
             | TextKind::SourceImport
             | TextKind::SourceExport(_)
             | TextKind::SourceAlignment(..)
-            | TextKind::ScheduleExport => {
+            | TextKind::ScheduleExport
+            | TextKind::PathWidthNumber
+            | TextKind::PlantText(..) => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -867,6 +1053,7 @@ impl State {
             Some(Artifact::Symbol { .. } | Artifact::Surface { .. }) => Some(record),
             Some(Artifact::Plant { plant }) => Some(plant.source_concept),
             Some(Artifact::Paving { paving }) => Some(paving.source_surface),
+            Some(Artifact::GroundCover { cover }) => Some(cover.source_surface),
             _ => None,
         }
     }
@@ -941,41 +1128,48 @@ impl State {
         field: PlantField,
         delta: f64,
     ) -> Result<(), String> {
-        let id = self
-            .choice_record(Space::Detail)
-            .ok_or("Выберите растение")?;
-        let Some(Artifact::Plant { plant }) = e.doc.model.record(id) else {
-            return Err("Выберите детальное растение".into());
-        };
-        let mut plant = plant.clone();
-        match field {
-            PlantField::PlantingHeight => {
-                plant.planting_height_m =
-                    (plant.planting_height_m + delta).clamp(0.1, plant.mature_height_m)
-            }
-            PlantField::PlantingCrown => {
-                plant.planting_crown_m =
-                    (plant.planting_crown_m + delta).clamp(0.1, plant.mature_crown_m)
-            }
-            PlantField::MatureHeight => {
-                plant.mature_height_m = (plant.mature_height_m + delta).max(plant.planting_height_m)
-            }
-            PlantField::MatureCrown => {
-                plant.mature_crown_m = (plant.mature_crown_m + delta).max(plant.planting_crown_m)
-            }
-            PlantField::Growth => {
-                plant.growth_years =
-                    (i32::from(plant.growth_years) + delta as i32).clamp(1, 500) as u16
-            }
-        };
-        self.change(
-            e,
-            Command::ReplaceRecord {
+        let mut ids = self.group_ids(Space::Detail);
+        if ids.len() < 2 {
+            ids = vec![
+                self.choice_record(Space::Detail)
+                    .ok_or("Выберите растение")?,
+            ];
+        }
+        let mut commands = Vec::new();
+        for id in ids {
+            let Some(Artifact::Plant { plant }) = e.doc.model.record(id) else {
+                return Err("Выберите детальное растение".into());
+            };
+            let mut plant = plant.clone();
+            match field {
+                PlantField::PlantingHeight => {
+                    plant.planting_height_m =
+                        (plant.planting_height_m + delta).clamp(0.1, plant.mature_height_m)
+                }
+                PlantField::PlantingCrown => {
+                    plant.planting_crown_m =
+                        (plant.planting_crown_m + delta).clamp(0.1, plant.mature_crown_m)
+                }
+                PlantField::MatureHeight => {
+                    plant.mature_height_m =
+                        (plant.mature_height_m + delta).max(plant.planting_height_m)
+                }
+                PlantField::MatureCrown => {
+                    plant.mature_crown_m =
+                        (plant.mature_crown_m + delta).max(plant.planting_crown_m)
+                }
+                PlantField::Growth => {
+                    plant.growth_years =
+                        (i32::from(plant.growth_years) + delta as i32).clamp(1, 500) as u16
+                }
+            };
+            commands.push(Command::ReplaceRecord {
                 id,
                 item: Artifact::Plant { plant },
-            },
-        )?;
-        e.status = "Параметры растения обновлены".into();
+            });
+        }
+        self.change(e, Command::Batch(commands))?;
+        e.status = "Параметры выбранных растений обновлены".into();
         Ok(())
     }
     fn edit_paving(
@@ -1076,6 +1270,9 @@ impl State {
                     self.detail_3d = false;
                 }
                 self.tool = t;
+                self.group_mode = false;
+                self.brush_revision = None;
+                self.brush_preview.clear();
                 self.drag = None;
                 self.wire = None;
                 self.draft.clear();
@@ -1090,6 +1287,7 @@ impl State {
                     Tool::Path => "Клик: вершины оси дорожки · Готово: ширина и рельеф",
                     Tool::Area => "Задайте вершины контура и нажмите «Готово»",
                     Tool::Mask => "Задайте область посадки на плане и нажмите «Готово»",
+                    Tool::Brush => "Протяните кисть · затем примените условные объекты",
                 }
                 .into();
             }
@@ -1113,6 +1311,12 @@ impl State {
                 self.source.job_epoch = self.source.job_epoch.wrapping_add(1);
                 self.source.job_active = false;
                 self.source.request = None;
+                self.group = Default::default();
+                self.group_mode = false;
+                self.brush_revision = None;
+                self.brush_preview.clear();
+                self.draft.clear();
+                self.drawing = false;
                 self.planting_open = false;
                 self.proposal = None;
                 self.saved_revision = e.doc.model.revision();
@@ -1378,7 +1582,172 @@ impl State {
                 self.confirm_reload = false;
                 e.status = "Проектный рельеф возвращён к исходным отметкам".into();
             }
+            Action::GroupMode => {
+                if space == Space::Vision {
+                    return Err("Группы растений доступны в концепции и деталях".into());
+                }
+                if space == Space::Detail {
+                    self.detail_3d = false;
+                }
+                self.tool = Tool::Pick;
+                self.group_mode = !self.group_mode;
+                self.drag = None;
+                if self.group_mode
+                    && self.group[space as usize].is_empty()
+                    && let Some(Selection::Record(id)) = self.selected(space)
+                    && matches!(
+                        (space, e.doc.model.record(id)),
+                        (Space::Concept, Some(Artifact::Symbol { .. }))
+                            | (Space::Detail, Some(Artifact::Plant { .. }))
+                    )
+                {
+                    self.group[space as usize].push(Selection::Record(id));
+                }
+                e.status = if self.group_mode {
+                    "Кликайте растения для добавления в группу".into()
+                } else {
+                    "Перетащите любой выбранный объект, чтобы переместить всю группу".into()
+                };
+            }
+            Action::GroupClear => {
+                self.group[space as usize].clear();
+                self.group_mode = false;
+                self.choose(space, None);
+            }
+            Action::Snap => {
+                self.snap_on = !self.snap_on;
+                e.status = if self.snap_on {
+                    "Привязки включены"
+                } else {
+                    "Свободное рисование"
+                }
+                .into();
+            }
+            Action::BrushKind(kind) => {
+                self.brush_kind = kind;
+                self.brush_spacing = if kind == ConceptKind::Tree { 5. } else { 2. };
+                self.update_brush(e);
+            }
+            Action::BrushSpacing(delta) => {
+                self.brush_spacing = (self.brush_spacing + delta).clamp(0.5, 30.);
+                self.update_brush(e);
+            }
+            Action::BrushCancel => {
+                self.draft.clear();
+                self.brush_preview.clear();
+                self.brush_revision = None;
+                self.drawing = false;
+                e.status = "Штрих отменён".into();
+            }
+            Action::BrushApply => {
+                if self.brush_revision != Some(e.doc.model.revision()) {
+                    return Err("Нарисуйте новый штрих: проект изменился".into());
+                }
+                let note = self.note(&e.doc.model);
+                let ids = e
+                    .doc
+                    .model
+                    .apply_symbol_brush(&self.brush_preview, self.brush_kind, note)
+                    .map_err(|x| operation_error("Кисть не применена", x))?;
+                self.group[Space::Concept as usize] =
+                    ids.iter().copied().map(Selection::Record).collect();
+                self.choose(Space::Concept, ids.last().copied().map(Selection::Record));
+                self.tool = Tool::Pick;
+                self.group_mode = false;
+                self.brush_revision = None;
+                self.brush_preview.clear();
+                self.draft.clear();
+                self.confirm_reload = false;
+                e.status = format!("Создано {} условных объектов одной операцией", ids.len());
+            }
+            Action::CreateCover(kind) => {
+                let source = self.source(e).ok_or("Выберите концептуальную область")?;
+                let (height_m, spacing_m) = if kind == project::planting::GroundCoverKind::Grass {
+                    (0.09, 0.16)
+                } else {
+                    (0.35, 0.25)
+                };
+                self.change(
+                    e,
+                    Command::CreateGroundCover(project::planting::GroundCoverDraft {
+                        source_surface: source,
+                        kind,
+                        density: 0.8,
+                        height_m,
+                        seed: 42,
+                        spacing_m,
+                    }),
+                )?;
+                let id = e.doc.model.records().last().ok_or("Область не создана")?.0;
+                self.switch(e, Space::Detail, size);
+                self.choose(Space::Detail, Some(Selection::Record(id)));
+                self.group[Space::Detail as usize].clear();
+                e.status =
+                    "Создана самостоятельная почвопокровная область · исходный эскиз сохранён"
+                        .into();
+            }
+            Action::CoverKind(_)
+            | Action::CoverDensity(_)
+            | Action::CoverHeight(_)
+            | Action::CoverSpacing(_)
+            | Action::CoverSeed
+            | Action::CoverVisible => {
+                let id = self
+                    .choice_record(Space::Detail)
+                    .ok_or("Выберите почвопокровную область")?;
+                let Some(Artifact::GroundCover { cover }) = e.doc.model.record(id) else {
+                    return Err("Выберите почвопокровную область".into());
+                };
+                let mut cover = cover.clone();
+                match a {
+                    Action::CoverKind(kind) => cover.kind = kind,
+                    Action::CoverDensity(v) => cover.density = (cover.density + v).clamp(0., 1.),
+                    Action::CoverHeight(v) => {
+                        cover.height_m = (cover.height_m + v).clamp(0.02, 1.2)
+                    }
+                    Action::CoverSpacing(v) => {
+                        cover.spacing_m = (cover.spacing_m + v).clamp(0.08, 2.)
+                    }
+                    Action::CoverSeed => cover.seed = cover.seed.wrapping_add(1),
+                    Action::CoverVisible => cover.visible = !cover.visible,
+                    _ => unreachable!(),
+                }
+                self.change(
+                    e,
+                    Command::ReplaceRecord {
+                        id,
+                        item: Artifact::GroundCover { cover },
+                    },
+                )?;
+                e.status="Площадная спецификация обновлена; декоративные травинки не являются отдельными объектами".into();
+            }
+            Action::EditPathWidth => self.open_editor(e, TextKind::PathWidthNumber),
+            Action::EditPlantText(field) => {
+                let id = self
+                    .choice_record(Space::Detail)
+                    .ok_or("Выберите растение")?;
+                self.open_editor(e, TextKind::PlantText(id, field));
+            }
             Action::DetailTypology(typology) => {
+                let group = self.group_ids(Space::Concept);
+                if space == Space::Concept && group.len() > 1 {
+                    let ids = e
+                        .doc
+                        .model
+                        .detail_symbol_group(&group, typology)
+                        .map_err(|x| operation_error("Группа не детализирована", x))?;
+                    self.switch(e, Space::Detail, size);
+                    self.group[Space::Detail as usize] =
+                        ids.iter().copied().map(Selection::Record).collect();
+                    self.choose(Space::Detail, ids.last().copied().map(Selection::Record));
+                    self.detail_3d = false;
+                    self.confirm_reload = false;
+                    e.status = format!(
+                        "Создано {} отдельных связанных растений одной операцией",
+                        ids.len()
+                    );
+                    return Ok(());
+                }
                 let source = self
                     .source(e)
                     .ok_or("Выберите условный посадочный объект")?;
@@ -1444,24 +1813,32 @@ impl State {
             }
             Action::GoNote(id) | Action::GoRecord(id) => self.jump_note(e, id, size),
             Action::LinkRemove(l) => self.link(e, l.from, l.to, true)?,
+            Action::Finish if self.tool == Tool::Brush => {
+                self.apply(e, Action::BrushApply, size)?
+            }
             Action::Finish => self.finish_draft(e)?,
             Action::Resize(delta) => {
-                let id = self
-                    .choice_record(Space::Concept)
-                    .ok_or("Выберите условный символ")?;
-                let Some(Artifact::Symbol { symbol }) = e.doc.model.record(id) else {
-                    return Err("Сначала выберите посадочный символ".into());
-                };
-                let mut symbol = symbol.clone();
-                symbol.diameter_m = (symbol.diameter_m + delta).max(0.3);
-                self.change(
-                    e,
-                    Command::ReplaceRecord {
+                let mut ids = self.group_ids(Space::Concept);
+                if ids.len() < 2 {
+                    ids = vec![
+                        self.choice_record(Space::Concept)
+                            .ok_or("Выберите условный символ")?,
+                    ];
+                }
+                let mut commands = Vec::new();
+                for id in ids {
+                    let Some(Artifact::Symbol { symbol }) = e.doc.model.record(id) else {
+                        return Err("Выберите условный символ".into());
+                    };
+                    let mut symbol = symbol.clone();
+                    symbol.diameter_m = (symbol.diameter_m + delta).max(0.3);
+                    commands.push(Command::ReplaceRecord {
                         id,
                         item: Artifact::Symbol { symbol },
-                    },
-                )?;
-                e.status = "Размер замысла изменён".into();
+                    });
+                }
+                self.change(e, Command::Batch(commands))?;
+                e.status = "Размер выбранных замыслов изменён".into();
             }
             Action::DetailBirch => self.detail_birch(e, size)?,
             Action::DetailPaving => self.detail_paving(e, size)?,
@@ -1477,6 +1854,7 @@ impl State {
                 self.detail_3d = on;
                 self.drag = None;
                 if on {
+                    self.detail_camera_preset = 0;
                     self.detail_focus = self.choice_record(space);
                     self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
                 }
@@ -1487,7 +1865,15 @@ impl State {
                 }
                 .into();
             }
+            Action::DetailCamera => {
+                self.detail_camera_preset = (self.detail_camera_preset + 1) % 3;
+                self.detail_3d = true;
+                self.detail_focus = None;
+                self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
+                e.status = "Вид участка · смена ракурса".into();
+            }
             Action::DetailOverview => {
+                self.detail_camera_preset = 0;
                 self.detail_3d = true;
                 self.drag = None;
                 self.detail_focus = None;
@@ -1623,13 +2009,24 @@ impl State {
                 }
             }
         }
+        if space == Space::Detail {
+            for (id, a) in p.records().iter().rev() {
+                if let Artifact::Paving { paving } = a
+                    && let Some(Shape::Polygon { vertices }) =
+                        p.get(paving.boundary).map(|e| &e.shape)
+                    && spatial::contains_polygon(vertices, world)
+                {
+                    return Some(Selection::Record(*id));
+                }
+            }
+        }
         let geometry = spatial::pick(
             p.shapes().filter(|(id, _)| {
                 space != Space::Concept
-                    || !p
-                        .records()
-                        .iter()
-                        .any(|(_, a)| matches!(a,Artifact::Paving{paving}if paving.boundary==*id))
+                    || !p.records().iter().any(|(_, a)| {
+                        matches!(a,Artifact::Paving{paving}if paving.boundary==*id)
+                            || matches!(a,Artifact::GroundCover{cover}if cover.boundary==*id)
+                    })
             }),
             world,
             aperture,
@@ -1640,6 +2037,14 @@ impl State {
                 .iter()
                 .rev()
                 .find(|(_, a)| matches!(a,Artifact::Paving{paving}if paving.boundary==geometry))
+        {
+            return Some(Selection::Record(*id));
+        }
+        if space == Space::Detail
+            && let Some((id, _)) =
+                p.records().iter().rev().find(
+                    |(_, a)| matches!(a,Artifact::GroundCover{cover} if cover.boundary==geometry),
+                )
         {
             return Some(Selection::Record(*id));
         }
@@ -1692,25 +2097,51 @@ impl State {
                 Tool::Tree => self.place_symbol(e, ConceptKind::Tree, world)?,
                 Tool::Shrub => self.place_symbol(e, ConceptKind::Shrub, world)?,
                 Tool::Mass => self.place_symbol(e, ConceptKind::PlantingMass, world)?,
+                Tool::Brush => {
+                    self.draft = vec![world];
+                    self.drawing = true;
+                    self.brush_revision = Some(e.doc.model.revision());
+                    self.update_brush(e);
+                }
                 Tool::Sketch => {
                     self.draft = vec![world];
                     self.drawing = true;
                 }
                 Tool::Path => {
                     let radius = 8. / f64::from(self.view(space).zoom);
-                    let world = spatial::snap(e.doc.model.shapes(), world, radius)
-                        .map_or(world, |snap| snap.at);
+                    let world = if self.snap_on {
+                        spatial::snap(e.doc.model.shapes(), world, radius)
+                            .map_or(world, |snap| snap.at)
+                    } else {
+                        world
+                    };
                     self.draft.push(world);
                     self.cursor = Some(at);
                 }
                 Tool::Area | Tool::Mask => {
+                    let world = if self.snap_on && self.tool == Tool::Mask {
+                        spatial::snap(
+                            e.doc.model.shapes(),
+                            world,
+                            6. / f64::from(self.view(space).zoom),
+                        )
+                        .map_or(world, |snap| snap.at)
+                    } else {
+                        world
+                    };
                     self.draft.push(world);
                     self.cursor = Some(at);
                 }
                 _ => {}
             }
         } else {
+            if self.group_mode {
+                return self.toggle_group(e, at);
+            }
             let selected = self.plan_at(&e.doc.model, space, at);
+            if selected.is_none_or(|target| !self.group[space as usize].contains(&target)) {
+                self.group[space as usize].clear();
+            }
             self.choose(space, selected);
             if let Some(target) = selected {
                 let ghost = space == Space::Detail
@@ -1741,7 +2172,12 @@ impl State {
                 .last()
                 .is_none_or(|p| p.distance(world) > 6. / f64::from(self.view(e.doc.active).zoom))
             {
-                self.draft.push(world);
+                if self.draft.len() < 4096 {
+                    self.draft.push(world);
+                }
+                if self.tool == Tool::Brush {
+                    self.update_brush(e);
+                }
             }
         }
     }
@@ -1766,6 +2202,49 @@ impl State {
         }
         let dx = f64::from(shift.x);
         let dy = -f64::from(shift.y);
+        if self.group[d.space as usize].len() > 1
+            && self.group[d.space as usize].contains(&d.target)
+        {
+            let mut commands = vec![];
+            let terrain = e
+                .doc
+                .model
+                .site()
+                .map(|s| s.terrain.build())
+                .transpose()
+                .map_err(|_| "Проектный рельеф недоступен")?;
+            for id in self.group_ids(d.space) {
+                match e.doc.model.record(id) {
+                    Some(Artifact::Symbol { symbol }) if d.space == Space::Concept => {
+                        let mut symbol = symbol.clone();
+                        symbol.position = symbol.position.offset(dx, dy);
+                        commands.push(Command::ReplaceRecord {
+                            id,
+                            item: Artifact::Symbol { symbol },
+                        });
+                    }
+                    Some(Artifact::Plant { plant }) if d.space == Space::Detail => {
+                        let mut plant = plant.clone();
+                        plant.position = plant.position.offset(dx, dy);
+                        if terrain
+                            .as_ref()
+                            .is_some_and(|t| t.sample(plant.position).is_none())
+                        {
+                            return Err("Группа не перенесена: часть растений вне рельефа".into());
+                        }
+                        commands.push(Command::ReplaceRecord {
+                            id,
+                            item: Artifact::Plant { plant },
+                        });
+                    }
+                    _ => return Err("Неоднородная группа; перемещение отменено".into()),
+                }
+            }
+            let n = commands.len();
+            self.change(e, Command::Batch(commands))?;
+            e.status = format!("Перемещено {n} объектов одной операцией");
+            return Ok(());
+        }
         if d.space == Space::Detail
             && let Selection::Record(id) = d.target
             && matches!(
@@ -1803,6 +2282,12 @@ impl State {
                         transform: Similarity2::translation(dx, dy),
                     }
                 }
+                Some(Artifact::GroundCover { cover }) if d.space == Space::Detail => {
+                    Command::Transform {
+                        id: cover.boundary,
+                        transform: Similarity2::translation(dx, dy),
+                    }
+                }
                 Some(Artifact::Paving { paving }) if d.space == Space::Detail => {
                     Command::Transform {
                         id: paving.boundary,
@@ -1833,6 +2318,14 @@ impl State {
         }
         if self.drawing {
             self.drawing = false;
+            if self.tool == Tool::Brush {
+                self.update_brush(e);
+                e.status = format!(
+                    "Предпросмотр кисти: {} · Enter: применить",
+                    self.brush_preview.len()
+                );
+                return Ok(());
+            }
             if self.draft.len() >= 2 {
                 self.finish_draft(e)?;
             } else {
@@ -1909,6 +2402,13 @@ impl State {
                 KeyCode::F2 => Some(Action::Tab(Space::Concept)),
                 KeyCode::F3 => Some(Action::Tab(Space::Detail)),
                 KeyCode::KeyF => Some(Action::Fit),
+                KeyCode::KeyV if e.doc.active != Space::Vision => Some(Action::Tool(Tool::Pick)),
+                KeyCode::KeyB if e.doc.active == Space::Concept => Some(Action::Tool(Tool::Brush)),
+                KeyCode::KeyG if e.doc.active != Space::Vision => Some(Action::GroupMode),
+                KeyCode::KeyP if e.doc.active == Space::Concept => Some(Action::Tool(Tool::Path)),
+                KeyCode::KeyM if e.doc.active == Space::Concept => Some(Action::Tool(Tool::Mask)),
+                KeyCode::KeyS if e.doc.active == Space::Concept => Some(Action::Snap),
+                KeyCode::Enter if self.tool == Tool::Brush => Some(Action::BrushApply),
                 KeyCode::Tab if e.doc.active == Space::Vision => Some(if shift {
                     Action::Previous
                 } else {
@@ -1925,6 +2425,10 @@ impl State {
                     self.draft.clear();
                     self.drawing = false;
                     self.tool = Tool::Pick;
+                    self.brush_revision = None;
+                    self.brush_preview.clear();
+                    self.group_mode = false;
+                    self.group[e.doc.active as usize].clear();
                     None
                 }
                 _ => None,
@@ -2186,6 +2690,15 @@ pub(super) fn input(
                             pointer.canvas_press = true;
                             if let Some(id) = projection.pick(uv, &e.doc.model, state.detail_age) {
                                 state.choose(Space::Detail, Some(Selection::Record(id)));
+                                state.group[Space::Detail as usize].clear();
+                                if matches!(
+                                    e.doc.model.record(id),
+                                    Some(Artifact::GroundCover { .. })
+                                ) {
+                                    pointer.canvas_press = false;
+                                    e.status="Почвопокровная область выбрана · свойства справа, контур на плане".into();
+                                    continue;
+                                }
                                 if let Some(start) = projection.ground(uv) {
                                     pointer.scene_drag = Some(SceneDrag {
                                         projection: projection.as_ref().clone(),
@@ -2198,12 +2711,28 @@ pub(super) fn input(
                                 } else {
                                     pointer.canvas_press = false;
                                 }
-                                e.status = "Детальный объект выбран · перемещайте мышью".into();
+                                e.status = if pointer.scene_drag.is_some() {
+                                    "Детальный объект выбран · перемещайте мышью"
+                                } else {
+                                    "Объект выбран · для переноса захватите у основания"
+                                }
+                                .into();
                             } else {
                                 state.choose(Space::Detail, None);
                                 e.status = "Пустое место: вращение · объект: редактирование".into();
                             }
                         }
+                        continue;
+                    }
+                    if layout.canvas.contains(cursor)
+                        && pointer.mods[4..].iter().any(|b| *b)
+                        && state.tool == Tool::Pick
+                        && e.doc.active != Space::Vision
+                    {
+                        if let Err(err) = state.toggle_group(&mut e, local) {
+                            e.status = err;
+                        }
+                        pointer.canvas_press = false;
                         continue;
                     }
                     pointer.canvas_press = layout.canvas.contains(cursor);
@@ -2677,6 +3206,61 @@ mod tests {
         assert_eq!(v.choice_record(Space::Concept), Some(source));
         let json = e.doc.model.to_json().unwrap();
         assert_eq!(Project::from_json(&json).unwrap().to_json().unwrap(), json);
+    }
+    #[test]
+    fn brush_group_and_detail_fields_are_one_transaction() {
+        let size = Vec2::new(880., 660.);
+        let (mut e, mut v) = (editor(), State::default());
+        v.apply(&mut e, Action::Tab(Space::Concept), size).unwrap();
+        v.apply(&mut e, Action::Tool(Tool::Brush), size).unwrap();
+        let a = v.local_position(&e.doc.model, Space::Concept, Point2::new(0., 0.));
+        let b = v.local_position(&e.doc.model, Space::Concept, Point2::new(16., 0.));
+        v.press(&mut e, a).unwrap();
+        v.motion(&e, b);
+        v.release(&mut e, b).unwrap();
+        assert!(e.doc.model.records().is_empty());
+        assert_eq!(v.brush_preview.len(), 4);
+        v.apply(&mut e, Action::BrushApply, size).unwrap();
+        let ids = v.group_ids(Space::Concept);
+        assert_eq!(ids.len(), 4);
+        v.apply(&mut e, Action::Resize(1.), size).unwrap();
+        for id in &ids {
+            assert!(
+                matches!(e.doc.model.record(*id),Some(Artifact::Symbol{symbol}) if (symbol.diameter_m-6.).abs()<1e-8)
+            );
+        }
+        v.apply(&mut e, Action::Undo, size).unwrap();
+        let before: Vec<_> = ids
+            .iter()
+            .map(|id| e.doc.model.record(*id).unwrap().clone())
+            .collect();
+        v.apply(
+            &mut e,
+            Action::DetailTypology(project::planting::PlantType::Birch),
+            size,
+        )
+        .unwrap();
+        let detail = v.group_ids(Space::Detail);
+        assert_eq!(detail.len(), 4);
+        v.apply(
+            &mut e,
+            Action::AdjustPlant(PlantField::MatureHeight, 1.),
+            size,
+        )
+        .unwrap();
+        for (id, original) in ids.iter().zip(&before) {
+            assert_eq!(e.doc.model.record(*id), Some(original));
+        }
+        assert_eq!(
+            Project::from_json(&e.doc.model.to_json().unwrap())
+                .unwrap()
+                .records()
+                .len(),
+            8
+        );
+        v.apply(&mut e, Action::Undo, size).unwrap();
+        v.apply(&mut e, Action::Undo, size).unwrap();
+        assert_eq!(e.doc.model.records().len(), 4);
     }
     #[test]
     fn detailed_3d_move_and_paving_edits_are_atomic_and_preserve_sources() {

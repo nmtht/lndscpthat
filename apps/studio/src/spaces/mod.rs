@@ -37,6 +37,8 @@ pub enum DemoMode {
     Sources,
     Dwg,
     Site,
+    Dense,
+    DenseStress,
 }
 pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     let demo = mode != DemoMode::Native;
@@ -94,8 +96,10 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
         }));
     }
     crate::grove::install_project_environment(&mut app, detail_scene::LAYER, demo);
-    if mode == DemoMode::Site
-        || (mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1"))
+    if matches!(
+        mode,
+        DemoMode::Site | DemoMode::Dense | DemoMode::DenseStress
+    ) || (mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1"))
     {
         app.add_systems(
             Update,
@@ -142,6 +146,18 @@ fn demo_tick(
                 &mut state,
                 visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
             )
+        } else if matches!(*mode, DemoMode::Dense | DemoMode::DenseStress) {
+            (|| -> Result<(), String> {
+                editor.doc.model =
+                    detail_scene::dense_project(if *mode == DemoMode::Dense { 30. } else { 100. })?;
+                let saved = editor.doc.model.to_json().map_err(|e| e.to_string())?;
+                editor.key(KeyCode::KeyS, true, None)?;
+                editor.key(KeyCode::KeyO, true, None)?;
+                if editor.doc.model.to_json().map_err(|e| e.to_string())? != saved {
+                    return Err("Данные участка изменились при открытии".into());
+                }
+                Ok(())
+            })()
         } else if *mode == DemoMode::Dwg {
             visual::seed_dwg(
                 &mut editor,
@@ -193,7 +209,10 @@ fn demo_tick(
     }
     let qa_weather =
         *mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1");
-    let phases = if qa_weather {
+    let dense = matches!(*mode, DemoMode::Dense | DemoMode::DenseStress);
+    let phases = if dense {
+        6
+    } else if qa_weather {
         8
     } else if *mode == DemoMode::Site {
         5
@@ -215,7 +234,16 @@ fn demo_tick(
         }
         return;
     }
-    let (tab, label) = if *mode == DemoMode::Site {
+    let (tab, label) = if dense {
+        [
+            (KeyCode::F2, "concept"),
+            (KeyCode::F3, "detail"),
+            (KeyCode::F3, "detail3d-summer"),
+            (KeyCode::F3, "detail3d-winter"),
+            (KeyCode::F3, "detail3d-rain"),
+            (KeyCode::F3, "detail-return"),
+        ][cap.phase]
+    } else if *mode == DemoMode::Site {
         [
             (KeyCode::F1, "source"),
             (KeyCode::F2, "concept"),
@@ -291,7 +319,19 @@ fn demo_tick(
             editor.status = "Исходные данные · экспорт без изменений проверен".into();
         }
         state.detail_3d = (*mode == DemoMode::Visual && matches!(cap.phase, 3 | 4 | 6 | 7))
-            || (*mode == DemoMode::Site && cap.phase == 3);
+            || (*mode == DemoMode::Site && cap.phase == 3)
+            || (dense && matches!(cap.phase, 2..=4));
+        if dense {
+            state.detail_focus = None;
+            state.detail_focus_epoch = state.detail_focus_epoch.wrapping_add(1);
+            state.detail_camera_preset = if cap.phase == 2 || cap.phase == 3 {
+                1
+            } else if cap.phase == 4 {
+                2
+            } else {
+                0
+            };
+        }
         if *mode == DemoMode::Visual && matches!(cap.phase, 3 | 6 | 7) {
             state.detail_focus = if cap.phase == 3 {
                 state.choice_record(Space::Detail)
@@ -320,7 +360,25 @@ fn demo_tick(
             },
             _ => default(),
         };
-        if *mode == DemoMode::Site {
+        if dense {
+            state.detail_environment = match cap.phase {
+                3 => crate::grove::Environment {
+                    season: 18,
+                    minutes: 720,
+                    weather: 4,
+                    ..default()
+                },
+                4 => crate::grove::Environment {
+                    season: 175,
+                    minutes: 840,
+                    weather: 3,
+                    ..default()
+                },
+                _ => default(),
+            };
+            editor.status =
+                "Плотный участок · растения и площадные покрытия из единого проекта".into();
+        } else if *mode == DemoMode::Site {
             editor.status = "DWG → рельеф → дорожка и реальные растения · единый проект".into();
         } else if !matches!(*mode, DemoMode::Sources | DemoMode::Dwg) {
             editor.status = "Общий проект · сохранение и чтение проверены".into();

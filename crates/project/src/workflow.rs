@@ -11,6 +11,7 @@ pub enum Artifact {
     Plant { plant: DetailedPlant },
     Surface { surface: ConceptSurface },
     Paving { paving: DetailedPaving },
+    GroundCover { cover: planting::GroundCover },
     SourceLayer { layer: SourceLayer },
 }
 
@@ -31,6 +32,7 @@ impl Artifact {
             Self::Plant { plant } => plant.valid(file),
             Self::Surface { surface } => surface.valid(file),
             Self::Paving { paving } => paving.valid(file),
+            Self::GroundCover { cover } => cover.valid(file),
             Self::SourceLayer { layer } => layer.valid(),
         }
     }
@@ -47,6 +49,9 @@ impl Artifact {
             Self::Surface { surface } if surface.boundary == id => {
                 matches!(shape, Some(Shape::Polygon { .. }))
             }
+            Self::GroundCover { cover } if cover.boundary == id => {
+                matches!(shape, Some(Shape::Polygon { .. }))
+            }
             Self::Paving { paving } if paving.boundary == id => {
                 matches!(shape, Some(Shape::Polygon { .. }))
             }
@@ -61,6 +66,9 @@ impl Artifact {
             }
             (Self::Plant { plant: a }, Self::Plant { plant: b }) => {
                 a.source_concept == b.source_concept
+            }
+            (Self::GroundCover { cover: a }, Self::GroundCover { cover: b }) => {
+                a.source_surface == b.source_surface && a.boundary == b.boundary
             }
             (Self::Paving { paving: a }, Self::Paving { paving: b }) => {
                 a.source_surface == b.source_surface && a.boundary == b.boundary
@@ -114,10 +122,17 @@ impl ProjectFile {
         !self.vision.source_notes.is_empty() || self.site.as_ref().is_some_and(|s| s.survey.is_some()) || self.records.iter().any(|(_,a)|matches!(a,Artifact::Symbol{symbol} if symbol.generation.is_some()))
             || self.records.iter().any(|(_, a)| matches!(a, Artifact::SourceLayer { layer } if layer.dwg_setup.is_some() || layer.native_dwg.as_ref().is_some_and(|d| d.paths.iter().any(|p| p.handle.is_some() || p.survey_z.is_some() || !p.insert_handles.is_empty()))))
     }
-    // Preserve the v4-v8 wire formats for projects not using the new semantic/layout data.
+    pub(super) fn needs_v10(&self) -> bool {
+        self.records
+            .iter()
+            .any(|(_, a)| matches!(a, Artifact::GroundCover { .. }))
+    }
+    // Preserve the v4-v9 wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.needs_v9() {
+        self.schema_version = if self.needs_v10() {
             SCHEMA_VERSION
+        } else if self.needs_v9() {
+            9
         } else if self.needs_v8() {
             8
         } else if self.needs_v7() {
@@ -230,6 +245,40 @@ impl Project {
             geometry: Entity { shape },
             record_id,
             item: Box::new(Artifact::Paving { paving }),
+        })
+    }
+    pub(super) fn create_ground_cover(
+        &mut self,
+        draft: planting::GroundCoverDraft,
+    ) -> Result<Edit, ProjectError> {
+        let Some(Artifact::Surface { surface }) = self.record(draft.source_surface) else {
+            return Err(ProjectError::InvalidMetadata);
+        };
+        let shape = self
+            .get(surface.boundary)
+            .ok_or(ProjectError::Missing(surface.boundary))?
+            .shape
+            .clone();
+        let (boundary, record_id, next) = self.pair_ids()?;
+        let cover = planting::GroundCover {
+            source_surface: draft.source_surface,
+            boundary,
+            kind: draft.kind,
+            density: draft.density,
+            height_m: draft.height_m,
+            seed: draft.seed,
+            spacing_m: draft.spacing_m,
+            visible: true,
+        };
+        if !cover.valid_fields(&self.file) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        self.file.next_id = next;
+        Ok(Edit::EntityRecord {
+            geometry_id: boundary,
+            geometry: Entity { shape },
+            record_id,
+            item: Box::new(Artifact::GroundCover { cover }),
         })
     }
     pub(super) fn append_record(&mut self, item: Artifact) -> Result<Edit, ProjectError> {

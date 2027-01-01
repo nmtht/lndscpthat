@@ -20,7 +20,7 @@ use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 pub use workflow::Artifact;
 
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -129,6 +129,7 @@ pub enum Command {
     SetVision(Box<VisionLayout>),
     CreateConceptSurface(SurfaceDraft),
     CreateDetailedPaving(PavingDraft),
+    CreateGroundCover(planting::GroundCoverDraft),
     Add(Shape),
     Replace {
         id: EntityId,
@@ -282,7 +283,7 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=9) {
+        if !matches!(version, 1..=10) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
@@ -310,6 +311,9 @@ impl Project {
             return Err(ProjectError::InvalidMetadata);
         }
         if file.schema_version < 9 && file.needs_v9() {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        if file.schema_version < 10 && file.needs_v10() {
             return Err(ProjectError::InvalidMetadata);
         }
         file.schema_version = SCHEMA_VERSION;
@@ -494,6 +498,7 @@ impl Project {
             Command::SetVision(layout) => self.set_vision(*layout)?,
             Command::CreateConceptSurface(draft) => self.create_surface(draft)?,
             Command::CreateDetailedPaving(draft) => self.detail_surface(draft)?,
+            Command::CreateGroundCover(draft) => self.create_ground_cover(draft)?,
             Command::Add(shape) => {
                 shape.validate()?;
                 let id = self.file.next_id;
