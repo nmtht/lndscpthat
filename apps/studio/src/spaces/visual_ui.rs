@@ -2256,7 +2256,15 @@ fn vision_inspector(
     cache: &ThumbnailCache,
 ) {
     let m = &e.doc.model;
-    p.text(parent, 14., 12., w - 28., 28., "Карточка идеи", 20., LIGHT);
+    let heading = match s.editing.as_ref().map(|edit| edit.kind) {
+        Some(
+            TextKind::LibrarySearch | TextKind::AssetField(..) | TextKind::AssetInstanceSize(..),
+        ) => "Библиотека",
+        Some(TextKind::GuidedParam(..)) => "Генерация",
+        Some(_) if e.doc.active != Space::Vision => "Свойства объекта",
+        _ => "Карточка идеи",
+    };
+    p.text(parent, 14., 12., w - 28., 28., heading, 20., LIGHT);
     if let Some(edit) = &s.editing {
         let title = match edit.kind {
             TextKind::NewNote => "Новая идея",
