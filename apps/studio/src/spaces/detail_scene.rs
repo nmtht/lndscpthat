@@ -454,8 +454,14 @@ pub(super) struct DetailCache {
     site_boundary: Option<Vec<Point2>>,
 }
 
-pub(super) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let (width, height) = if std::env::var_os("PROJECT_RENDER_1080").is_some() {
+pub(super) fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    benchmark: Option<Res<super::benchmark::BenchmarkResolution>>,
+) {
+    let (width, height) = if let Some(size) = benchmark {
+        (size.width, size.height)
+    } else if std::env::var_os("PROJECT_RENDER_1080").is_some() {
         (1440, 1080)
     } else {
         (1024, 768)
@@ -473,7 +479,7 @@ pub(super) fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         DetailCamera,
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
-            aspect_ratio: ASPECT,
+            aspect_ratio: width as f32 / height as f32,
             ..default()
         }),
         Camera {

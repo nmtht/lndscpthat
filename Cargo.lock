@@ -4990,6 +4990,7 @@ dependencies = [
  "project",
  "render-3d",
  "rfd",
+ "serde_json",
  "spatial",
  "terrain",
  "vegetation",

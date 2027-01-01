@@ -20,6 +20,12 @@ fn main() -> AppExit {
     if args.is_empty() {
         return spaces::run("project.lndscp.json".into(), spaces::DemoMode::Native);
     }
+    if matches!(
+        args[0].as_str(),
+        "--benchmark-gpu" | "--benchmark-gpu-child"
+    ) {
+        return spaces::benchmark::cli(&args);
+    }
     if args.first().is_some_and(|a| a == "--survey-fixture") {
         use std::io::Write;
         let result = (|| -> Result<(), String> {

@@ -1,3 +1,4 @@
+pub(crate) mod benchmark;
 mod concept_pattern;
 mod detail_scene;
 mod document;
