@@ -444,7 +444,12 @@ impl Project {
             patches: vec![],
         };
         let anchor = self.frame().origin;
-        let desired = scatter(&geo.tin, vertices, anchor, &geo.paths, &cfg)
+        let all_paths = self
+            .all_path_designs()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect::<Vec<_>>();
+        let desired = scatter(&geo.tin, vertices, anchor, &all_paths, &cfg)
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|p| p.id)
@@ -453,7 +458,7 @@ impl Project {
             &geo.tin,
             vertices,
             anchor,
-            &geo.paths,
+            &all_paths,
             &ScatterSettings { density: 1., ..cfg },
         )
         .map_err(|e| e.to_string())?;
@@ -503,7 +508,7 @@ impl Project {
             if seen.contains(&origin.key())
                 || !within_clearance(vertices, p.at, radius)
                 || !within_clearance(&geo.boundary, p.at, radius)
-                || geo.paths.iter().any(|a| a.excludes(p.at, radius))
+                || all_paths.iter().any(|a| a.excludes(p.at, radius))
                 || paving
                     .iter()
                     .any(|poly| !outside_clearance(poly, p.at, radius))

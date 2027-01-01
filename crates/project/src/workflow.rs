@@ -10,6 +10,7 @@ pub enum Artifact {
     Symbol { symbol: ConceptSymbol },
     Plant { plant: DetailedPlant },
     Surface { surface: ConceptSurface },
+    ConceptPath { path: ConceptPath },
     Paving { paving: DetailedPaving },
     GroundCover { cover: planting::GroundCover },
     SourceLayer { layer: SourceLayer },
@@ -35,6 +36,7 @@ impl Artifact {
             Self::Symbol { symbol } => symbol.valid(file),
             Self::Plant { plant } => plant.valid(file),
             Self::Surface { surface } => surface.valid(file),
+            Self::ConceptPath { path } => path.valid(file),
             Self::Paving { paving } => paving.valid(file),
             Self::GroundCover { cover } => cover.valid(file),
             Self::SourceLayer { layer } => layer.valid(),
@@ -54,6 +56,9 @@ impl Artifact {
     pub(super) fn accepts_geometry(&self, id: EntityId, shape: Option<&Shape>) -> bool {
         match self {
             Self::Concept { geometry, .. } if *geometry == id => shape.is_some(),
+            Self::ConceptPath { path } if path.axis == id => {
+                matches!(shape, Some(Shape::Polyline { .. }))
+            }
             Self::Surface { surface } if surface.boundary == id => {
                 matches!(shape, Some(Shape::Polygon { .. }))
             }
@@ -81,6 +86,7 @@ impl Artifact {
             (Self::Paving { paving: a }, Self::Paving { paving: b }) => {
                 a.source_surface == b.source_surface && a.boundary == b.boundary
             }
+            (Self::ConceptPath { path: a }, Self::ConceptPath { path: b }) => a.axis == b.axis,
             (Self::Surface { surface: a }, Self::Surface { surface: b }) => {
                 a.boundary == b.boundary
             }
@@ -158,10 +164,19 @@ impl ProjectFile {
             )
         })
     }
-    // Preserve the v4-v10 wire formats for projects not using the new semantic/layout data.
+    pub(super) fn needs_v13(&self) -> bool {
+        self.design_graph.needs_v13()
+            || self
+                .records
+                .iter()
+                .any(|(_, a)| matches!(a, Artifact::ConceptPath { .. }))
+    }
+    // Preserve older wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if !self.design_graph.is_empty() {
+        self.schema_version = if self.needs_v13() {
             SCHEMA_VERSION
+        } else if !self.design_graph.is_empty() {
+            12
         } else if self.needs_v11() {
             11
         } else if self.needs_v10() {
@@ -202,6 +217,14 @@ impl ProjectFile {
             .collect::<Vec<_>>();
         let mut keys = std::collections::BTreeSet::new();
         if generated.iter().any(|g| !keys.insert(g.key())) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        let mut path_axes = std::collections::BTreeSet::new();
+        if self
+            .records
+            .iter()
+            .any(|(_, a)| matches!(a,Artifact::ConceptPath{path} if !path_axes.insert(path.axis)))
+        {
             return Err(ProjectError::InvalidMetadata);
         }
         let mut bound = std::collections::BTreeSet::new();
@@ -322,6 +345,9 @@ impl Project {
     }
     pub(super) fn append_record(&mut self, item: Artifact) -> Result<Edit, ProjectError> {
         if !item.valid(&self.file) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        if matches!(&item,Artifact::ConceptPath{path} if self.concept_path(path.axis).is_some()) {
             return Err(ProjectError::InvalidMetadata);
         }
         if matches!(&item, Artifact::PlantCatalog{entry} if entry.revision != 1)

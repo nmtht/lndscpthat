@@ -650,7 +650,9 @@ fn shape_record(p: &Project, space: Space, id: EntityId) -> Option<EntityId> {
         return Some(*r);
     }
     p.records().iter().find_map(|(r, a)| {
-        matches!(a,Artifact::Surface{surface}if surface.boundary==id).then_some(*r)
+        (matches!(a,Artifact::Surface{surface}if surface.boundary==id)
+            || matches!(a,Artifact::ConceptPath{path}if path.axis==id))
+        .then_some(*r)
     })
 }
 #[derive(Default)]
@@ -1343,7 +1345,16 @@ fn draw_plan(
             p.outline(parent, &points, true, 1.3, Color::srgb(0.86, 0.8, 0.68));
         }
     }
+    let native_axes = model
+        .concept_paths()
+        .map(|(_, p)| p.axis)
+        .collect::<std::collections::BTreeSet<_>>();
     for (id, shape) in model.shapes() {
+        // Native semantic paths are drawn above the zones as width-aware
+        // authored axes, not as duplicate anonymous CAD strokes.
+        if native_axes.contains(&id) {
+            continue;
+        }
         if space == Space::Concept
             && model.records().iter().any(|(_, a)| {
                 matches!(a,Artifact::Paving{paving}if paving.boundary==id)
@@ -1407,6 +1418,66 @@ fn draw_plan(
                 if let Ok(points) = shape.contour(0.05) {
                     let pts = points.into_iter().map(project).collect::<Vec<_>>();
                     p.outline(parent, &pts, false, if chosen { 3. } else { 2. }, color);
+                }
+            }
+        }
+    }
+    for (id, path) in model.concept_paths() {
+        let Some(Shape::Polyline { vertices }) = model.get(path.axis).map(|e| &e.shape) else {
+            continue;
+        };
+        let chosen = s.is_selected(space, Selection::Record(id));
+        let closing_index = (vertices.len() >= 4 && vertices.first() == vertices.last())
+            .then_some(vertices.len() - 1);
+        let axis = vertices
+            .iter()
+            .enumerate()
+            .map(|(index, pt)| s.preview_path_vertex(*pt, id, index, closing_index, space))
+            .collect::<Vec<_>>();
+        let points = axis
+            .iter()
+            .map(|pt| s.local_position(model, space, *pt))
+            .collect::<Vec<_>>();
+        // Width is measured in actual project metres. Use a band per edge and
+        // round visible joins (plan glyph only, exact ribbon mesh is 3D).
+        // Avoid scanline-fill allocation for thousands of network axes.
+        let width = (path.width_m as f32 * v.zoom).max(1.);
+        let edge = if chosen {
+            AMBER
+        } else {
+            Color::srgb(0.86, 0.8, 0.68)
+        };
+        let fill = Color::srgb(0.71, 0.67, 0.57);
+        for segment in points.windows(2) {
+            if let Some((a, b)) = clip_stroke(segment[0], segment[1], size) {
+                p.line(parent, a, b, width + if chosen { 3. } else { 1.5 }, edge);
+                p.line(parent, a, b, width, fill);
+            }
+        }
+        for pt in points.iter().skip(1).take(points.len().saturating_sub(2)) {
+            if Rect::from_corners(Vec2::ZERO, size).contains(*pt) {
+                p.circle(parent, *pt, width * 0.5, fill, fill, 0.);
+            }
+        }
+        for segment in points.windows(2) {
+            if let Some((a, b)) = clip_stroke(segment[0], segment[1], size) {
+                p.line(
+                    parent,
+                    a,
+                    b,
+                    if chosen { 2. } else { 1. },
+                    if chosen {
+                        AMBER
+                    } else {
+                        Color::srgba(0.9, 0.9, 0.9, 0.65)
+                    },
+                );
+            }
+        }
+        if chosen {
+            for pt in points {
+                if Rect::from_corners(Vec2::ZERO, size).contains(pt) {
+                    p.circle(parent, pt, 5., PANEL, LIGHT, 2.);
                 }
             }
         }
@@ -1672,6 +1743,7 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             TextKind::SourceAlignment(..) => "Совмещение DWG",
             TextKind::ScheduleExport => "Путь ведомости",
             TextKind::PathWidthNumber => "Ширина дорожки",
+            TextKind::PathLabel(..) => "Название дорожки",
             TextKind::PlantText(..) => "Свойства растения",
             TextKind::CatalogField(..) => "Свойства карточки",
             TextKind::GraphParam(..) => "Параметр узла",
@@ -2301,11 +2373,12 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
     if let Some(edit) = &s.editing
         && matches!(
             edit.kind,
-            TextKind::PathWidthNumber | TextKind::PlantText(..)
+            TextKind::PathWidthNumber | TextKind::PathLabel(..) | TextKind::PlantText(..)
         )
     {
         let title = match edit.kind {
             TextKind::PathWidthNumber => "Ширина (м, см, мм)",
+            TextKind::PathLabel(..) => "Название дорожки",
             TextKind::PlantText(_, 0) => "Вид растения",
             TextKind::PlantText(_, 1) => "Сорт (необязательно)",
             _ => "Спецификация",
@@ -2523,7 +2596,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             Action::PathWidth(0.5),
             false,
         );
-        p.text(parent,14.,165.,w-28.,90.,"Укажите вершины оси. Привязка к ближайшей геометрии. Дорожка следует проектному рельефу.",14.,MUTE);
+        p.text(parent,14.,165.,w-28.,90.,"Укажите вершины оси. Привязка к ближайшей геометрии. При наличии съёмки — по проектному рельефу. Иначе — плоская отметка.",14.,MUTE);
         full(p, parent, w, 260., "Готово", Action::Finish);
         return;
     }
@@ -2902,6 +2975,86 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     Action::EditPlantText(2),
                 );
                 full(p, parent, w, 454., "Исходный замысел", Action::GoSource);
+            }
+            Artifact::ConceptPath { path } => {
+                p.text(
+                    parent,
+                    14.,
+                    48.,
+                    w - 28.,
+                    46.,
+                    path.label.clone(),
+                    22.,
+                    LIGHT,
+                );
+                let axis = m.path_design(id).map_or_else(Vec::new, |p| p.axis);
+                let length = axis.windows(2).map(|v| v[0].distance(v[1])).sum::<f64>();
+                label(
+                    p,
+                    parent,
+                    w,
+                    104.,
+                    format!("Ось · {} вершин · {:.2} м", axis.len(), length),
+                );
+                full(
+                    p,
+                    parent,
+                    w,
+                    140.,
+                    "Изменить название…",
+                    Action::EditPathLabel(id),
+                );
+                full(
+                    p,
+                    parent,
+                    w,
+                    182.,
+                    &format!("Ширина: {:.2} м", path.width_m),
+                    Action::EditPathWidth,
+                );
+                p.button(
+                    parent,
+                    14.,
+                    224.,
+                    (w - 34.) / 2.,
+                    32.,
+                    "− 0,5 м",
+                    Action::PathWidth(-0.5),
+                    false,
+                );
+                p.button(
+                    parent,
+                    20. + (w - 34.) / 2.,
+                    224.,
+                    (w - 34.) / 2.,
+                    32.,
+                    "+ 0,5 м",
+                    Action::PathWidth(0.5),
+                    false,
+                );
+                p.text(parent,14.,276.,w-28.,90.,"Перетащите ось целиком или отдельную белую вершину. Ручные изменения защищаются от пересчёта графа.",14.,MUTE);
+                p.text(
+                    parent,
+                    14.,
+                    375.,
+                    w - 28.,
+                    90.,
+                    if m.site().is_some() {
+                        "3D · по реальному рельефу. Полоса за пределами съёмки не отображается."
+                    } else {
+                        "3D · плоская отметка без топосъёмки."
+                    },
+                    13.,
+                    MUTE,
+                );
+                full(
+                    p,
+                    parent,
+                    w,
+                    465.,
+                    "Удалить дорожку",
+                    Action::DeleteConceptPath(id),
+                );
             }
             Artifact::Surface { surface } => {
                 p.text(

@@ -42,10 +42,44 @@ pub enum DemoMode {
     Site,
     Catalog,
     DesignGraph,
+    PatternGraph,
     Dense,
     DenseStress,
 }
+const PATTERN_CAPTURES: [&str; 18] = [
+    "gallery",
+    "zones-voronoi",
+    "zones-hex",
+    "zones-grid",
+    "zones-brick",
+    "zones-triangle",
+    "paths-voronoi",
+    "paths-hex",
+    "paths-triangle",
+    "paths-chladni",
+    "paths-noise",
+    "paths-wave",
+    "paths-radial",
+    "paths-rings",
+    "paths-branching",
+    "paths-setback",
+    "applied",
+    "detail3d",
+];
 pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
+    if mode == DemoMode::PatternGraph
+        && (path.exists()
+            || path.with_extension("seed.json").exists()
+            || PATTERN_CAPTURES
+                .iter()
+                .any(|name| path.with_extension(format!("{name}.png")).exists()))
+    {
+        eprintln!(
+            "Диагностика узоров: выберите новый путь; существующие файлы не перезаписываются."
+        );
+        return AppExit::error();
+    }
+
     if mode == DemoMode::Catalog
         && (path.exists()
             || [
@@ -138,7 +172,11 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     crate::grove::install_project_environment(&mut app, detail_scene::LAYER, demo);
     if matches!(
         mode,
-        DemoMode::Site | DemoMode::Dense | DemoMode::DenseStress | DemoMode::DesignGraph
+        DemoMode::Site
+            | DemoMode::Dense
+            | DemoMode::DenseStress
+            | DemoMode::DesignGraph
+            | DemoMode::PatternGraph
     ) || (mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1"))
     {
         app.add_systems(
@@ -180,7 +218,13 @@ fn demo_tick(
         return;
     };
     if !cap.seeded {
-        let result = if *mode == DemoMode::DesignGraph {
+        let result = if *mode == DemoMode::PatternGraph {
+            visual::seed_pattern_graph(
+                &mut editor,
+                &mut state,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            )
+        } else if *mode == DemoMode::DesignGraph {
             visual::seed_design_graph(
                 &mut editor,
                 &mut state,
@@ -264,6 +308,8 @@ fn demo_tick(
     let dense = matches!(*mode, DemoMode::Dense | DemoMode::DenseStress);
     let phases = if dense {
         6
+    } else if *mode == DemoMode::PatternGraph {
+        PATTERN_CAPTURES.len()
     } else if *mode == DemoMode::DesignGraph {
         5
     } else if *mode == DemoMode::Catalog {
@@ -299,6 +345,15 @@ fn demo_tick(
             (KeyCode::F3, "detail3d-rain"),
             (KeyCode::F3, "detail-return"),
         ][cap.phase]
+    } else if *mode == DemoMode::PatternGraph {
+        (
+            if cap.phase == 17 {
+                KeyCode::F3
+            } else {
+                KeyCode::F2
+            },
+            PATTERN_CAPTURES[cap.phase],
+        )
     } else if *mode == DemoMode::DesignGraph {
         [
             (KeyCode::F2, "graph"),
@@ -357,7 +412,18 @@ fn demo_tick(
             editor.doc.active,
             visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
         );
-        if *mode == DemoMode::DesignGraph {
+        if *mode == DemoMode::PatternGraph {
+            if let Err(error) = visual::pattern_capture_phase(
+                &mut editor,
+                &mut state,
+                cap.phase,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            ) {
+                eprintln!("Ошибка узора: {error}");
+                exit.write(AppExit::error());
+                return;
+            }
+        } else if *mode == DemoMode::DesignGraph {
             if let Err(error) = visual::design_capture_phase(
                 &mut editor,
                 &mut state,
@@ -414,7 +480,8 @@ fn demo_tick(
         state.detail_3d = (*mode == DemoMode::Visual && matches!(cap.phase, 3 | 4 | 6 | 7))
             || (*mode == DemoMode::Site && cap.phase == 3)
             || (dense && matches!(cap.phase, 2..=4))
-            || (*mode == DemoMode::DesignGraph && cap.phase == 4);
+            || (*mode == DemoMode::DesignGraph && cap.phase == 4)
+            || (*mode == DemoMode::PatternGraph && cap.phase == 17);
         if dense {
             state.detail_focus = None;
             state.detail_focus_epoch = state.detail_focus_epoch.wrapping_add(1);
@@ -474,7 +541,10 @@ fn demo_tick(
                 "Плотный участок · растения и площадные покрытия из единого проекта".into();
         } else if *mode == DemoMode::Site {
             editor.status = "DWG → рельеф → дорожка и реальные растения · единый проект".into();
-        } else if !matches!(*mode, DemoMode::Sources | DemoMode::Dwg) {
+        } else if !matches!(
+            *mode,
+            DemoMode::Sources | DemoMode::Dwg | DemoMode::PatternGraph
+        ) {
             editor.status = "Общий проект · сохранение и чтение проверены".into();
         }
     }

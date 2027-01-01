@@ -4330,6 +4330,7 @@ version = "0.1.0"
 dependencies = [
  "acadrust",
  "base64 0.22.1",
+ "geo",
  "geometry",
  "procedural",
  "serde",
@@ -5085,6 +5086,8 @@ dependencies = [
 name = "terrain"
 version = "0.1.0"
 dependencies = [
+ "earcutr",
+ "geo",
  "geometry",
  "serde",
  "spade",

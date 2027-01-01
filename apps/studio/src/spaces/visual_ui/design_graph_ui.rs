@@ -2,7 +2,7 @@
 //! same graph-editor actions as the document and its undo/redo history.
 use super::*;
 use crate::spaces::graph_editor::{self as graph, Choice, Edit, NodeType};
-use project::design_graph::{GraphNode, GraphPort, GraphTerrain};
+use project::design_graph::{GraphNode, GraphNodeKind, GraphPort, GraphPreview, GraphTerrain};
 
 const EDGE: Color = Color::srgb(0.62, 0.62, 0.62);
 const CARD_BG: Color = Color::srgb(0.07, 0.07, 0.07);
@@ -25,7 +25,7 @@ fn fitted(s: &str, max: usize) -> String {
 }
 
 fn is_result(port: GraphPort) -> bool {
-    matches!(port, GraphPort::Plants | GraphPort::Paving)
+    graph::is_result(port)
 }
 
 fn choice_label(choice: Choice) -> &'static str {
@@ -472,19 +472,71 @@ fn selected_node_panel(
         );
         y += 35.;
     }
-    for param in graph::node_params(&node.kind) {
-        if let Some(value) = graph::param_value(&node.kind, param) {
-            let label = format!("{}: {}", graph::param_label(param), value);
+    if let Some(title) = graph::pattern_label(&node.kind) {
+        btn(
+            p,
+            parent,
+            w,
+            y,
+            &format!("Узор: {title} ›"),
+            Edit::PatternGallery(true),
+            false,
+        );
+        y += 35.;
+        if let GraphNodeKind::PathPattern { safe_boundary, .. } = &node.kind {
             btn(
                 p,
                 parent,
                 w,
                 y,
-                &fitted(&label, 36),
-                Edit::Parameter(param),
-                false,
+                if *safe_boundary {
+                    "Отступ осей: на ширину ✓"
+                } else {
+                    "Отступ осей: нет"
+                },
+                Edit::BoundarySetback(!*safe_boundary),
+                *safe_boundary,
             );
             y += 35.;
+        }
+        let params = graph::node_params(&node.kind);
+        let half = (w - 34.) * 0.5;
+        for (i, param) in params.iter().copied().enumerate() {
+            if let Some(value) = graph::param_value(&node.kind, param) {
+                let name = match param {
+                    graph::Param::Seed => "Зерно",
+                    graph::Param::Jitter => "Разброс",
+                    graph::Param::Resolution => "Сетка",
+                    _ => graph::param_label_for(&node.kind, param),
+                };
+                p.button(
+                    parent,
+                    14. + (i % 2) as f32 * (half + 6.),
+                    y + (i / 2) as f32 * 34.,
+                    half,
+                    30.,
+                    &fitted(&format!("{name}: {value}"), 19),
+                    action(Edit::Parameter(param)),
+                    false,
+                );
+            }
+        }
+        y += params.len().div_ceil(2) as f32 * 34.;
+    } else {
+        for param in graph::node_params(&node.kind) {
+            if let Some(value) = graph::param_value(&node.kind, param) {
+                let label = format!("{}: {}", graph::param_label(param), value);
+                btn(
+                    p,
+                    parent,
+                    w,
+                    y,
+                    &fitted(&label, 36),
+                    Edit::Parameter(param),
+                    false,
+                );
+                y += 35.;
+            }
         }
     }
     pair(
@@ -585,6 +637,8 @@ fn selected_node_panel(
                 "защищён"
             } else if record.protected(m) {
                 "ручные правки"
+            } else if record.has_dependents(m) {
+                "связанный источник"
             } else {
                 "защитить"
             }
@@ -641,9 +695,17 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
         false,
     );
     if let Some(edit) = &s.editing
-        && let TextKind::GraphParam(_, param) = edit.kind
+        && let TextKind::GraphParam(id, param) = edit.kind
     {
-        label(p, parent, w, 53., graph::param_label(param));
+        label(
+            p,
+            parent,
+            w,
+            53.,
+            g.node(id).map_or(graph::param_label(param), |node| {
+                graph::param_label_for(&node.kind, param)
+            }),
+        );
         let region = p.panel(parent, bounds(14., 82., w - 28., 85.), BG, true);
         p.text(
             region,
@@ -714,14 +776,7 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
                 GraphTerrain::FlatDatum => "Плоская отметка · без рельефа",
             },
         );
-        let summary = if let Some(paving) = &preview.paving {
-            format!(
-                "Покрытие: {:.2} м² · {:.3} м³",
-                paving.area_m2, paving.volume_m3
-            )
-        } else {
-            format!("Точки посадки: {}", preview.plants.len())
-        };
+        let summary = preview_summary(model, preview);
         p.text(parent, 14., 164., w - 28., 26., summary, 15., LIGHT);
         p.block(parent, 14., 197., w - 28., 1., EDGE);
         let diff = &preview.diff;
@@ -773,6 +828,85 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
             Edit::ClearPreview,
             false,
         );
+        return;
+    }
+    if state.pattern_gallery {
+        let selected = state.selected.and_then(|id| g.node(id));
+        p.text(
+            parent,
+            14.,
+            88.,
+            w - 28.,
+            27.,
+            "Библиотека узоров",
+            20.,
+            LIGHT,
+        );
+        btn(
+            p,
+            parent,
+            w,
+            121.,
+            "‹ Назад к параметрам",
+            Edit::PatternGallery(false),
+            false,
+        );
+        let half = (w - 34.) * 0.5;
+        if let Some(node) = selected {
+            match &node.kind {
+                GraphNodeKind::ZonePattern { pattern, .. } => {
+                    p.text(
+                        parent,
+                        14.,
+                        159.,
+                        w - 28.,
+                        44.,
+                        "ЗАМКНУТЫЕ ЗОНЫ · реальное деление исходного контура",
+                        13.,
+                        MUTE,
+                    );
+                    for (i, kind) in graph::ZONE_PATTERNS.into_iter().enumerate() {
+                        p.button(
+                            parent,
+                            14. + (i % 2) as f32 * (half + 6.),
+                            211. + (i / 2) as f32 * 38.,
+                            half,
+                            32.,
+                            graph::zone_label(kind),
+                            action(Edit::ZoneAlgorithm(kind)),
+                            kind == *pattern,
+                        );
+                    }
+                    p.text(parent,14.,342.,w-28.,80.,"Каждая часть — отдельная зона. Её можно выбрать как контур посадки или покрытия, редактировать и связать с каталогом.",13.,MUTE);
+                }
+                GraphNodeKind::PathPattern { pattern, .. } => {
+                    p.text(
+                        parent,
+                        14.,
+                        159.,
+                        w - 28.,
+                        44.,
+                        "СЕТИ ДОРОЖЕК · оси, обрезанные исходной границей",
+                        13.,
+                        MUTE,
+                    );
+                    for (i, kind) in graph::PATH_PATTERNS.into_iter().enumerate() {
+                        p.button(
+                            parent,
+                            14. + (i % 2) as f32 * (half + 6.),
+                            211. + (i / 2) as f32 * 38.,
+                            half,
+                            32.,
+                            graph::path_label(kind),
+                            action(Edit::PathAlgorithm(kind)),
+                            kind == *pattern,
+                        );
+                    }
+                    p.text(parent,14.,407.,w-28.,58.,"Геометрия осей и ширина сохраняются как объекты. Открытая линия не превращается в фиктивную зону.",12.,MUTE);
+                }
+                _ => {}
+            }
+        }
         return;
     }
     if let Some(choice) = state.picker {
@@ -860,7 +994,7 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
                 false,
             );
         }
-        p.text(parent,14.,359.,w-28.,88.,"Входы и выходы имеют тип. Например, контур → поле → посадка; каталог растений подключается ко второму входу посадки.",13.,MUTE);
+        p.text(parent,14.,397.,w-28.,88.,"Контур → узор зон или дорожек. Для посадок: контур → поле → посадка; каталог подключается ко второму входу.",13.,MUTE);
         return;
     }
     if let Some(node) = state
@@ -899,6 +1033,35 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
     }
 }
 
+fn preview_summary(model: &Project, preview: &GraphPreview) -> String {
+    match model
+        .design_graph()
+        .node(preview.output)
+        .map(|n| n.kind.output())
+    {
+        Some(GraphPort::Zones) => format!(
+            "Зоны: {} · {:.2} м²",
+            preview.zones.len(),
+            preview.zones.iter().map(|z| z.area_m2).sum::<f64>()
+        ),
+        Some(GraphPort::Paths) => format!(
+            "Дорожки: {} · {:.1} м",
+            preview.paths.len(),
+            preview.paths.iter().map(|v| v.length_m).sum::<f64>()
+        ),
+        _ => {
+            if let Some(paving) = &preview.paving {
+                format!(
+                    "Покрытие: {:.2} м² · {:.3} м³",
+                    paving.area_m2, paving.volume_m3
+                )
+            } else {
+                format!("Точки посадки: {}", preview.plants.len())
+            }
+        }
+    }
+}
+
 /// Draw only revision-pinned, exact evaluation results. Markers show planting
 /// coordinates, not canopy footprints, and no real Artifact is drawn here.
 pub(super) fn draw_preview(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2) {
@@ -918,6 +1081,32 @@ pub(super) fn draw_preview(p: &mut Painter, parent: Entity, e: &Editor, s: &Stat
             .collect::<Vec<_>>();
         p.fill_polygon(parent, &points, size, Color::srgba(1., 1., 1., 0.12));
         p.outline(parent, &points, true, 2.4, LIGHT);
+    }
+    for (i, zone) in preview.zones.iter().enumerate() {
+        let points = zone
+            .vertices
+            .iter()
+            .map(|&pt| local(pt))
+            .collect::<Vec<_>>();
+        p.fill_polygon(
+            parent,
+            &points,
+            size,
+            Color::srgba(1., 1., 1., if i % 2 == 0 { 0.10 } else { 0.18 }),
+        );
+        p.outline(parent, &points, true, 1.5, LIGHT);
+    }
+    for path in &preview.paths {
+        let points = path.points.iter().map(|&pt| local(pt)).collect::<Vec<_>>();
+        let zoom = s.view(e.doc.active).zoom;
+        p.outline(
+            parent,
+            &points,
+            false,
+            (path.width_m as f32 * zoom).clamp(1., 90.),
+            Color::srgba(1., 1., 1., 0.17),
+        );
+        p.outline(parent, &points, false, 1.5, LIGHT);
     }
     for plant in &preview.plants {
         let xy = local(plant.at);
@@ -943,11 +1132,7 @@ pub(super) fn draw_preview(p: &mut Painter, parent: Entity, e: &Editor, s: &Stat
         26.,
         w - 20.,
         18.,
-        if preview.paving.is_some() {
-            "Точный контур покрытия".into()
-        } else {
-            format!("Точки посадки: {}", preview.plants.len())
-        },
+        preview_summary(model, preview),
         12.,
         MUTE,
     );

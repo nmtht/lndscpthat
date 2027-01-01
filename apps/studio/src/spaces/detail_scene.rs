@@ -809,13 +809,15 @@ fn objects(project: &Project) -> Vec<DetailObject> {
 }
 fn extents(
     objects: &[DetailObject],
+    paths: &[(EntityId, PathDesign)],
     selected: Option<EntityId>,
     anchor: Point2,
     terrain: &TerrainFrame,
 ) -> (Vec3, f32) {
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
-    let selected_exists = objects.iter().any(|o| Some(o.id()) == selected);
+    let selected_exists = objects.iter().any(|o| Some(o.id()) == selected)
+        || paths.iter().any(|(id, _)| Some(*id) == selected);
     for o in objects
         .iter()
         .filter(|o| !selected_exists || Some(o.id()) == selected)
@@ -848,6 +850,18 @@ fn extents(
                     lo = lo.min(a);
                     hi = hi.max(a + Vec3::Y * height);
                 }
+            }
+        }
+    }
+    for (_, path) in paths
+        .iter()
+        .filter(|(id, _)| !selected_exists || Some(*id) == selected)
+    {
+        let half = Vec3::new(path.width as f32 * 0.5, 0., path.width as f32 * 0.5);
+        for pt in &path.axis {
+            if let Some(a) = terrain.position(*pt, anchor).map(|v| v.as_vec3()) {
+                lo = lo.min(a - half);
+                hi = hi.max(a + half);
             }
         }
     }
@@ -1151,23 +1165,7 @@ pub(super) fn update(
             cache.terrain_source = terrain_source.cloned();
             terrain_changed = true;
         }
-        let paths = e
-            .doc
-            .model
-            .site()
-            .into_iter()
-            .flat_map(|site| site.paths.iter())
-            .filter_map(|path| match &e.doc.model.get(path.entity)?.shape {
-                Shape::Polyline { vertices } => Some((
-                    path.entity,
-                    PathDesign {
-                        axis: vertices.clone(),
-                        width: path.width,
-                    },
-                )),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+        let paths = e.doc.model.all_path_designs();
         paths_changed = paths != cache.paths;
         if paths_changed {
             cache.paths = paths;
@@ -1176,6 +1174,7 @@ pub(super) fn update(
     let focus_changed = entering
         || !cache.valid
         || terrain_changed
+        || (paths_changed && cache.objects.is_empty())
         || cache.focus_id != state.detail_focus
         || cache.focus_epoch != state.detail_focus_epoch;
     let old_anchor = cache.anchor;
@@ -1199,8 +1198,20 @@ pub(super) fn update(
                     .or_else(|| cache.objects.first())
                     .and_then(|o| o.points().first().copied())
             })
+            .or_else(|| {
+                cache
+                    .paths
+                    .first()
+                    .and_then(|(_, p)| p.axis.first().copied())
+            })
             .unwrap_or(e.doc.model.frame().origin);
-        let (focus, radius) = extents(&cache.objects, state.detail_focus, anchor, &cache.terrain);
+        let (focus, radius) = extents(
+            &cache.objects,
+            &cache.paths,
+            state.detail_focus,
+            anchor,
+            &cache.terrain,
+        );
         cache.anchor = anchor;
         cache.focus = focus;
         cache.radius = radius;
@@ -1363,7 +1374,7 @@ pub(super) fn update(
                 warn!("Unable to render authoritative terrain mesh; no flat replacement");
             }
         } else {
-            let (center, radius) = extents(&cache.objects, None, anchor, &terrain);
+            let (center, radius) = extents(&cache.objects, &cache.paths, None, anchor, &terrain);
             let size = (radius * 8.).clamp(130., 2000.);
             commands.spawn((
                 Name::new("No survey / horizontal reference datum"),
@@ -1383,8 +1394,19 @@ pub(super) fn update(
                 path_color,
                 0.91,
             ));
+            let mut omitted_paths = 0;
             for (id, path) in &cache.paths {
-                if let Some(mesh) = terrain.path_mesh(path, anchor) {
+                let (mesh, clipped) = if e.doc.model.concept_path(*id).is_some() {
+                    terrain.concept_path_mesh(path, anchor)
+                } else {
+                    (terrain.path_mesh(path, anchor), false)
+                };
+                if clipped {
+                    warn!(
+                        "Project path {id}: visual ribbon clipped to surveyed TIN extent; authoritative axis and width unchanged"
+                    );
+                }
+                if let Some(mesh) = mesh {
                     commands.spawn((
                         Name::new(format!("Project draped path {id}")),
                         DetailMesh,
@@ -1398,8 +1420,14 @@ pub(super) fn update(
                         Transform::IDENTITY,
                         RenderLayers::layer(LAYER),
                     ));
+                } else {
+                    omitted_paths += 1;
+                    warn!(
+                        "Project path {id}: no valid visual ribbon in actual TIN/datum; document unchanged"
+                    );
                 }
             }
+            cache.omitted += omitted_paths;
         }
         let puddles = wet_path::spawn(
             &mut commands,
@@ -1718,7 +1746,7 @@ pub(super) fn verify_project_render(
     }
     let mut terrain_triangles = 0usize;
     let mut path_triangles = 0usize;
-    if let Some(tin) = &projection.terrain.tin {
+    if projection.terrain.tin.is_some() {
         let (transform, mesh) = ground
             .single()
             .expect("one actual authoritative terrain renderer");
@@ -1745,74 +1773,6 @@ pub(super) fn verify_project_render(
                 );
             }
         }
-        // Check emitted path geometry, not just source-path count or its
-        // lateral stations. Interior samples prove no ridge breaks the ribbon.
-        let site = e.doc.model.site().expect("rendered site TIN");
-        let mut seen = std::collections::BTreeSet::new();
-        for (part, transform, mesh) in &paths {
-            assert!(seen.insert(part.0), "duplicate rendered path");
-            assert_eq!(*transform, Transform::IDENTITY);
-            let authored = site
-                .paths
-                .iter()
-                .find(|p| p.entity == part.0)
-                .expect("unmanaged path mesh");
-            let Shape::Polyline { vertices } = &e.doc.model.get(part.0).expect("path axis").shape
-            else {
-                panic!("path axis is not polyline")
-            };
-            let original = terrain::drape_path(
-                tin,
-                &PathDesign {
-                    axis: vertices.clone(),
-                    width: authored.width,
-                },
-                0.75,
-            )
-            .expect("canonical path ribbon");
-            let expected = original
-                .triangles
-                .iter()
-                .map(|ix| {
-                    let [a, b, c] = ix.map(|i| original.vertices[i].at);
-                    ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5
-                })
-                .sum::<f64>();
-            let Some(VertexAttributeValues::Float32x3(positions)) = meshes
-                .get(&mesh.0)
-                .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
-            else {
-                panic!("path mesh positions absent")
-            };
-            let mut area = 0.;
-            for tri in positions.as_chunks::<3>().0 {
-                let t = tri.map(|p| DVec3::from_array(p.map(f64::from)));
-                path_triangles += 1;
-                area += ((t[1].x - t[0].x) * (t[2].z - t[0].z)
-                    - (t[1].z - t[0].z) * (t[2].x - t[0].x))
-                    .abs()
-                    * 0.5;
-                for p in [
-                    (t[0] + t[1] + t[2]) / 3.,
-                    (t[0] + t[1]) * 0.5,
-                    (t[1] + t[2]) * 0.5,
-                    (t[2] + t[0]) * 0.5,
-                ] {
-                    let world = projection.anchor.offset(p.x, -p.z);
-                    if let Some(h) = projection.terrain.elevation(world) {
-                        assert!(
-                            (p.y - h - 0.025).abs() < 0.002,
-                            "path ribbon intersects surveyed terrain at {world:?}"
-                        );
-                    }
-                }
-            }
-            assert!(
-                (area - expected).abs() < 0.0001 * expected.max(1.),
-                "rendered path footprint has holes"
-            );
-        }
-        assert_eq!(seen.len(), site.paths.len(), "missing authored path mesh");
         for (part, transform, mesh) in &paving {
             assert_eq!(*transform, Transform::IDENTITY);
             let Some(VertexAttributeValues::Float32x3(positions)) = meshes
@@ -1835,6 +1795,97 @@ pub(super) fn verify_project_render(
                 }
             }
         }
+    }
+    // Verify all real native/legacy path meshes, including the unsurveyed
+    // flat datum. Legacy surveyed ribbons must retain their full exact area.
+    // Native paths may have a surveyed visual intersection at an outer edge.
+    let authored_paths = e.doc.model.all_path_designs();
+    let mut seen = std::collections::BTreeSet::new();
+    for (part, transform, mesh) in &paths {
+        assert!(seen.insert(part.0), "duplicate rendered path");
+        assert_eq!(*transform, Transform::IDENTITY);
+        let (_, authored) = authored_paths
+            .iter()
+            .find(|(id, _)| *id == part.0)
+            .expect("unmanaged path mesh");
+        let triangles = if e.doc.model.concept_path(part.0).is_some() {
+            terrain::native_path_triangles(authored)
+                .expect("canonical unioned native path footprint")
+        } else {
+            let original =
+                terrain::path_ribbon(authored, 0.75).expect("canonical legacy path ribbon");
+            original
+                .triangles
+                .iter()
+                .map(|indices| indices.map(|i| original.vertices[i].at))
+                .collect()
+        };
+        let expected = triangles
+            .iter()
+            .map(|[a, b, c]| ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5)
+            .sum::<f64>();
+        let Some(VertexAttributeValues::Float32x3(positions)) = meshes
+            .get(&mesh.0)
+            .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+        else {
+            panic!("path mesh positions absent")
+        };
+        let mut area = 0.;
+        for tri in positions.as_chunks::<3>().0 {
+            let t = tri.map(|p| DVec3::from_array(p.map(f64::from)));
+            path_triangles += 1;
+            area += ((t[1].x - t[0].x) * (t[2].z - t[0].z) - (t[1].z - t[0].z) * (t[2].x - t[0].x))
+                .abs()
+                * 0.5;
+            for p in [
+                (t[0] + t[1] + t[2]) / 3.,
+                (t[0] + t[1]) * 0.5,
+                (t[1] + t[2]) * 0.5,
+                (t[2] + t[0]) * 0.5,
+            ] {
+                let world = projection.anchor.offset(p.x, -p.z);
+                if let Some(h) = projection.terrain.elevation(world) {
+                    assert!(
+                        (p.y - h - 0.025).abs() < 0.002,
+                        "path ribbon intersects terrain at {world:?}"
+                    );
+                }
+            }
+        }
+        let clipped = projection.terrain.tin.is_some()
+            && e.doc.model.concept_path(part.0).is_some()
+            && projection
+                .terrain
+                .concept_path_mesh(authored, projection.anchor)
+                .1;
+        if clipped {
+            assert!(
+                area > 0. && area <= expected + 0.0001 * expected.max(1.),
+                "invalid clipped path area"
+            );
+        } else {
+            assert!(
+                (area - expected).abs() < 0.0001 * expected.max(1.),
+                "rendered path footprint has holes"
+            );
+        }
+    }
+    for (id, path) in &authored_paths {
+        let visible = if e.doc.model.concept_path(*id).is_some() {
+            projection
+                .terrain
+                .concept_path_mesh(path, projection.anchor)
+                .0
+                .is_some()
+        } else {
+            // Preserve original surveyed QA: a valid legacy path must render.
+            true
+        };
+        assert_eq!(
+            seen.contains(id),
+            visible,
+            "missing authored path mesh {id}"
+        );
     }
     // Deciduous leaf groups are the seasonal parts: evergreen needles are
     // independently visible and never confused with winter leaf loss.
@@ -1863,7 +1914,7 @@ pub(super) fn verify_project_render(
         assert_eq!(visible_cover, 0);
     }
     println!(
-        "Actual project path mesh QA: {} source path meshes, {path_triangles} exact clipped triangles; unchanged ribbon area and +25mm TIN interior offsets",
+        "Actual project path mesh QA: {} source path meshes, {path_triangles} exact ribbon triangles; +25mm surveyed/flat datum offsets",
         paths.iter().count()
     );
     println!(

@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use project::{
     Artifact, EntityId, Project,
     design_graph::{DesignGraph, GraphNode, GraphNodeKind, GraphPort, GraphPreview, NodeId},
+    design_patterns::{PathPattern, PatternOptions, ZonePattern},
 };
 pub(super) const CARD_W: f32 = 208.;
 pub(super) const PORT_STEP: f32 = 28.;
@@ -22,6 +23,7 @@ pub(super) struct State {
     pub pending: Option<NodeId>,
     pub adding: bool,
     pub picker: Option<Choice>,
+    pub pattern_gallery: bool,
     pub list_start: usize,
     pub pan: Vec2,
     pub zoom: f32,
@@ -39,6 +41,7 @@ impl Default for State {
             pending: None,
             adding: false,
             picker: None,
+            pattern_gallery: false,
             list_start: 0,
             pan: Vec2::new(20., 20.),
             zoom: 1.,
@@ -49,8 +52,14 @@ impl Default for State {
         }
     }
 }
+pub(super) fn is_result(port: GraphPort) -> bool {
+    matches!(
+        port,
+        GraphPort::Plants | GraphPort::Paving | GraphPort::Zones | GraphPort::Paths
+    )
+}
 fn output_kind(k: &GraphNodeKind) -> bool {
-    matches!(k.output(), GraphPort::Plants | GraphPort::Paving)
+    is_result(k.output())
 }
 impl State {
     pub fn prune(&mut self, p: &Project) {
@@ -83,6 +92,7 @@ impl State {
             self.selected = Some(id);
             self.adding = false;
             self.picker = None;
+            self.pattern_gallery = false;
             if output_kind(&n.kind) {
                 self.output = Some(id);
                 self.lock_start = 0;
@@ -119,6 +129,7 @@ impl State {
     }
     pub fn press(&mut self, g: &DesignGraph, at: Vec2) {
         self.picker = None;
+        self.pattern_gallery = false;
         self.adding = false;
         self.drag = None;
         if let Some(n) = g
@@ -203,9 +214,11 @@ pub(super) enum NodeType {
     Planting,
     PavingCatalog,
     PavingLayout,
+    ZonePattern,
+    PathPattern,
 }
 impl NodeType {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Contour,
         Self::Axis,
         Self::PathExclusion,
@@ -216,6 +229,8 @@ impl NodeType {
         Self::Planting,
         Self::PavingCatalog,
         Self::PavingLayout,
+        Self::ZonePattern,
+        Self::PathPattern,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -229,6 +244,8 @@ impl NodeType {
             Self::Planting => "Посадка · выход",
             Self::PavingCatalog => "Конструкция каталога",
             Self::PavingLayout => "Мощение · выход",
+            Self::ZonePattern => "Узор зон",
+            Self::PathPattern => "Узор дорожек",
         }
     }
     pub fn kind(self, selected: Option<EntityId>, p: &Project) -> GraphNodeKind {
@@ -238,10 +255,7 @@ impl NodeType {
                     .filter(|id| matches!(p.record(*id), Some(Artifact::Surface { .. }))),
             },
             Self::Axis => GraphNodeKind::Axis {
-                path: selected.filter(|id| {
-                    p.site()
-                        .is_some_and(|s| s.paths.iter().any(|v| v.entity == *id))
-                }),
+                path: selected.filter(|id| p.path_design(*id).is_some()),
             },
             Self::PathExclusion => GraphNodeKind::PathExclusion { clearance_m: 1. },
             Self::Field => GraphNodeKind::Field {
@@ -258,10 +272,23 @@ impl NodeType {
             Self::Planting => GraphNodeKind::Planting,
             Self::PavingCatalog => GraphNodeKind::PavingCatalog { catalog: None },
             Self::PavingLayout => GraphNodeKind::PavingLayout,
+            Self::ZonePattern => GraphNodeKind::ZonePattern {
+                pattern: ZonePattern::Voronoi,
+                options: PatternOptions::default(),
+            },
+            Self::PathPattern => GraphNodeKind::PathPattern {
+                pattern: PathPattern::Voronoi,
+                options: PatternOptions::default(),
+                width_m: 1.2,
+                safe_boundary: false,
+            },
         }
     }
 }
 pub(super) fn node_label(k: &GraphNodeKind) -> &'static str {
+    if let Some(name) = pattern_label(k) {
+        return name;
+    }
     match k {
         GraphNodeKind::Contour { .. } => NodeType::Contour,
         GraphNodeKind::Axis { .. } => NodeType::Axis,
@@ -273,6 +300,8 @@ pub(super) fn node_label(k: &GraphNodeKind) -> &'static str {
         GraphNodeKind::Planting => NodeType::Planting,
         GraphNodeKind::PavingCatalog { .. } => NodeType::PavingCatalog,
         GraphNodeKind::PavingLayout => NodeType::PavingLayout,
+        GraphNodeKind::ZonePattern { .. } => NodeType::ZonePattern,
+        GraphNodeKind::PathPattern { .. } => NodeType::PathPattern,
     }
     .label()
 }
@@ -286,6 +315,8 @@ pub(super) fn port_label(p: GraphPort) -> &'static str {
         GraphPort::PavingStyle => "Состав",
         GraphPort::Plants => "Посадки",
         GraphPort::Paving => "Мощение",
+        GraphPort::Zones => "Зоны",
+        GraphPort::Paths => "Дорожки",
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,6 +333,12 @@ pub(super) enum Param {
     Density,
     Clearance,
     Weight,
+    Angle,
+    ModeX,
+    ModeY,
+    Resolution,
+    Jitter,
+    Width,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Edit {
@@ -317,6 +354,10 @@ pub(super) enum Edit {
     Delete,
     Duplicate,
     Parameter(Param),
+    PatternGallery(bool),
+    ZoneAlgorithm(ZonePattern),
+    PathAlgorithm(PathPattern),
+    BoundarySetback(bool),
     Pick(Choice),
     Choose(EntityId),
     ListStep(i32),
@@ -335,6 +376,93 @@ pub(super) fn param_label(p: Param) -> &'static str {
         Param::Density => "Заполнение 0–1",
         Param::Clearance => "Отступ от края, м",
         Param::Weight => "Доля второго 0–1",
+        Param::Angle => "Угол, °",
+        Param::ModeX => "Мода X",
+        Param::ModeY => "Мода Y",
+        Param::Resolution => "Разрешение",
+        Param::Jitter => "Разброс 0–1",
+        Param::Width => "Ширина, м",
+    }
+}
+pub(super) const ZONE_PATTERNS: [ZonePattern; 5] = [
+    ZonePattern::Voronoi,
+    ZonePattern::Hexagonal,
+    ZonePattern::Rectangular,
+    ZonePattern::Staggered,
+    ZonePattern::Triangular,
+];
+pub(super) const PATH_PATTERNS: [PathPattern; 9] = [
+    PathPattern::Voronoi,
+    PathPattern::Hexagonal,
+    PathPattern::Triangular,
+    PathPattern::Chladni,
+    PathPattern::Noise,
+    PathPattern::Wave,
+    PathPattern::Radial,
+    PathPattern::Concentric,
+    PathPattern::Branching,
+];
+pub(super) fn zone_label(p: ZonePattern) -> &'static str {
+    match p {
+        ZonePattern::Voronoi => "Зоны Вороного",
+        ZonePattern::Hexagonal => "Соты",
+        ZonePattern::Rectangular => "Квадратная сетка",
+        ZonePattern::Staggered => "Кирпичная сетка",
+        ZonePattern::Triangular => "Треугольники",
+    }
+}
+pub(super) fn path_label(p: PathPattern) -> &'static str {
+    match p {
+        PathPattern::Voronoi => "Рёбра Вороного",
+        PathPattern::Hexagonal => "Сеть сот",
+        PathPattern::Triangular => "Треугольная сеть",
+        PathPattern::Chladni => "Фигуры Хладни",
+        PathPattern::Noise => "Линии шума",
+        PathPattern::Wave => "Волны",
+        PathPattern::Radial => "Лучи",
+        PathPattern::Concentric => "Кольца",
+        PathPattern::Branching => "Ветвление",
+    }
+}
+pub(super) fn pattern_label(k: &GraphNodeKind) -> Option<&'static str> {
+    match k {
+        GraphNodeKind::ZonePattern { pattern, .. } => Some(zone_label(*pattern)),
+        GraphNodeKind::PathPattern { pattern, .. } => Some(path_label(*pattern)),
+        _ => None,
+    }
+}
+fn options(k: &GraphNodeKind) -> Option<&PatternOptions> {
+    match k {
+        GraphNodeKind::ZonePattern { options, .. } | GraphNodeKind::PathPattern { options, .. } => {
+            Some(options)
+        }
+        _ => None,
+    }
+}
+pub(super) fn param_label_for(k: &GraphNodeKind, p: Param) -> &'static str {
+    match (k, p) {
+        (
+            GraphNodeKind::PathPattern {
+                pattern: PathPattern::Radial,
+                ..
+            },
+            Param::ModeX,
+        ) => "Число лучей",
+        (
+            GraphNodeKind::PathPattern {
+                pattern: PathPattern::Branching,
+                ..
+            },
+            Param::ModeX,
+        ) => "Глубина",
+        (
+            GraphNodeKind::PathPattern {
+                pattern: PathPattern::Wave,
+                ..
+            },
+            Param::ModeY,
+        ) => "Частота",
+        _ => param_label(p),
     }
 }
 pub(super) fn node_params(k: &GraphNodeKind) -> Vec<Param> {
@@ -342,10 +470,68 @@ pub(super) fn node_params(k: &GraphNodeKind) -> Vec<Param> {
         GraphNodeKind::Field { .. } => vec![Param::Seed, Param::Spacing, Param::Density],
         GraphNodeKind::PathExclusion { .. } => vec![Param::Clearance],
         GraphNodeKind::Mix { .. } => vec![Param::Seed, Param::Weight],
+        GraphNodeKind::ZonePattern { pattern, .. } => {
+            if *pattern == ZonePattern::Voronoi {
+                vec![Param::Spacing, Param::Angle, Param::Seed, Param::Jitter]
+            } else {
+                vec![Param::Spacing, Param::Angle]
+            }
+        }
+        GraphNodeKind::PathPattern { pattern, .. } => {
+            let mut params = match pattern {
+                PathPattern::Voronoi => {
+                    vec![Param::Spacing, Param::Angle, Param::Seed, Param::Jitter]
+                }
+                PathPattern::Chladni => {
+                    vec![Param::Angle, Param::ModeX, Param::ModeY, Param::Resolution]
+                }
+                PathPattern::Noise => {
+                    vec![Param::Spacing, Param::Angle, Param::Seed, Param::Resolution]
+                }
+                PathPattern::Wave => vec![
+                    Param::Spacing,
+                    Param::Angle,
+                    Param::Seed,
+                    Param::ModeY,
+                    Param::Resolution,
+                ],
+                PathPattern::Radial => vec![Param::Angle, Param::ModeX],
+                PathPattern::Concentric => vec![Param::Spacing, Param::Angle, Param::Resolution],
+                PathPattern::Branching => vec![
+                    Param::Spacing,
+                    Param::Angle,
+                    Param::Seed,
+                    Param::ModeX,
+                    Param::Jitter,
+                ],
+                _ => vec![Param::Spacing, Param::Angle],
+            };
+            params.push(Param::Width);
+            params
+        }
         _ => vec![],
     }
 }
 pub(super) fn param_value(k: &GraphNodeKind, p: Param) -> Option<String> {
+    if let Some(o) = options(k) {
+        return match p {
+            Param::Seed => Some(o.seed.to_string()),
+            Param::Spacing => Some(o.spacing_m.to_string()),
+            Param::Angle => Some(o.angle_deg.to_string()),
+            Param::ModeX => Some(o.mode_x.to_string()),
+            Param::ModeY => Some(o.mode_y.to_string()),
+            Param::Resolution => Some(o.resolution.to_string()),
+            Param::Jitter => Some(o.jitter.to_string()),
+            Param::Width => {
+                if let GraphNodeKind::PathPattern { width_m, .. } = k {
+                    Some(width_m.to_string())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+    }
     match (k, p) {
         (GraphNodeKind::Field { seed, .. } | GraphNodeKind::Mix { seed, .. }, Param::Seed) => {
             Some(seed.to_string())
@@ -373,6 +559,39 @@ pub(super) fn set_param(k: &GraphNodeKind, p: Param, value: &str) -> Result<Grap
             Ok(x)
         }
     };
+    if let GraphNodeKind::PathPattern { width_m, .. } = &mut next
+        && p == Param::Width
+    {
+        *width_m = f()?;
+        return Ok(next);
+    }
+    if let GraphNodeKind::ZonePattern { options, .. } | GraphNodeKind::PathPattern { options, .. } =
+        &mut next
+    {
+        let n = || {
+            value
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| "Введите целое положительное число")
+        };
+        match p {
+            Param::Seed => {
+                options.seed = value
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| "Зерно — целое неотрицательное число")?
+            }
+            Param::Spacing => options.spacing_m = f()?,
+            Param::Angle => options.angle_deg = f()?,
+            Param::ModeX => options.mode_x = n()?,
+            Param::ModeY => options.mode_y = n()?,
+            Param::Resolution => options.resolution = n()?,
+            Param::Jitter => options.jitter = f()?,
+            _ => return Err("Нет параметра у узла".into()),
+        }
+        options.validate()?;
+        return Ok(next);
+    }
     match (&mut next, p) {
         (GraphNodeKind::Field { seed, .. } | GraphNodeKind::Mix { seed, .. }, Param::Seed) => {
             *seed = value
@@ -409,17 +628,11 @@ pub(super) fn choice_value(k: &GraphNodeKind) -> Option<EntityId> {
 }
 pub(super) fn choice_entries(m: &Project, c: Choice) -> Vec<(EntityId, String)> {
     if c == Choice::Axis {
-        return m.site().map_or(vec![], |s| {
-            s.paths
-                .iter()
-                .map(|p| {
-                    (
-                        p.entity,
-                        format!("Дорожка №{} · {:.1} м", p.entity, p.width),
-                    )
-                })
-                .collect()
-        });
+        return m
+            .all_path_designs()
+            .into_iter()
+            .map(|(id, p)| (id, format!("Дорожка №{} · {:.1} м", id, p.width)))
+            .collect();
     }
     m.records()
         .iter()

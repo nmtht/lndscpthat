@@ -3,6 +3,9 @@
 //! Stable cell keys own only the records this graph created, never manual work.
 use super::*;
 use crate::catalog::{CatalogBinding, CatalogSnapshot};
+use crate::design_patterns::{
+    PathPattern, PatternOptions, ZonePattern, generate_paths, generate_zones,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use terrain::PathDesign;
 use vegetation::{PlantKind, ScatterSettings, scatter};
@@ -11,6 +14,7 @@ pub type NodeId = u64;
 const MAX_NODES: usize = 256;
 const MAX_CELLS: u64 = 50_000;
 const MAX_POINTS: usize = 5_000;
+const MAX_PATTERN_PIECES: usize = 2_048;
 const MAX_OWNED: usize = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +28,8 @@ pub enum GraphPort {
     PavingStyle,
     Plants,
     Paving,
+    Zones,
+    Paths,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,6 +62,21 @@ pub enum GraphNodeKind {
         catalog: Option<EntityId>,
     },
     PavingLayout,
+    ZonePattern {
+        pattern: ZonePattern,
+        options: PatternOptions,
+    },
+    PathPattern {
+        pattern: PathPattern,
+        options: PatternOptions,
+        width_m: f64,
+        /// Conservative axis setback from the source boundary; default false.
+        #[serde(default, skip_serializing_if = "is_false")]
+        safe_boundary: bool,
+    },
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 impl GraphNodeKind {
     pub fn output(&self) -> GraphPort {
@@ -68,6 +89,8 @@ impl GraphNodeKind {
             Self::Planting => GraphPort::Plants,
             Self::PavingCatalog { .. } => GraphPort::PavingStyle,
             Self::PavingLayout => GraphPort::Paving,
+            Self::ZonePattern { .. } => GraphPort::Zones,
+            Self::PathPattern { .. } => GraphPort::Paths,
         }
     }
     pub fn inputs(&self) -> &'static [GraphPort] {
@@ -78,6 +101,7 @@ impl GraphNodeKind {
             Self::Mix { .. } => &[GraphPort::PlantPalette, GraphPort::PlantPalette],
             Self::Planting => &[GraphPort::Field, GraphPort::PlantPalette],
             Self::PavingLayout => &[GraphPort::Region, GraphPort::PavingStyle],
+            Self::ZonePattern { .. } | Self::PathPattern { .. } => &[GraphPort::Region],
             _ => &[],
         }
     }
@@ -88,6 +112,10 @@ impl GraphNodeKind {
                 spacing_m, density, ..
             } => (1. ..=30.).contains(spacing_m) && (0. ..=1.).contains(density),
             Self::Mix { weight, .. } => (0. ..=1.).contains(weight),
+            Self::ZonePattern { options, .. } => options.validate().is_ok(),
+            Self::PathPattern {
+                options, width_m, ..
+            } => options.validate().is_ok() && ConceptPath::valid_width(*width_m),
             Self::Contour { surface } => *surface != Some(0),
             Self::Axis { path } => *path != Some(0),
             Self::PlantCatalog { catalog } | Self::PavingCatalog { catalog } => *catalog != Some(0),
@@ -108,6 +136,8 @@ pub struct GraphNode {
 pub enum GeneratedToken {
     Cell { spacing_bits: u64, x: i32, y: i32 },
     Paving,
+    Zone { pattern: ZonePattern, key: u64 },
+    Path { pattern: PathPattern, key: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -126,6 +156,7 @@ pub struct GeneratedRecord {
     pub key: GeneratedKey,
     pub object_id: EntityId,
     pub concept_id: Option<EntityId>,
+    /// Zero means this native Concept result has no L3 catalog binding.
     pub binding_id: EntityId,
     pub boundary_id: Option<EntityId>,
     pub active: bool,
@@ -135,7 +166,10 @@ pub struct GeneratedRecord {
 }
 impl GeneratedRecord {
     fn record_ids(&self) -> Vec<EntityId> {
-        let mut result = vec![self.object_id, self.binding_id];
+        let mut result = vec![self.object_id];
+        if self.binding_id != 0 {
+            result.push(self.binding_id);
+        }
         result.extend(self.concept_id);
         result
     }
@@ -149,6 +183,23 @@ impl GeneratedRecord {
             // or a custom note association protects its source from deletion.
             && self.concept_id.is_none_or(|symbol| !p.records().iter().any(|(id,a)|
                 *id != self.object_id && matches!(a,Artifact::Plant{plant} if plant.source_concept==symbol)))
+    }
+    /// A generated source reused by another object or graph node must never
+    /// disappear on regeneration; its compatible retained geometry may update.
+    pub fn has_dependents(&self, p: &Project) -> bool {
+        if !self.active {
+            return false;
+        }
+        match self.key.token {
+            GeneratedToken::Zone{..} => p.records().iter().any(|(_,a)|match a {
+                Artifact::Paving{paving}=>paving.source_surface==self.object_id,
+                Artifact::GroundCover{cover}=>cover.source_surface==self.object_id,
+                Artifact::Symbol{symbol}=>symbol.generation.as_ref().is_some_and(|g|g.mask==self.object_id),
+                _=>false,
+            }) || p.design_graph().nodes.iter().any(|n|matches!(&n.kind,GraphNodeKind::Contour{surface:Some(id)}if *id==self.object_id)),
+            GeneratedToken::Path{..}=>p.design_graph().nodes.iter().any(|n|matches!(&n.kind,GraphNodeKind::Axis{path:Some(id)}if *id==self.object_id||Some(*id)==self.boundary_id)),
+            _=>false,
+        }
     }
     pub fn protected(&self, p: &Project) -> bool {
         self.active && (self.locked || !self.unchanged(p))
@@ -172,6 +223,19 @@ impl Default for DesignGraph {
     }
 }
 impl DesignGraph {
+    pub(super) fn needs_v13(&self) -> bool {
+        self.nodes.iter().any(|n| {
+            matches!(
+                n.kind,
+                GraphNodeKind::ZonePattern { .. } | GraphNodeKind::PathPattern { .. }
+            )
+        }) || self.generated.iter().any(|r| {
+            matches!(
+                r.key.token,
+                GeneratedToken::Zone { .. } | GeneratedToken::Path { .. }
+            )
+        })
+    }
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty() && self.generated.is_empty()
     }
@@ -246,6 +310,8 @@ impl DesignGraph {
                         != match r.key.token {
                             GeneratedToken::Cell { .. } => GraphPort::Plants,
                             GeneratedToken::Paving => GraphPort::Paving,
+                            GeneratedToken::Zone { .. } => GraphPort::Zones,
+                            GeneratedToken::Path { .. } => GraphPort::Paths,
                         }
                 })
         }) {
@@ -336,46 +402,56 @@ impl DesignGraph {
         let mut keys = BTreeSet::new();
         let mut reserved = BTreeSet::new();
         for r in &self.generated {
+            let ids = r.record_ids();
             if !keys.insert(r.key)
                 || r.key.output == 0
                 || r.key.output >= self.next_id
                 || r.key.surface == 0
-                || r.expected.len() != r.record_ids().len()
+                || r.expected.len() != ids.len()
                 || r.expected_boundary.is_some() != r.boundary_id.is_some()
-                || r.expected_boundary.as_ref().is_some_and(|shape| {
-                    !matches!(shape, Shape::Polygon { .. }) || shape.validate().is_err()
-                })
-            {
-                return false;
-            }
-            let ids = r.record_ids();
-            if ids
-                .iter()
-                .chain(r.boundary_id.iter())
-                .any(|id| *id == 0 || *id >= file.next_id || !reserved.insert(*id))
-            {
-                return false;
-            }
-            if r.expected
-                .iter()
-                .map(|(id, _)| *id)
-                .collect::<BTreeSet<_>>()
-                != ids.iter().copied().collect()
+                || r.expected_boundary
+                    .as_ref()
+                    .is_some_and(|s| s.validate().is_err())
+                || ids
+                    .iter()
+                    .chain(r.boundary_id.iter())
+                    .any(|id| *id == 0 || *id >= file.next_id || !reserved.insert(*id))
+                || r.expected
+                    .iter()
+                    .map(|(id, _)| *id)
+                    .collect::<BTreeSet<_>>()
+                    != ids.iter().copied().collect()
             {
                 return false;
             }
             let expected = |id| r.expected.iter().find(|(i, _)| *i == id).map(|(_, a)| a);
+            let shape_matches = |shape: &Shape| match r.key.token {
+                GeneratedToken::Path { .. } => matches!(shape, Shape::Polyline { .. }),
+                GeneratedToken::Paving | GeneratedToken::Zone { .. } => {
+                    matches!(shape, Shape::Polygon { .. })
+                }
+                GeneratedToken::Cell { .. } => false,
+            };
+            let has_binding = matches!(
+                r.key.token,
+                GeneratedToken::Cell { .. } | GeneratedToken::Paving
+            );
+            if has_binding != (r.binding_id != 0) {
+                return false;
+            }
+            if has_binding
+                && !matches!(expected(r.binding_id),Some(Artifact::CatalogBinding{binding})if binding.object_id==r.object_id)
+            {
+                return false;
+            }
             match r.key.token {
                 GeneratedToken::Cell { spacing_bits, .. } => {
-                    if !(1. ..=30.).contains(&f64::from_bits(spacing_bits))
-                        || r.boundary_id.is_some()
-                    {
-                        return false;
-                    }
                     let Some(symbol) = r.concept_id else {
                         return false;
                     };
-                    if !matches!(expected(symbol), Some(Artifact::Symbol { .. }))
+                    if !(1. ..=30.).contains(&f64::from_bits(spacing_bits))
+                        || r.boundary_id.is_some()
+                        || !matches!(expected(symbol), Some(Artifact::Symbol { .. }))
                         || !matches!(expected(r.object_id),Some(Artifact::Plant{plant})if plant.source_concept==symbol)
                     {
                         return false;
@@ -388,19 +464,38 @@ impl DesignGraph {
                         return false;
                     }
                 }
+                GeneratedToken::Zone { .. } => {
+                    if r.concept_id.is_some()
+                        || !matches!(expected(r.object_id),Some(Artifact::Surface{surface})if Some(surface.boundary)==r.boundary_id)
+                    {
+                        return false;
+                    }
+                }
+                GeneratedToken::Path { .. } => {
+                    if r.concept_id.is_some()
+                        || !matches!(expected(r.object_id),Some(Artifact::ConceptPath{path})if Some(path.axis)==r.boundary_id&&ConceptPath::valid_width(path.width_m))
+                    {
+                        return false;
+                    }
+                }
             }
-            if !matches!(expected(r.binding_id),Some(Artifact::CatalogBinding{binding})if binding.object_id==r.object_id)
+            if r.expected_boundary
+                .as_ref()
+                .is_some_and(|s| !shape_matches(s))
             {
                 return false;
             }
             if r.active {
                 if ids.iter().any(|id| file.record(*id).is_none())
-                    || r.boundary_id.is_some_and(|id| !file.polygon(id))
+                    || r.boundary_id.is_some_and(|id| {
+                        !file
+                            .entities
+                            .get(&id)
+                            .is_some_and(|e| shape_matches(&e.shape))
+                    })
                 {
                     return false;
                 }
-                // Manual editable values may differ, but ownership may not
-                // alias any unrelated class or alter its source identity.
                 match (expected(r.object_id), file.record(r.object_id)) {
                     (Some(Artifact::Plant { plant: a }), Some(Artifact::Plant { plant: b }))
                         if a.source_concept == b.source_concept => {}
@@ -408,11 +503,20 @@ impl DesignGraph {
                         Some(Artifact::Paving { paving: a }),
                         Some(Artifact::Paving { paving: b }),
                     ) if a.source_surface == b.source_surface && a.boundary == b.boundary => {}
+                    (
+                        Some(Artifact::Surface { surface: a }),
+                        Some(Artifact::Surface { surface: b }),
+                    ) if a.boundary == b.boundary => {}
+                    (
+                        Some(Artifact::ConceptPath { path: a }),
+                        Some(Artifact::ConceptPath { path: b }),
+                    ) if a.axis == b.axis => {}
                     _ => return false,
                 }
                 if r.concept_id
                     .is_some_and(|id| !matches!(file.record(id), Some(Artifact::Symbol { .. })))
-                    || !matches!(file.record(r.binding_id),Some(Artifact::CatalogBinding{binding}) if binding.object_id==r.object_id)
+                    || (has_binding
+                        && !matches!(file.record(r.binding_id),Some(Artifact::CatalogBinding{binding})if binding.object_id==r.object_id))
                 {
                     return false;
                 }
@@ -449,6 +553,19 @@ pub struct PreviewPaving {
     pub area_m2: f64,
     pub volume_m3: f64,
 }
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewZone {
+    pub key: GeneratedKey,
+    pub vertices: Vec<Point2>,
+    pub area_m2: f64,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewPath {
+    pub key: GeneratedKey,
+    pub points: Vec<Point2>,
+    pub width_m: f64,
+    pub length_m: f64,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GraphDiff {
     pub added: usize,
@@ -465,6 +582,8 @@ pub struct GraphPreview {
     pub evaluated_nodes: Vec<NodeId>,
     pub plants: Vec<PreviewPlant>,
     pub paving: Option<PreviewPaving>,
+    pub zones: Vec<PreviewZone>,
+    pub paths: Vec<PreviewPath>,
     pub diff: GraphDiff,
 }
 
@@ -681,7 +800,7 @@ impl Project {
         let order = graph.ancestors(output)?;
         if !matches!(
             graph.node(output).unwrap().kind.output(),
-            GraphPort::Plants | GraphPort::Paving
+            GraphPort::Plants | GraphPort::Paving | GraphPort::Zones | GraphPort::Paths
         ) {
             return Err("Выберите выход размещения или раскладки".into());
         }
@@ -697,6 +816,8 @@ impl Project {
             evaluated_nodes: order.clone(),
             plants: vec![],
             paving: None,
+            zones: vec![],
+            paths: vec![],
             diff: GraphDiff::default(),
         };
         for id in order {
@@ -707,23 +828,24 @@ impl Project {
                     .ok_or("Отсутствует вход")
             };
             let value = match &n.kind {
-                GraphNodeKind::Contour { surface } => Some(Value::Region(
-                    self.region(surface.ok_or("Не задан контур")?)?,
-                )),
-                GraphNodeKind::Axis { path } => {
-                    let id = path.ok_or("Не задана ось")?;
-                    let path = self
-                        .site()
-                        .and_then(|s| s.paths.iter().find(|r| r.entity == id))
-                        .ok_or("Выберите реальную дорожку участка")?;
-                    let Some(Shape::Polyline { vertices }) = self.get(id).map(|e| &e.shape) else {
-                        return Err("Нет оси дорожки".into());
-                    };
-                    Some(Value::Axis(PathDesign {
-                        axis: vertices.clone(),
-                        width: path.width,
-                    }))
+                GraphNodeKind::Contour { surface } => {
+                    let source = surface.ok_or("Не задан контур")?;
+                    if graph
+                        .generated
+                        .iter()
+                        .any(|r| r.active && r.key.output == output && r.object_id == source)
+                    {
+                        return Err(
+                            "Нельзя использовать собственный результат этого выхода как источник"
+                                .into(),
+                        );
+                    }
+                    Some(Value::Region(self.region(source)?))
                 }
+                GraphNodeKind::Axis { path } => Some(Value::Axis(
+                    self.path_design(path.ok_or("Не задана ось")?)
+                        .ok_or("Выберите реальную дорожку участка или концепции")?,
+                )),
                 GraphNodeKind::PathExclusion { clearance_m } => {
                     let Value::Axis(path) = get(0)? else {
                         return Err("Ожидается ось".into());
@@ -852,6 +974,136 @@ impl Project {
                     });
                     None
                 }
+                GraphNodeKind::ZonePattern { pattern, options } => {
+                    let Value::Region(region) = get(0)? else {
+                        return Err("Ожидается контур".into());
+                    };
+                    self.pattern_region(region)?;
+                    let pieces = generate_zones(&region.vertices, *pattern, options)?;
+                    if pieces.len() > MAX_PATTERN_PIECES {
+                        return Err(
+                            "Предел 2048 зон за выход; увеличьте шаг или разбейте область".into(),
+                        );
+                    }
+                    let mut keys = BTreeSet::new();
+                    for piece in pieces {
+                        if !keys.insert(piece.key) {
+                            return Err("Генератор вернул повторный ключ зоны".into());
+                        }
+                        let shape = Shape::Polygon {
+                            vertices: piece.vertices.clone(),
+                        };
+                        shape.validate().map_err(|x| x.to_string())?;
+                        // Skip an identical manually authored zone, except the
+                        // source contour itself, which is explicitly partitioned.
+                        let duplicate=self.records().iter().any(|(actual,a)|{
+                            if *actual==region.source||self.generated_by(output,*actual){return false}
+                            matches!(a,Artifact::Surface{surface}if self.get(surface.boundary).is_some_and(|e|e.shape==shape))
+                        });
+                        if !duplicate {
+                            preview.zones.push(PreviewZone {
+                                key: GeneratedKey {
+                                    output,
+                                    surface: region.source,
+                                    token: GeneratedToken::Zone {
+                                        pattern: *pattern,
+                                        key: piece.key,
+                                    },
+                                },
+                                area_m2: geometry::polygon_area(&piece.vertices).abs(),
+                                vertices: piece.vertices,
+                            });
+                        }
+                    }
+                    preview.zones.sort_by_key(|p| p.key);
+                    None
+                }
+                GraphNodeKind::PathPattern {
+                    pattern,
+                    options,
+                    width_m,
+                    safe_boundary,
+                } => {
+                    let Value::Region(region) = get(0)? else {
+                        return Err("Ожидается контур".into());
+                    };
+                    self.pattern_region(region)?;
+                    let pieces = if *safe_boundary {
+                        crate::design_patterns::generate_paths_inset(
+                            &region.vertices,
+                            *pattern,
+                            options,
+                            *width_m + 2. * geometry::TOLERANCE_M,
+                        )?
+                    } else {
+                        generate_paths(&region.vertices, *pattern, options)?
+                    };
+                    if pieces.len() > MAX_PATTERN_PIECES {
+                        return Err(
+                            "Предел 2048 дорожек за выход; увеличьте шаг или разбейте область"
+                                .into(),
+                        );
+                    }
+                    let actual = self.all_path_designs();
+                    let mut triangle_count = 0usize;
+                    let mut keys = BTreeSet::new();
+                    for piece in pieces {
+                        if !keys.insert(piece.key) {
+                            return Err("Генератор вернул повторный ключ дорожки".into());
+                        }
+                        Shape::Polyline {
+                            vertices: piece.points.clone(),
+                        }
+                        .validate()
+                        .map_err(|x| x.to_string())?;
+                        let duplicate = actual.iter().any(|(id, p)| {
+                            !self.generated_by(output, *id)
+                                && (p.axis == piece.points
+                                    || p.axis.iter().eq(piece.points.iter().rev()))
+                        });
+                        if !duplicate {
+                            // Preflight the same actual width footprint used by
+                            // the native renderer. No unrenderable path is committed.
+                            let triangles = terrain::native_path_triangles(&PathDesign {
+                                axis: piece.points.clone(),
+                                width: *width_m,
+                            })
+                            .map_err(|x| format!("Не удалось построить полосу дорожки: {x}"))?;
+                            triangle_count = triangle_count
+                                .checked_add(triangles.len())
+                                .ok_or("Предел геометрии дорожек")?;
+                            if triangle_count > 200_000 {
+                                return Err("Предел 200000 треугольников полос дорожек; увеличьте шаг или разбейте область".into());
+                            }
+                            if *safe_boundary
+                                && triangles
+                                    .iter()
+                                    .any(|tri| !polygon_within(tri, &region.vertices))
+                            {
+                                return Err("Полоса дорожки выходит за контур; увеличьте отступ или измените параметры".into());
+                            }
+                            preview.paths.push(PreviewPath {
+                                key: GeneratedKey {
+                                    output,
+                                    surface: region.source,
+                                    token: GeneratedToken::Path {
+                                        pattern: *pattern,
+                                        key: piece.key,
+                                    },
+                                },
+                                length_m: piece
+                                    .points
+                                    .windows(2)
+                                    .map(|s| s[0].distance(s[1]))
+                                    .sum(),
+                                points: piece.points,
+                                width_m: *width_m,
+                            });
+                        }
+                    }
+                    preview.paths.sort_by_key(|p| p.key);
+                    None
+                }
             };
             if let Some(v) = value {
                 values.insert(id, v);
@@ -860,6 +1112,23 @@ impl Project {
         preview.diff = self.diff_graph(&preview)?;
         Ok(preview)
     }
+    fn generated_by(&self, output: NodeId, id: EntityId) -> bool {
+        self.design_graph()
+            .generated
+            .iter()
+            .any(|r| r.active && r.key.output == output && r.object_id == id)
+    }
+    fn pattern_region(&self, region: &Region) -> Result<(), String> {
+        if let Some(site) = self.site() {
+            let geo = site.geometry(|id| self.get(id).map(|e| &e.shape))?;
+            if !polygon_within(&region.vertices, &geo.boundary)
+                || region.vertices.iter().any(|&p| geo.tin.sample(p).is_none())
+            {
+                return Err("Контур паттерна выходит за границу участка или рельефа".into());
+            }
+        }
+        Ok(())
+    }
     fn place_graph(
         &self,
         output: NodeId,
@@ -867,6 +1136,11 @@ impl Project {
         palette: &Palette,
     ) -> Result<Vec<PreviewPlant>, String> {
         let anchor = self.frame().origin;
+        let all_paths = self
+            .all_path_designs()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect::<Vec<_>>();
         let (a, b, c, d) = bounds(&field.region.vertices, anchor, field.spacing_m)?;
         if palette.items.is_empty() {
             return Err("Пустая смесь".into());
@@ -888,7 +1162,7 @@ impl Project {
                 &geo.tin,
                 &field.region.vertices,
                 anchor,
-                &geo.paths,
+                &all_paths,
                 &ScatterSettings {
                     density: field.density,
                     ..settings.clone()
@@ -902,7 +1176,7 @@ impl Project {
                 &geo.tin,
                 &field.region.vertices,
                 anchor,
-                &geo.paths,
+                &all_paths,
                 &settings,
             )
             .map_err(|e| e.to_string())?
@@ -1003,6 +1277,7 @@ impl Project {
                     !within(&g.boundary, at, radius)
                         || g.paths.iter().any(|p| p.excludes(at, radius))
                 })
+                || all_paths.iter().any(|p| p.excludes(at, radius))
                 || field
                     .exclusions
                     .iter()
@@ -1042,6 +1317,8 @@ impl Project {
                 token: GeneratedToken::Paving,
             });
         }
+        keys.extend(preview.zones.iter().map(|p| p.key));
+        keys.extend(preview.paths.iter().map(|p| p.key));
         keys
     }
     fn desired_record(
@@ -1124,6 +1401,52 @@ impl Project {
                     vertices: p.vertices.clone(),
                 });
             }
+            GeneratedToken::Zone { .. } => {
+                let p = preview
+                    .zones
+                    .iter()
+                    .find(|p| p.key == key)
+                    .ok_or("Нет зоны")?;
+                let surface = ConceptSurface {
+                    boundary: r.boundary_id.ok_or("Нет ID контура")?,
+                    label: format!("Зона · {}", r.object_id),
+                    note: None,
+                    tint: {
+                        let colors = [
+                            [154, 177, 131],
+                            [149, 170, 164],
+                            [186, 175, 134],
+                            [175, 153, 147],
+                            [159, 164, 190],
+                        ];
+                        let GeneratedToken::Zone { key, .. } = key.token else {
+                            unreachable!()
+                        };
+                        colors[(mix(key) % colors.len() as u64) as usize]
+                    },
+                    texture_ref: None,
+                };
+                r.expected = vec![(r.object_id, Artifact::Surface { surface })];
+                r.expected_boundary = Some(Shape::Polygon {
+                    vertices: p.vertices.clone(),
+                });
+            }
+            GeneratedToken::Path { .. } => {
+                let p = preview
+                    .paths
+                    .iter()
+                    .find(|p| p.key == key)
+                    .ok_or("Нет дорожки")?;
+                let path = ConceptPath {
+                    axis: r.boundary_id.ok_or("Нет ID оси")?,
+                    width_m: p.width_m,
+                    label: format!("Дорожка · {}", r.object_id),
+                };
+                r.expected = vec![(r.object_id, Artifact::ConceptPath { path })];
+                r.expected_boundary = Some(Shape::Polyline {
+                    vertices: p.points.clone(),
+                });
+            }
         }
         r.active = true;
         Ok(r)
@@ -1138,7 +1461,7 @@ impl Project {
             .iter()
             .filter(|r| r.key.output == preview.output)
         {
-            if r.protected(self) {
+            if r.protected(self) || (!keys.contains(&r.key) && r.has_dependents(self)) {
                 diff.protected += 1;
                 known.insert(r.key);
                 continue;
@@ -1190,7 +1513,7 @@ impl Project {
             .filter(|r| r.key.output == preview.output)
         {
             known.insert(r.key);
-            if r.protected(self) {
+            if r.protected(self) || (!keys.contains(&r.key) && r.has_dependents(self)) {
                 continue;
             }
             if keys.contains(&r.key) {
@@ -1228,11 +1551,23 @@ impl Project {
             // entries keep the reservation and restore the same IDs.
             let first = next;
             let object_id = first.checked_add(1).ok_or(ProjectError::IdExhausted)?;
-            let binding_id = first.checked_add(2).ok_or(ProjectError::IdExhausted)?;
-            next = first.checked_add(3).ok_or(ProjectError::IdExhausted)?;
+            let native = matches!(
+                key.token,
+                GeneratedToken::Zone { .. } | GeneratedToken::Path { .. }
+            );
+            let binding_id = if native {
+                0
+            } else {
+                first.checked_add(2).ok_or(ProjectError::IdExhausted)?
+            };
+            next = first
+                .checked_add(if native { 2 } else { 3 })
+                .ok_or(ProjectError::IdExhausted)?;
             let (concept_id, boundary_id) = match key.token {
                 GeneratedToken::Cell { .. } => (Some(first), None),
-                GeneratedToken::Paving => (None, Some(first)),
+                GeneratedToken::Paving
+                | GeneratedToken::Zone { .. }
+                | GeneratedToken::Path { .. } => (None, Some(first)),
             };
             let r = self
                 .desired_record(
@@ -1306,7 +1641,7 @@ impl GraphPatch {
     }
 }
 impl Project {
-    fn commit_graph(
+    pub(super) fn commit_graph(
         &mut self,
         graph: DesignGraph,
         records: Vec<(EntityId, Option<Artifact>)>,
@@ -1834,5 +2169,518 @@ mod tests {
         let second = p.preview_design_graph(other).unwrap();
         p.apply_design_graph(&second).unwrap();
         assert_eq!(active(&p, out), first);
+    }
+}
+
+#[cfg(test)]
+mod pattern_tests {
+    use super::*;
+    fn base() -> (Project, EntityId) {
+        let mut p = Project::new(
+            Crs::Local {
+                name: "Pattern".into(),
+            },
+            Point2::default(),
+        )
+        .unwrap();
+        let surface = make_surface(
+            &mut p,
+            vec![
+                Point2::new(0., 0.),
+                Point2::new(30., 0.),
+                Point2::new(30., 30.),
+                Point2::new(0., 30.),
+            ],
+        );
+        (p, surface)
+    }
+    fn make_surface(p: &mut Project, vertices: Vec<Point2>) -> EntityId {
+        p.execute(Command::CreateConceptSurface(SurfaceDraft {
+            vertices,
+            label: "Квадрат".into(),
+            note: None,
+            tint: [125; 3],
+            texture_ref: None,
+        }))
+        .unwrap();
+        p.records().last().unwrap().0
+    }
+    fn pattern(source: EntityId, kind: GraphNodeKind) -> (DesignGraph, NodeId) {
+        let mut g = DesignGraph::default();
+        let region = g
+            .add_node(
+                GraphNodeKind::Contour {
+                    surface: Some(source),
+                },
+                [0., 0.],
+            )
+            .unwrap();
+        let out = g.add_node(kind, [200., 0.]).unwrap();
+        g.connect(out, 0, region).unwrap();
+        (g, out)
+    }
+    fn active(p: &Project, out: NodeId) -> BTreeMap<GeneratedKey, EntityId> {
+        p.design_graph()
+            .generated
+            .iter()
+            .filter(|r| r.active && r.key.output == out)
+            .map(|r| (r.key, r.object_id))
+            .collect()
+    }
+    fn semantic(p: &Project) -> serde_json::Value {
+        let mut value = serde_json::from_str::<serde_json::Value>(&p.to_json().unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("next_id");
+        value
+    }
+
+    #[test]
+    fn voronoi_projects_real_closed_zones_and_protects_l3_links() {
+        let (mut p, source) = base();
+        let original_source = p.record(source).unwrap().clone();
+        let legacy = p.to_json().unwrap();
+        let options = PatternOptions {
+            spacing_m: 8.,
+            ..PatternOptions::default()
+        };
+        let (g, out) = pattern(
+            source,
+            GraphNodeKind::ZonePattern {
+                pattern: ZonePattern::Voronoi,
+                options: options.clone(),
+            },
+        );
+        p.set_design_graph(g).unwrap();
+        assert!(p.to_json().unwrap().contains("\"schema_version\": 13"));
+        p.undo().unwrap();
+        assert_eq!(p.to_json().unwrap(), legacy);
+        p.redo().unwrap();
+        let before = p.to_json().unwrap();
+        let preview = p.preview_design_graph(out).unwrap();
+        assert_eq!(p.to_json().unwrap(), before);
+        assert!(preview.zones.len() > 3);
+        assert_eq!(preview.zones.len(), preview.diff.added);
+        assert!((preview.zones.iter().map(|z| z.area_m2).sum::<f64>() - 900.).abs() < 0.001);
+        p.apply_design_graph(&preview).unwrap();
+        let ids = active(&p, out);
+        let zone = *ids.values().next().unwrap();
+        let owner = p
+            .design_graph()
+            .generated
+            .iter()
+            .find(|r| r.object_id == zone)
+            .unwrap();
+        assert_eq!(owner.binding_id, 0);
+        assert!(owner.concept_id.is_none());
+        let Some(Artifact::Surface { surface }) = p.record(zone) else {
+            panic!()
+        };
+        assert_ne!(
+            surface.boundary,
+            match &original_source {
+                Artifact::Surface { surface } => surface.boundary,
+                _ => panic!(),
+            }
+        );
+        assert!(matches!(
+            p.get(surface.boundary).map(|e| &e.shape),
+            Some(Shape::Polygon { .. })
+        ));
+        assert_eq!(p.record(source), Some(&original_source));
+        let no_change = p.preview_design_graph(out).unwrap();
+        assert_eq!(no_change.diff.retained, ids.len());
+        let rev = p.revision();
+        p.apply_design_graph(&no_change).unwrap();
+        assert_eq!(p.revision(), rev);
+        let catalog = p
+            .execute(Command::Append(Artifact::PavingCatalog {
+                entry: PavingCatalogEntry::default(),
+            }))
+            .unwrap()
+            .id;
+        let detailed = p.detail_from_catalog(zone, catalog).unwrap().id;
+        let detail_before = p.record(detailed).unwrap().clone();
+        let manual = *ids.values().nth(1).unwrap();
+        let Some(Artifact::Surface { surface }) = p.record(manual) else {
+            panic!()
+        };
+        let mut surface = surface.clone();
+        surface.label = "Ручная зона".into();
+        p.execute(Command::ReplaceRecord {
+            id: manual,
+            item: Artifact::Surface { surface },
+        })
+        .unwrap();
+        let manual_before = p.record(manual).unwrap().clone();
+        let mut graph = p.design_graph().clone();
+        graph
+            .set_kind(
+                out,
+                GraphNodeKind::ZonePattern {
+                    pattern: ZonePattern::Hexagonal,
+                    options,
+                },
+            )
+            .unwrap();
+        p.set_design_graph(graph).unwrap();
+        let update = p.preview_design_graph(out).unwrap();
+        assert!(update.diff.added > 0);
+        assert!(update.diff.removed > 0);
+        assert!(update.diff.protected >= 2);
+        let prior = semantic(&p);
+        p.apply_design_graph(&update).unwrap();
+        let after = semantic(&p);
+        assert_eq!(p.record(detailed), Some(&detail_before));
+        assert_eq!(p.record(manual), Some(&manual_before));
+        assert!(p.record(zone).is_some());
+        assert_eq!(p.record(source), Some(&original_source));
+        p.undo().unwrap();
+        assert_eq!(semantic(&p), prior);
+        p.redo().unwrap();
+        assert_eq!(semantic(&p), after);
+        let saved = p.to_json().unwrap();
+        assert_eq!(
+            Project::from_json(&saved).unwrap().to_json().unwrap(),
+            saved
+        );
+        assert!(
+            Project::from_json(&saved.replace("\"schema_version\": 13", "\"schema_version\": 12"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn chladni_paths_native_width_update_lock_and_dependency() {
+        let (mut p, source) = base();
+        let options = PatternOptions {
+            spacing_m: 5.,
+            mode_x: 3,
+            mode_y: 5,
+            resolution: 48,
+            ..PatternOptions::default()
+        };
+        let (g, out) = pattern(
+            source,
+            GraphNodeKind::PathPattern {
+                pattern: PathPattern::Chladni,
+                options: options.clone(),
+                width_m: 2.,
+                safe_boundary: false,
+            },
+        );
+        p.set_design_graph(g).unwrap();
+        let first = p.preview_design_graph(out).unwrap();
+        assert_eq!(first.terrain, GraphTerrain::FlatDatum);
+        assert!(first.paths.len() > 2);
+        assert_eq!(first.diff.added, first.paths.len());
+        assert!(
+            first
+                .paths
+                .iter()
+                .all(|p| p.width_m == 2. && p.points.len() >= 2 && p.length_m > 0.)
+        );
+        p.apply_design_graph(&first).unwrap();
+        let ids = active(&p, out);
+        assert_eq!(p.concept_paths().count(), ids.len());
+        assert_eq!(p.all_path_designs().len(), ids.len());
+        let protected = *ids.values().next().unwrap();
+        let dependent = *ids.values().nth(1).unwrap();
+        p.set_concept_path_width(protected, 3.).unwrap();
+        let mut graph = p.design_graph().clone();
+        let axis = graph
+            .add_node(
+                GraphNodeKind::Axis {
+                    path: Some(dependent),
+                },
+                [0., 200.],
+            )
+            .unwrap();
+        graph
+            .set_kind(
+                out,
+                GraphNodeKind::PathPattern {
+                    pattern: PathPattern::Chladni,
+                    options: options.clone(),
+                    width_m: 4.,
+                    safe_boundary: false,
+                },
+            )
+            .unwrap();
+        p.set_design_graph(graph).unwrap();
+        let width = p.preview_design_graph(out).unwrap();
+        assert_eq!(width.diff.added, 0);
+        assert_eq!(width.diff.removed, 0);
+        assert_eq!(width.diff.protected, 1);
+        assert_eq!(width.diff.updated, ids.len() - 1);
+        p.apply_design_graph(&width).unwrap();
+        assert_eq!(active(&p, out), ids);
+        assert_eq!(p.path_design(protected).unwrap().width, 3.);
+        assert_eq!(p.path_design(dependent).unwrap().width, 4.);
+        let mut graph = p.design_graph().clone();
+        graph
+            .set_kind(
+                out,
+                GraphNodeKind::PathPattern {
+                    pattern: PathPattern::Wave,
+                    options,
+                    width_m: 2.,
+                    safe_boundary: false,
+                },
+            )
+            .unwrap();
+        p.set_design_graph(graph).unwrap();
+        let switched = p.preview_design_graph(out).unwrap();
+        assert!(switched.diff.added > 0);
+        assert!(switched.diff.removed > 0);
+        assert_eq!(switched.diff.protected, 2);
+        p.apply_design_graph(&switched).unwrap();
+        assert!(p.path_design(protected).is_some());
+        assert!(p.path_design(dependent).is_some());
+        assert!(p.design_graph().node(axis).is_some());
+        assert!(p.site().is_none());
+        let saved = p.to_json().unwrap();
+        assert_eq!(
+            Project::from_json(&saved).unwrap().to_json().unwrap(),
+            saved
+        );
+    }
+
+    #[test]
+    fn all_pattern_kinds_have_deterministic_graph_preview() {
+        let (mut p, source) = base();
+        for kind in [
+            ZonePattern::Voronoi,
+            ZonePattern::Hexagonal,
+            ZonePattern::Rectangular,
+            ZonePattern::Staggered,
+            ZonePattern::Triangular,
+        ] {
+            let (g, out) = pattern(
+                source,
+                GraphNodeKind::ZonePattern {
+                    pattern: kind,
+                    options: PatternOptions::default(),
+                },
+            );
+            p.set_design_graph(g).unwrap();
+            let a = p.preview_design_graph(out).unwrap();
+            assert!(!a.zones.is_empty(), "{kind:?}");
+            assert_eq!(a, p.preview_design_graph(out).unwrap());
+        }
+        for kind in [
+            PathPattern::Voronoi,
+            PathPattern::Hexagonal,
+            PathPattern::Triangular,
+            PathPattern::Chladni,
+            PathPattern::Noise,
+            PathPattern::Wave,
+            PathPattern::Radial,
+            PathPattern::Concentric,
+            PathPattern::Branching,
+        ] {
+            let (g, out) = pattern(
+                source,
+                GraphNodeKind::PathPattern {
+                    pattern: kind,
+                    options: PatternOptions::default(),
+                    width_m: 2.,
+                    safe_boundary: false,
+                },
+            );
+            p.set_design_graph(g).unwrap();
+            let a = p.preview_design_graph(out).unwrap();
+            assert!(!a.paths.is_empty(), "{kind:?}");
+            assert_eq!(a, p.preview_design_graph(out).unwrap());
+        }
+    }
+
+    #[test]
+    fn oversized_pattern_is_rejected_without_project_mutation() {
+        let (mut p, _) = base();
+        let source = make_surface(
+            &mut p,
+            vec![
+                Point2::new(0., 0.),
+                Point2::new(50., 0.),
+                Point2::new(50., 50.),
+                Point2::new(0., 50.),
+            ],
+        );
+        let (g, out) = pattern(
+            source,
+            GraphNodeKind::ZonePattern {
+                pattern: ZonePattern::Rectangular,
+                options: PatternOptions {
+                    spacing_m: 1.,
+                    ..PatternOptions::default()
+                },
+            },
+        );
+        p.set_design_graph(g).unwrap();
+        let before = p.to_json().unwrap();
+        let rev = p.revision();
+        let error = p.preview_design_graph(out).unwrap_err();
+        assert!(
+            error.contains("2048") || error.contains("Предел"),
+            "{error}"
+        );
+        assert_eq!(p.revision(), rev);
+        assert_eq!(p.to_json().unwrap(), before);
+    }
+    #[test]
+    fn flat_native_paths_are_real_planting_exclusions() {
+        let (mut p, source) = base();
+        let path = p
+            .add_concept_path(ConceptPathDraft {
+                points: vec![Point2::new(15., 0.), Point2::new(15., 30.)],
+                width_m: 2.,
+                label: "Ручная".into(),
+            })
+            .unwrap()
+            .id;
+        let cat = p
+            .execute(Command::Append(Artifact::PlantCatalog {
+                entry: PlantCatalogEntry::default(),
+            }))
+            .unwrap()
+            .id;
+        let mut g = DesignGraph::default();
+        let contour = g
+            .add_node(
+                GraphNodeKind::Contour {
+                    surface: Some(source),
+                },
+                [0., 0.],
+            )
+            .unwrap();
+        let axis = g
+            .add_node(GraphNodeKind::Axis { path: Some(path) }, [0., 100.])
+            .unwrap();
+        let excluded = g
+            .add_node(
+                GraphNodeKind::PathExclusion { clearance_m: 3. },
+                [80., 100.],
+            )
+            .unwrap();
+        let field = g
+            .add_node(
+                GraphNodeKind::Field {
+                    seed: 42,
+                    spacing_m: 6.,
+                    density: 1.,
+                },
+                [100., 0.],
+            )
+            .unwrap();
+        let exclude = g.add_node(GraphNodeKind::Exclude, [160., 0.]).unwrap();
+        let palette = g
+            .add_node(
+                GraphNodeKind::PlantCatalog { catalog: Some(cat) },
+                [100., 200.],
+            )
+            .unwrap();
+        let out = g.add_node(GraphNodeKind::Planting, [200., 0.]).unwrap();
+        g.connect(field, 0, contour).unwrap();
+        g.connect(excluded, 0, axis).unwrap();
+        g.connect(exclude, 0, field).unwrap();
+        g.connect(exclude, 1, excluded).unwrap();
+        g.connect(out, 0, exclude).unwrap();
+        g.connect(out, 1, palette).unwrap();
+        p.set_design_graph(g).unwrap();
+        let preview = p.preview_design_graph(out).unwrap();
+        assert!(!preview.plants.is_empty());
+        let design = p.path_design(path).unwrap();
+        assert!(
+            preview
+                .plants
+                .iter()
+                .all(|plant| !design.excludes(plant.at, 5.5))
+        );
+        p.apply_design_graph(&preview).unwrap();
+        assert_eq!(p.path_design(path), Some(design));
+        assert!(p.site().is_none());
+    }
+    #[test]
+    fn safe_axis_setback_keeps_real_native_buffer_triangles_inside_concave_source() {
+        for family in [PathPattern::Chladni, PathPattern::Voronoi] {
+            let (mut p, _) = base();
+            let contour = vec![
+                Point2::new(0., 0.),
+                Point2::new(40., 0.),
+                Point2::new(40., 17.),
+                Point2::new(17., 17.),
+                Point2::new(17., 40.),
+                Point2::new(0., 40.),
+            ];
+            let source = make_surface(&mut p, contour.clone());
+            let (graph, out) = pattern(
+                source,
+                GraphNodeKind::PathPattern {
+                    pattern: family,
+                    options: PatternOptions {
+                        spacing_m: 7.,
+                        resolution: 48,
+                        ..PatternOptions::default()
+                    },
+                    width_m: 2.,
+                    safe_boundary: true,
+                },
+            );
+            p.set_design_graph(graph).unwrap();
+            let preview = p.preview_design_graph(out).unwrap();
+            assert!(!preview.paths.is_empty(), "{family:?}");
+            p.apply_design_graph(&preview).unwrap();
+            assert!(p.to_json().unwrap().contains("\"safe_boundary\": true"));
+            for (id, _) in p.concept_paths() {
+                let path = p.path_design(id).unwrap();
+                let triangles = terrain::native_path_triangles(&path).unwrap();
+                assert!(!triangles.is_empty());
+                for tri in triangles {
+                    assert!(polygon_within(&tri, &contour), "{family:?}: {tri:?}");
+                }
+            }
+            let json = p.to_json().unwrap();
+            assert_eq!(Project::from_json(&json).unwrap().to_json().unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn surveyed_paths_leave_legacy_graph_and_site_unchanged() {
+        let mut p = site::reference_project().unwrap();
+        let before = p.site().unwrap().clone();
+        let Shape::Polygon { vertices } = p.get(before.boundary).unwrap().shape.clone() else {
+            panic!()
+        };
+        let source = make_surface(&mut p, vertices);
+        let (g, out) = pattern(
+            source,
+            GraphNodeKind::PathPattern {
+                pattern: PathPattern::Wave,
+                options: PatternOptions {
+                    spacing_m: 15.,
+                    ..PatternOptions::default()
+                },
+                width_m: 2.,
+                safe_boundary: false,
+            },
+        );
+        p.set_design_graph(g).unwrap();
+        let preview = p.preview_design_graph(out).unwrap();
+        assert_eq!(preview.terrain, GraphTerrain::Site);
+        assert!(!preview.paths.is_empty());
+        p.apply_design_graph(&preview).unwrap();
+        assert_eq!(p.site(), Some(&before));
+        let geo = before.geometry(|id| p.get(id).map(|e| &e.shape)).unwrap();
+        assert!(p.concept_paths().all(|(id, _)| {
+            p.path_design(id)
+                .unwrap()
+                .axis
+                .iter()
+                .all(|&pt| geo.tin.sample(pt).is_some())
+        }));
+        let saved = p.to_json().unwrap();
+        assert_eq!(
+            Project::from_json(&saved).unwrap().to_json().unwrap(),
+            saved
+        );
     }
 }

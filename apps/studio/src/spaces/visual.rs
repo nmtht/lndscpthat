@@ -50,6 +50,7 @@ pub(super) enum TextKind {
     SourceAlignment(EntityId, u8),
     ScheduleExport,
     PathWidthNumber,
+    PathLabel(EntityId),
     PlantText(EntityId, u8),
     CatalogField(EntityId, CatalogField),
     GraphParam(project::design_graph::NodeId, DesignParam),
@@ -105,6 +106,7 @@ pub(super) struct Drag {
     pub start: Vec2,
     pub delta: Vec2,
     pub space: Space,
+    pub vertex: Option<usize>,
 }
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub(super) struct State {
@@ -272,6 +274,8 @@ pub(super) enum Action {
     CoverSeed,
     CoverVisible,
     EditPathWidth,
+    EditPathLabel(EntityId),
+    DeleteConceptPath(EntityId),
     EditPlantText(u8),
     Catalog(CatalogEdit),
     DesignGraph(DesignEdit),
@@ -444,6 +448,7 @@ impl State {
         self.drag
             .filter(|d| {
                 d.space == space
+                    && d.vertex.is_none()
                     && (d.target == s
                         || (self.group[space as usize].contains(&d.target)
                             && self.group[space as usize].contains(&s)))
@@ -453,6 +458,27 @@ impl State {
     pub fn preview_world(&self, p: Point2, s: Selection, space: Space) -> Point2 {
         let shift = self.preview_delta(s, space) / self.view(space).zoom;
         p.offset(f64::from(shift.x), -f64::from(shift.y))
+    }
+    pub fn preview_path_vertex(
+        &self,
+        p: Point2,
+        id: EntityId,
+        index: usize,
+        closing_index: Option<usize>,
+        space: Space,
+    ) -> Point2 {
+        if let Some(d) = self.drag
+            && d.space == space
+            && d.target == Selection::Record(id)
+            && (d.vertex == Some(index)
+                || closing_index.is_some_and(|last| {
+                    (d.vertex == Some(0) && index == last) || (d.vertex == Some(last) && index == 0)
+                }))
+        {
+            let shift = d.delta / self.view(space).zoom;
+            return p.offset(f64::from(shift.x), -f64::from(shift.y));
+        }
+        self.preview_world(p, Selection::Record(id), space)
     }
     pub fn fit(&mut self, p: &Project, space: Space, size: Vec2) {
         let (lo, hi) = if space == Space::Vision {
@@ -502,6 +528,17 @@ impl State {
                         let q = convert(plant.position);
                         let r = Vec2::splat(plant.mature_crown_m as f32 / 2.);
                         list.extend([q - r, q + r]);
+                    }
+                    Artifact::ConceptPath { path } => {
+                        let half = Vec2::splat(path.width_m as f32 / 2.);
+                        if let Some(Shape::Polyline { vertices }) =
+                            p.get(path.axis).map(|e| &e.shape)
+                        {
+                            for pt in vertices {
+                                let q = convert(*pt);
+                                list.extend([q - half, q + half]);
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -709,21 +746,22 @@ impl State {
             TextKind::SourceExport(_) | TextKind::ScheduleExport => String::new(),
             TextKind::PathWidthNumber => {
                 let width = if self.tool != Tool::Path {
-                    match self.selected(Space::Concept) {
-                        Some(Selection::Geometry(id)) => e
-                            .doc
-                            .model
-                            .site()
-                            .and_then(|s| s.paths.iter().find(|p| p.entity == id))
-                            .map(|p| p.width),
-                        _ => None,
-                    }
-                    .unwrap_or(self.path_width)
+                    self.selected(e.doc.active)
+                        .and_then(|sel| match sel {
+                            Selection::Record(id) | Selection::Geometry(id) => {
+                                e.doc.model.path_design(id).map(|p| p.width)
+                            }
+                        })
+                        .unwrap_or(self.path_width)
                 } else {
                     self.path_width
                 };
                 format!("{width} м")
             }
+            TextKind::PathLabel(id) => match e.doc.model.concept_path(id) {
+                Some((_, path)) => path.label.clone(),
+                None => return,
+            },
             TextKind::GraphParam(id, param) => match e
                 .doc
                 .model
@@ -790,6 +828,7 @@ impl State {
                     | TextKind::SourceExport(_)
                     | TextKind::SourceAlignment(..)
                     | TextKind::PathWidthNumber
+                    | TextKind::PathLabel(..)
                     | TextKind::PlantText(..)
                     | TextKind::CatalogField(..)
                     | TextKind::GraphParam(..)
@@ -864,23 +903,40 @@ impl State {
             if !(0.5..=20.).contains(&width) {
                 return Err("Ширина дорожки от 0,5 до 20 м".into());
             }
+            let selected = self.selected(e.doc.active).map(|sel| match sel {
+                Selection::Record(id) | Selection::Geometry(id) => id,
+            });
             if self.tool != Tool::Path
-                && let Some(Selection::Geometry(id)) = self.selected(Space::Concept)
-                && e.doc
-                    .model
-                    .site()
-                    .is_some_and(|s| s.paths.iter().any(|p| p.entity == id))
+                && let Some(id) = selected
+                && e.doc.model.path_design(id).is_some()
             {
-                e.doc
-                    .model
-                    .set_site_path_width(id, width)
-                    .map_err(|x| operation_error("Ширина не изменена", x))?;
+                let result = if e.doc.model.concept_path(id).is_some() {
+                    e.doc.model.set_concept_path_width(id, width)
+                } else {
+                    e.doc.model.set_site_path_width(id, width)
+                };
+                result.map_err(|x| operation_error("Ширина не изменена", x))?;
             } else {
                 self.path_width = width;
             }
             self.editing = None;
             self.confirm_reload = false;
             e.status = "Точная ширина сохранена".into();
+            return Ok(());
+        }
+        if let TextKind::PathLabel(id) = edit.kind {
+            let (record, path) = e.doc.model.concept_path(id).ok_or("Дорожка не найдена")?;
+            let mut path = path.clone();
+            path.label = value;
+            self.change(
+                e,
+                Command::ReplaceRecord {
+                    id: record,
+                    item: Artifact::ConceptPath { path },
+                },
+            )?;
+            self.editing = None;
+            e.status = "Название дорожки сохранено".into();
             return Ok(());
         }
         if let TextKind::GraphParam(id, param) = edit.kind {
@@ -972,6 +1028,7 @@ impl State {
             | TextKind::SourceAlignment(..)
             | TextKind::ScheduleExport
             | TextKind::PathWidthNumber
+            | TextKind::PathLabel(..)
             | TextKind::PlantText(..)
             | TextKind::CatalogField(..)
             | TextKind::GraphParam(..) => {
@@ -1060,14 +1117,29 @@ impl State {
     fn finish_draft(&mut self, e: &mut Editor) -> Result<(), String> {
         let points = self.draft.clone();
         let id = if self.tool == Tool::Path {
-            let id = e
-                .doc
-                .model
-                .add_site_path(points, self.path_width)
-                .map_err(|x| operation_error("Дорожка не создана", x))?
-                .id;
-            self.choose(Space::Concept, Some(Selection::Geometry(id)));
-            id
+            if e.doc.model.site().is_some() {
+                let id = e
+                    .doc
+                    .model
+                    .add_site_path(points, self.path_width)
+                    .map_err(|x| operation_error("Дорожка не создана", x))?
+                    .id;
+                self.choose(Space::Concept, Some(Selection::Geometry(id)));
+                id
+            } else {
+                let id = e
+                    .doc
+                    .model
+                    .add_concept_path(project::ConceptPathDraft {
+                        points,
+                        width_m: self.path_width,
+                        label: "Дорожка".into(),
+                    })
+                    .map_err(|x| operation_error("Дорожка не создана", x))?
+                    .id;
+                self.choose(Space::Concept, Some(Selection::Record(id)));
+                id
+            }
         } else if matches!(self.tool, Tool::Area | Tool::Mask) {
             let mask = self.tool == Tool::Mask;
             let note = self.note(&e.doc.model);
@@ -1107,7 +1179,12 @@ impl State {
         self.drawing = false;
         if self.tool == Tool::Path {
             self.tool = Tool::Pick;
-            e.status = "Дорожка сохранена, следует проектному рельефу".into();
+            e.status = if e.doc.model.site().is_some() {
+                "Дорожка сохранена, следует проектному рельефу"
+            } else {
+                "Дорожка сохранена · плоская отметка без съёмки"
+            }
+            .into();
         } else {
             e.status = format!("Эскиз сохранён одним действием (№{id})");
         }
@@ -1260,7 +1337,6 @@ impl State {
         action: DesignEdit,
         size: Vec2,
     ) -> Result<(), String> {
-        use project::design_graph::GraphPort;
         match action {
             DesignEdit::Toggle => {
                 if self.design.open {
@@ -1304,6 +1380,7 @@ impl State {
                     self.design.pending = None;
                 }
                 self.design.picker = None;
+                self.design.pattern_gallery = false;
                 self.design.plan = false;
             }
             DesignEdit::Add(t) => {
@@ -1394,6 +1471,95 @@ impl State {
                 let id = self.design.selected.ok_or("Выберите узел")?;
                 self.open_editor(e, TextKind::GraphParam(id, param));
             }
+            DesignEdit::PatternGallery(open) => {
+                let id = self.design.selected.ok_or("Выберите узел узора")?;
+                let node = e
+                    .doc
+                    .model
+                    .design_graph()
+                    .node(id)
+                    .ok_or("Узел не найден")?;
+                if graph_editor::pattern_label(&node.kind).is_none() {
+                    return Err("Выберите узел узора зон или дорожек".into());
+                }
+                self.design.pattern_gallery = open;
+                self.design.picker = None;
+                self.design.preview = None;
+                self.design.plan = false;
+            }
+            DesignEdit::ZoneAlgorithm(pattern) => {
+                let id = self.design.selected.ok_or("Выберите узел зон")?;
+                let mut g = e.doc.model.design_graph().clone();
+                let Some(project::design_graph::GraphNodeKind::ZonePattern { options, .. }) =
+                    g.node(id).map(|n| &n.kind)
+                else {
+                    return Err("Выберите узел зон".into());
+                };
+                let kind = project::design_graph::GraphNodeKind::ZonePattern {
+                    pattern,
+                    options: options.clone(),
+                };
+                if g.node(id).is_some_and(|n| n.kind == kind) {
+                    self.design.pattern_gallery = false;
+                    return Ok(());
+                }
+                g.set_kind(id, kind)?;
+                self.commit_design(e, g)?;
+                self.design.pattern_gallery = false;
+                e.status = "Алгоритм зон выбран · объекты изменятся только после применения".into();
+            }
+            DesignEdit::PathAlgorithm(pattern) => {
+                let id = self.design.selected.ok_or("Выберите узел дорожек")?;
+                let mut g = e.doc.model.design_graph().clone();
+                let Some(project::design_graph::GraphNodeKind::PathPattern {
+                    options,
+                    width_m,
+                    safe_boundary,
+                    ..
+                }) = g.node(id).map(|n| &n.kind)
+                else {
+                    return Err("Выберите узел дорожек".into());
+                };
+                let kind = project::design_graph::GraphNodeKind::PathPattern {
+                    pattern,
+                    options: options.clone(),
+                    width_m: *width_m,
+                    safe_boundary: *safe_boundary,
+                };
+                if g.node(id).is_some_and(|n| n.kind == kind) {
+                    self.design.pattern_gallery = false;
+                    return Ok(());
+                }
+                g.set_kind(id, kind)?;
+                self.commit_design(e, g)?;
+                self.design.pattern_gallery = false;
+                e.status =
+                    "Алгоритм дорожек выбран · объекты изменятся только после применения".into();
+            }
+            DesignEdit::BoundarySetback(enabled) => {
+                let id = self.design.selected.ok_or("Выберите узел дорожек")?;
+                let mut g = e.doc.model.design_graph().clone();
+                let Some(mut kind) = g.node(id).map(|n| n.kind.clone()) else {
+                    return Err("Узел не найден".into());
+                };
+                let project::design_graph::GraphNodeKind::PathPattern { safe_boundary, .. } =
+                    &mut kind
+                else {
+                    return Err("Выберите узел дорожек".into());
+                };
+                if *safe_boundary == enabled {
+                    return Ok(());
+                }
+                *safe_boundary = enabled;
+                g.set_kind(id, kind)?;
+                self.commit_design(e, g)?;
+                e.status = if enabled {
+                    "Отступ осей на ширину дорожки · рассчитайте предпросмотр"
+                } else {
+                    "Оси до границы · полоса может выступать за контур"
+                }
+                .into();
+            }
             DesignEdit::Pick(choice) => {
                 let id = self.design.selected.ok_or("Выберите узел")?;
                 let n = e
@@ -1441,13 +1607,15 @@ impl State {
                     .design
                     .selected
                     .filter(|id| {
-                        e.doc.model.design_graph().nodes.iter().any(|n| {
-                            n.id == *id
-                                && matches!(n.kind.output(), GraphPort::Plants | GraphPort::Paving)
-                        })
+                        e.doc
+                            .model
+                            .design_graph()
+                            .nodes
+                            .iter()
+                            .any(|n| n.id == *id && graph_editor::is_result(n.kind.output()))
                     })
                     .or(self.design.output)
-                    .ok_or("Выберите выход «Посадка» или «Мощение»")?;
+                    .ok_or("Выберите выход посадок, мощения, зон или дорожек")?;
                 self.design.preview = None;
                 let preview = e
                     .doc
@@ -2131,19 +2299,20 @@ impl State {
                     format!("Добавлено {n} реальных растений. Отменить можно одним действием.");
             }
             Action::PathWidth(delta) => {
+                let selected = self.selected(space).map(|sel| match sel {
+                    Selection::Record(id) | Selection::Geometry(id) => id,
+                });
                 if self.tool != Tool::Path
-                    && let Some(Selection::Geometry(id)) = self.selected(Space::Concept)
-                    && let Some(width) = e
-                        .doc
-                        .model
-                        .site()
-                        .and_then(|site| site.paths.iter().find(|p| p.entity == id))
-                        .map(|p| p.width)
+                    && let Some(id) = selected
+                    && let Some(path) = e.doc.model.path_design(id)
                 {
-                    e.doc
-                        .model
-                        .set_site_path_width(id, (width + delta).clamp(0.5, 20.))
-                        .map_err(|x| operation_error("Ширина не изменена", x))?;
+                    let width = (path.width + delta).clamp(0.5, 20.);
+                    let result = if e.doc.model.concept_path(id).is_some() {
+                        e.doc.model.set_concept_path_width(id, width)
+                    } else {
+                        e.doc.model.set_site_path_width(id, width)
+                    };
+                    result.map_err(|x| operation_error("Ширина не изменена", x))?;
                     self.confirm_reload = false;
                 } else {
                     self.path_width = (self.path_width + delta).clamp(0.5, 20.);
@@ -2307,6 +2476,18 @@ impl State {
             Action::Catalog(action) => self.edit_catalog(e, action, size)?,
             Action::DesignGraph(action) => self.edit_design(e, action, size)?,
             Action::EditPathWidth => self.open_editor(e, TextKind::PathWidthNumber),
+            Action::EditPathLabel(id) => self.open_editor(e, TextKind::PathLabel(id)),
+            Action::DeleteConceptPath(id) => {
+                e.doc.model.delete_concept_path(id).map_err(|x| {
+                    operation_error(
+                        "Дорожка не удалена; сначала отвяжите её от графа и ссылок",
+                        x,
+                    )
+                })?;
+                self.choose(space, None);
+                self.confirm_reload = false;
+                e.status = "Дорожка удалена · Ctrl+Z отменяет".into();
+            }
             Action::EditPlantText(field) => {
                 let id = self
                     .choice_record(Space::Detail)
@@ -2583,6 +2764,28 @@ impl State {
                 return Some(Selection::Record(*id));
             }
         }
+        if matches!(space, Space::Concept | Space::Detail) {
+            // Pick native paths by the nearest authored axis inside its actual
+            // width. At crossings choose the nearer axis, not insertion order.
+            if let Some((id, _)) = p
+                .concept_paths()
+                .filter_map(|(id, path)| {
+                    let Shape::Polyline { vertices } = &p.get(path.axis)?.shape else {
+                        return None;
+                    };
+                    let distance = vertices
+                        .windows(2)
+                        .map(|line| {
+                            geometry::closest_on_segment(world, line[0], line[1]).distance(world)
+                        })
+                        .min_by(f64::total_cmp)?;
+                    (distance <= path.width_m / 2. + aperture).then_some((id, distance))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+            {
+                return Some(Selection::Record(id));
+            }
+        }
         if space == Space::Concept
             && let Some(site) = p.site()
         {
@@ -2675,6 +2878,7 @@ impl State {
                     start: at,
                     delta: Vec2::ZERO,
                     space,
+                    vertex: None,
                 });
             } else {
                 self.choose(space, None);
@@ -2726,6 +2930,32 @@ impl State {
             if self.group_mode {
                 return self.toggle_group(e, at);
             }
+            if let Some(Selection::Record(id)) = self.selected(space)
+                && let Some((_, path)) = e.doc.model.concept_path(id)
+                && let Some(Shape::Polyline { vertices }) =
+                    e.doc.model.get(path.axis).map(|e| &e.shape)
+                && let Some((index, _)) = vertices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, pt)| {
+                        (
+                            index,
+                            self.local_position(&e.doc.model, space, *pt).distance(at),
+                        )
+                    })
+                    .filter(|(_, d)| *d <= 9.)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                self.drag = Some(Drag {
+                    target: Selection::Record(id),
+                    start: at,
+                    delta: Vec2::ZERO,
+                    space,
+                    vertex: Some(index),
+                });
+                e.status = "Перемещайте вершину оси".into();
+                return Ok(());
+            }
             let selected = self.plan_at(&e.doc.model, space, at);
             if selected.is_none_or(|target| !self.group[space as usize].contains(&target)) {
                 self.group[space as usize].clear();
@@ -2740,6 +2970,7 @@ impl State {
                         start: at,
                         delta: Vec2::ZERO,
                         space,
+                        vertex: None,
                     });
                 }
             }
@@ -2790,6 +3021,35 @@ impl State {
         }
         let dx = f64::from(shift.x);
         let dy = -f64::from(shift.y);
+        if let Some(index) = d.vertex
+            && let Selection::Record(id) = d.target
+            && let Some((_, path)) = e.doc.model.concept_path(id)
+        {
+            let axis = path.axis;
+            let mut vertices = match e.doc.model.get(axis).map(|e| &e.shape) {
+                Some(Shape::Polyline { vertices }) => vertices.clone(),
+                _ => return Err("Ось дорожки не найдена".into()),
+            };
+            let last = vertices.len().saturating_sub(1);
+            let closed = last >= 3 && vertices.first() == vertices.last();
+            let pt = vertices.get_mut(index).ok_or("Вершина не найдена")?;
+            *pt = pt.offset(dx, dy);
+            if closed && index == 0 {
+                vertices[last] = vertices[0];
+            } else if closed && index == last {
+                vertices[0] = vertices[last];
+            }
+
+            self.change(
+                e,
+                Command::Replace {
+                    id: axis,
+                    shape: Shape::Polyline { vertices },
+                },
+            )?;
+            e.status = "Вершина оси изменена · одна отменяемая команда".into();
+            return Ok(());
+        }
         if self.group[d.space as usize].len() > 1
             && self.group[d.space as usize].contains(&d.target)
         {
@@ -2862,6 +3122,14 @@ impl State {
                     Command::ReplaceRecord {
                         id,
                         item: Artifact::Plant { plant },
+                    }
+                }
+                Some(Artifact::ConceptPath { path })
+                    if matches!(d.space, Space::Concept | Space::Detail) =>
+                {
+                    Command::Transform {
+                        id: path.axis,
+                        transform: Similarity2::translation(dx, dy),
                     }
                 }
                 Some(Artifact::Surface { surface }) if d.space == Space::Concept => {
@@ -2989,6 +3257,7 @@ impl State {
                     self.design.pending = None;
                     self.design.drag = None;
                     self.design.picker = None;
+                    self.design.pattern_gallery = false;
                     self.design.adding = false;
                     None
                 }
@@ -4021,6 +4290,292 @@ pub(super) fn design_capture_phase(
     Ok(())
 }
 
+/// Exercise the same native graph actions in CI and produce comparison frames of
+/// every available algorithm on one concave source. The seed file is usable by
+/// the independent actual pointer/keyboard test via `--spaces`.
+pub(super) fn seed_pattern_graph(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
+    use graph_editor::{Choice, NodeType};
+    s.apply(e, Action::Tab(Space::Concept), size)?;
+    s.change(
+        e,
+        Command::CreateConceptSurface(SurfaceDraft {
+            vertices: [
+                (0., 0.),
+                (30., 0.),
+                (30., 30.),
+                (20., 30.),
+                (20., 20.),
+                (10., 20.),
+                (10., 30.),
+                (0., 30.),
+            ]
+            .into_iter()
+            .map(|(x, y)| Point2::new(x, y))
+            .collect(),
+            label: "Участок 800 м² · вогнутая граница".into(),
+            note: None,
+            tint: [116, 120, 112],
+            texture_ref: None,
+        }),
+    )?;
+    let source = e
+        .doc
+        .model
+        .records()
+        .iter()
+        .find_map(|(id, a)| matches!(a, Artifact::Surface { .. }).then_some(*id))
+        .ok_or("Нет контура")?;
+    let mut paving = project::catalog::PavingCatalogEntry::default();
+    paving.profile.name = "Пример · покрытие узора".into();
+    s.change(
+        e,
+        Command::Append(Artifact::PavingCatalog { entry: paving }),
+    )?;
+    let mut plant = project::catalog::PlantCatalogEntry::default();
+    plant.profile.name = "Пример · растение узора".into();
+    let plant_id = s.change(e, Command::Append(Artifact::PlantCatalog { entry: plant }))?;
+    let manual = s.change(
+        e,
+        Command::Append(Artifact::Symbol {
+            symbol: ConceptSymbol {
+                generation: None,
+                kind: ConceptKind::Tree,
+                label: "Ручное дерево вне узора".into(),
+                position: Point2::new(-4., 4.),
+                diameter_m: 3.,
+                note: None,
+            },
+        }),
+    )?;
+    e.doc
+        .model
+        .detail_from_catalog(manual, plant_id)
+        .map_err(|x| x.to_string())?;
+    let seed = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(e.path.with_extension("seed.json"))
+        .and_then(|mut f| f.write_all(seed.as_bytes()))
+        .map_err(|x| x.to_string())?;
+    let act = |s: &mut State, e: &mut Editor, a| s.apply(e, Action::DesignGraph(a), size);
+    act(s, e, DesignEdit::Toggle)?;
+    act(s, e, DesignEdit::Add(NodeType::Contour))?;
+    let contour = s.design.selected.ok_or("Нет узла контура")?;
+    act(s, e, DesignEdit::Pick(Choice::Contour))?;
+    act(s, e, DesignEdit::Choose(source))?;
+    for t in [NodeType::ZonePattern, NodeType::PathPattern] {
+        act(s, e, DesignEdit::Add(t))?;
+        let id = s.design.selected.ok_or("Нет узла узора")?;
+        act(s, e, DesignEdit::Output(contour))?;
+        act(s, e, DesignEdit::Input(id, 0))?;
+    }
+    Ok(())
+}
+
+pub(super) fn pattern_capture_phase(
+    e: &mut Editor,
+    s: &mut State,
+    phase: usize,
+    size: Vec2,
+) -> Result<(), String> {
+    use graph_editor::{Choice, NodeType};
+    use project::design_graph::{GraphPort, GraphTerrain};
+    use project::design_patterns::{PathPattern, ZonePattern};
+    let find = |port| {
+        e.doc
+            .model
+            .design_graph()
+            .nodes
+            .iter()
+            .find(|n| n.kind.output() == port)
+            .map(|n| n.id)
+            .ok_or("Нет выхода узора")
+    };
+    let zone = find(GraphPort::Zones)?;
+    let path = find(GraphPort::Paths)?;
+    let act = |s: &mut State, e: &mut Editor, a| s.apply(e, Action::DesignGraph(a), size);
+    if phase <= 15 {
+        e.doc.active = Space::Concept;
+        s.design.open = true;
+        s.design.plan = false;
+        s.design.fit(e.doc.model.design_graph(), size);
+        let id = if (1..=5).contains(&phase) { zone } else { path };
+        act(s, e, DesignEdit::Select(id))?;
+        if phase == 0 {
+            act(s, e, DesignEdit::PatternGallery(true))?;
+            return Ok(());
+        }
+        let before = e.doc.model.records().len();
+        if phase <= 5 {
+            act(
+                s,
+                e,
+                DesignEdit::ZoneAlgorithm(graph_editor::ZONE_PATTERNS[phase - 1]),
+            )?;
+        } else if phase == 15 {
+            act(s, e, DesignEdit::PathAlgorithm(PathPattern::Chladni))?;
+            act(s, e, DesignEdit::BoundarySetback(true))?;
+        } else {
+            act(
+                s,
+                e,
+                DesignEdit::PathAlgorithm(graph_editor::PATH_PATTERNS[phase - 6]),
+            )?;
+        }
+        act(s, e, DesignEdit::Preview)?;
+        if phase == 15 {
+            e.status = "Хладни · проверенный отступ осей на ширину дорожки".into();
+        }
+        let p = s.design.preview.as_ref().ok_or("Нет предпросмотра узора")?;
+        if p.terrain != GraphTerrain::FlatDatum
+            || e.doc.model.records().len() != before
+            || p.diff.added == 0
+        {
+            return Err("Предпросмотр не должен менять объекты или быть пустым".into());
+        }
+        if phase <= 5
+            && ((p.zones.iter().map(|z| z.area_m2).sum::<f64>() - 800.).abs() > 0.02
+                || p.zones.len() < 2)
+        {
+            return Err("Разбиение не сохраняет площадь участка".into());
+        }
+        if phase >= 6 && (p.paths.is_empty() || !p.zones.is_empty()) {
+            return Err("Дорожки не являются зонами".into());
+        }
+        println!(
+            "Actual pattern preview phase {phase}: {} zones / {} paths, exact model unchanged",
+            p.zones.len(),
+            p.paths.len()
+        );
+        act(s, e, DesignEdit::Plan(true))?;
+        return Ok(());
+    }
+    if phase == 16 {
+        let source_before = e.doc.model.records().to_vec();
+        act(s, e, DesignEdit::Select(zone))?;
+        act(s, e, DesignEdit::ZoneAlgorithm(ZonePattern::Voronoi))?;
+        act(s, e, DesignEdit::Preview)?;
+        act(s, e, DesignEdit::Apply)?;
+        act(s, e, DesignEdit::Select(path))?;
+        act(s, e, DesignEdit::PathAlgorithm(PathPattern::Chladni))?;
+        act(s, e, DesignEdit::BoundarySetback(false))?;
+        act(s, e, DesignEdit::Preview)?;
+        let before = e.doc.model.to_json().map_err(|x| x.to_string())?;
+        act(s, e, DesignEdit::Apply)?;
+        let semantic = |v: &str| -> Result<serde_json::Value, String> {
+            let mut v: serde_json::Value = serde_json::from_str(v).map_err(|x| x.to_string())?;
+            v.as_object_mut().ok_or("Нет проекта")?.remove("next_id");
+            Ok(v)
+        };
+        let after = e.doc.model.to_json().map_err(|x| x.to_string())?;
+        s.apply(e, Action::Undo, size)?;
+        if semantic(&e.doc.model.to_json().map_err(|x| x.to_string())?)? != semantic(&before)? {
+            return Err("Отмена дорожек не атомарна".into());
+        }
+        s.apply(e, Action::Redo, size)?;
+        if semantic(&e.doc.model.to_json().map_err(|x| x.to_string())?)? != semantic(&after)? {
+            return Err("Повтор дорожек не атомарен".into());
+        }
+        let ids = e
+            .doc
+            .model
+            .design_graph()
+            .generated
+            .iter()
+            .filter(|r| r.active && r.key.output == path)
+            .map(|r| (r.key, r.object_id))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let edited = *ids.values().next().ok_or("Нет реальной дорожки")?;
+        e.doc
+            .model
+            .set_concept_path_width(edited, 0.8)
+            .map_err(|x| x.to_string())?;
+        let saved_path = e.doc.model.record(edited).cloned();
+        act(s, e, DesignEdit::Select(path))?;
+        act(s, e, DesignEdit::Parameter(DesignParam::Width))?;
+        s.editing.as_mut().ok_or("Нет ширины")?.buffer = "1.5".into();
+        s.apply(e, Action::ApplyText, size)?;
+        act(s, e, DesignEdit::Preview)?;
+        if s.design
+            .preview
+            .as_ref()
+            .is_none_or(|p| p.diff.protected != 1 || p.diff.updated == 0)
+        {
+            return Err("Ручная ширина не защищена или нет обновления".into());
+        }
+        act(s, e, DesignEdit::Apply)?;
+        if e.doc.model.record(edited).cloned() != saved_path
+            || e.doc
+                .model
+                .design_graph()
+                .generated
+                .iter()
+                .filter(|r| r.active && r.key.output == path)
+                .any(|r| ids.get(&r.key) != Some(&r.object_id))
+        {
+            return Err("Потеря стабильных ID/ручного пути".into());
+        }
+        // Compose an actual generated zone into the existing L3 paving graph.
+        let zone_id = e
+            .doc
+            .model
+            .design_graph()
+            .generated
+            .iter()
+            .find(|r| r.active && r.key.output == zone)
+            .map(|r| r.object_id)
+            .ok_or("Нет реальной зоны")?;
+        let catalog = e
+            .doc
+            .model
+            .records()
+            .iter()
+            .find_map(|(id, a)| matches!(a, Artifact::PavingCatalog { .. }).then_some(*id))
+            .ok_or("Нет конструкции")?;
+        act(s, e, DesignEdit::Add(NodeType::Contour))?;
+        let region = s.design.selected.ok_or("Нет контура зоны")?;
+        act(s, e, DesignEdit::Pick(Choice::Contour))?;
+        act(s, e, DesignEdit::Choose(zone_id))?;
+        act(s, e, DesignEdit::Add(NodeType::PavingCatalog))?;
+        let recipe = s.design.selected.ok_or("Нет узла конструкции")?;
+        act(s, e, DesignEdit::Pick(Choice::PavingCatalog))?;
+        act(s, e, DesignEdit::Choose(catalog))?;
+        act(s, e, DesignEdit::Add(NodeType::PavingLayout))?;
+        let paving = s.design.selected.ok_or("Нет выхода мощения")?;
+        act(s, e, DesignEdit::Output(region))?;
+        act(s, e, DesignEdit::Input(paving, 0))?;
+        act(s, e, DesignEdit::Output(recipe))?;
+        act(s, e, DesignEdit::Input(paving, 1))?;
+        act(s, e, DesignEdit::Preview)?;
+        act(s, e, DesignEdit::Apply)?;
+        for (id, item) in source_before.iter() {
+            if e.doc.model.record(*id) != Some(item) {
+                return Err("Исходная или ручная запись изменена".into());
+            }
+        }
+        s.apply(e, Action::Save, size)?;
+        let saved = e.doc.model.to_json().map_err(|x| x.to_string())?;
+        e.key(KeyCode::KeyO, true, None)?;
+        if e.doc.model.to_json().map_err(|x| x.to_string())? != saved {
+            return Err("Узор изменился при открытии".into());
+        }
+        s.saved_revision = e.doc.model.revision();
+        s.design.open = false;
+        e.doc.active = Space::Concept;
+        s.fit(&e.doc.model, Space::Concept, size);
+        s.choose(Space::Concept, None);
+        return Ok(());
+    }
+    s.design.open = false;
+    e.doc.active = Space::Detail;
+    s.choose(Space::Detail, None);
+    s.fit(&e.doc.model, Space::Detail, size);
+    s.apply(e, Action::DetailOverview, size)?;
+    Ok(())
+}
+
 pub(super) fn seed_catalog(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
     let catalog =
         |s: &mut State, e: &mut Editor, a: CatalogEdit| s.apply(e, Action::Catalog(a), size);
@@ -4322,6 +4877,94 @@ mod tests {
         }
     }
     #[test]
+    fn native_closed_path_seam_vertex_move_preserves_closure() {
+        let size = Vec2::new(900., 660.);
+        let (mut e, mut s) = (editor(), State::default());
+        s.apply(&mut e, Action::Tab(Space::Concept), size).unwrap();
+        let id = e
+            .doc
+            .model
+            .add_concept_path(project::ConceptPathDraft {
+                points: vec![
+                    Point2::new(0., 0.),
+                    Point2::new(10., 0.),
+                    Point2::new(10., 10.),
+                    Point2::new(0., 10.),
+                    Point2::new(0., 0.),
+                ],
+                width_m: 2.,
+                label: "Кольцо".into(),
+            })
+            .unwrap()
+            .id;
+        s.choose(Space::Concept, Some(Selection::Record(id)));
+        let first = s.local_position(&e.doc.model, Space::Concept, Point2::new(0., 0.));
+        s.press(&mut e, first).unwrap();
+        let end = first + Vec2::new(s.view(Space::Concept).zoom, 0.);
+        s.motion(&e, end);
+        s.release(&mut e, end).unwrap();
+        let path = e.doc.model.path_design(id).unwrap();
+        assert_eq!(path.axis.first(), path.axis.last());
+        assert!(path.axis[0].distance(Point2::new(1., 0.)) < 1e-5);
+        assert_eq!(path.axis[1], Point2::new(10., 0.));
+        s.apply(&mut e, Action::Undo, size).unwrap();
+        assert_eq!(
+            e.doc.model.path_design(id).unwrap().axis[0],
+            Point2::new(0., 0.)
+        );
+    }
+    #[test]
+    fn native_path_manual_width_label_axis_and_vertex_undo() {
+        let size = Vec2::new(900., 660.);
+        let (mut e, mut s) = (editor(), State::default());
+        s.apply(&mut e, Action::Tab(Space::Concept), size).unwrap();
+        s.apply(&mut e, Action::Tool(Tool::Path), size).unwrap();
+        s.draft = vec![Point2::new(0., 0.), Point2::new(10., 0.)];
+        s.finish_draft(&mut e).unwrap();
+        let id = s.choice_record(Space::Concept).unwrap();
+        assert!(e.doc.model.site().is_none());
+        assert_eq!(e.doc.model.path_design(id).unwrap().width, 3.);
+        s.apply(&mut e, Action::Tool(Tool::Pick), size).unwrap();
+        s.apply(&mut e, Action::EditPathWidth, size).unwrap();
+        s.editing.as_mut().unwrap().buffer = "175 см".into();
+        s.apply(&mut e, Action::ApplyText, size).unwrap();
+        assert_eq!(e.doc.model.path_design(id).unwrap().width, 1.75);
+        s.apply(&mut e, Action::EditPathLabel(id), size).unwrap();
+        s.editing.as_mut().unwrap().buffer = "Тропа в парке".into();
+        s.apply(&mut e, Action::ApplyText, size).unwrap();
+        assert_eq!(
+            e.doc.model.concept_path(id).unwrap().1.label,
+            "Тропа в парке"
+        );
+        let zoom = s.view(Space::Concept).zoom;
+        let at = s.local_position(&e.doc.model, Space::Concept, Point2::new(5., 0.));
+        s.press(&mut e, at).unwrap();
+        assert_eq!(s.drag.unwrap().vertex, None);
+        let next = at + Vec2::new(zoom, -zoom);
+        s.motion(&e, next);
+        s.release(&mut e, next).unwrap();
+        let moved = e.doc.model.path_design(id).unwrap().axis;
+        assert!(moved[0].distance(Point2::new(1., 1.)) < 1e-5);
+        let vertex = s.local_position(&e.doc.model, Space::Concept, moved[0]);
+        s.press(&mut e, vertex).unwrap();
+        assert_eq!(s.drag.unwrap().vertex, Some(0));
+        let next = vertex + Vec2::new(0., -2. * zoom);
+        s.motion(&e, next);
+        s.release(&mut e, next).unwrap();
+        let edited = e.doc.model.path_design(id).unwrap().axis;
+        assert!(edited[0].distance(Point2::new(1., 3.)) < 1e-5);
+        assert_eq!(edited[1], moved[1]);
+        s.apply(&mut e, Action::Undo, size).unwrap();
+        assert_eq!(e.doc.model.path_design(id).unwrap().axis, moved);
+        s.apply(&mut e, Action::Redo, size).unwrap();
+        assert_eq!(e.doc.model.path_design(id).unwrap().axis, edited);
+        s.apply(&mut e, Action::DeleteConceptPath(id), size)
+            .unwrap();
+        assert!(e.doc.model.concept_path(id).is_none());
+        s.apply(&mut e, Action::Undo, size).unwrap();
+        assert_eq!(e.doc.model.path_design(id).unwrap().axis, edited);
+    }
+    #[test]
     fn design_graph_native_actions_reject_types_drag_disconnect_and_undo() {
         use graph_editor::NodeType;
         let size = Vec2::new(900., 660.);
@@ -4469,6 +5112,7 @@ mod tests {
                 start: Vec2::ZERO,
                 delta: Vec2::new(40., 20.),
                 space: Space::Vision,
+                vertex: None,
             },
         )
         .unwrap();
@@ -4494,6 +5138,7 @@ mod tests {
                 start: Vec2::ZERO,
                 delta: Vec2::new(60., 0.),
                 space: Space::Detail,
+                vertex: None,
             },
         )
         .unwrap();

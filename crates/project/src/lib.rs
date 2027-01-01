@@ -1,6 +1,9 @@
 //! Versioned project model and reversible commands. Renderers consume revisions/deltas, not ECS state.
 pub mod catalog;
+mod concept_path;
 pub mod design_graph;
+pub mod design_patterns;
+pub use concept_path::{ConceptPath, ConceptPathDraft};
 mod domain;
 pub mod dwg;
 pub mod dxf;
@@ -27,7 +30,7 @@ use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 pub use workflow::Artifact;
 
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -137,6 +140,7 @@ pub enum Command {
     },
     SetVision(Box<VisionLayout>),
     CreateConceptSurface(SurfaceDraft),
+    CreateConceptPath(ConceptPathDraft),
     CreateDetailedPaving(PavingDraft),
     CreateGroundCover(planting::GroundCoverDraft),
     Add(Shape),
@@ -300,7 +304,7 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=12) {
+        if !matches!(version, 1..=13) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
@@ -337,6 +341,9 @@ impl Project {
             return Err(ProjectError::InvalidMetadata);
         }
         if file.schema_version < 12 && !file.design_graph.is_empty() {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        if file.schema_version < 13 && file.needs_v13() {
             return Err(ProjectError::InvalidMetadata);
         }
         file.schema_version = SCHEMA_VERSION;
@@ -529,6 +536,7 @@ impl Project {
             Command::ReplaceRecord { id, item } => self.replace_record(id, item)?,
             Command::SetVision(layout) => self.set_vision(*layout)?,
             Command::CreateConceptSurface(draft) => self.create_surface(draft)?,
+            Command::CreateConceptPath(draft) => self.create_concept_path(draft)?,
             Command::CreateDetailedPaving(draft) => self.detail_surface(draft)?,
             Command::CreateGroundCover(draft) => self.create_ground_cover(draft)?,
             Command::Add(shape) => {

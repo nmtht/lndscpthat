@@ -59,6 +59,7 @@ fn main() -> AppExit {
                 | "--site-demo"
                 | "--catalog-demo"
                 | "--design-graph-demo"
+                | "--pattern-demo"
                 | "--dense-demo"
                 | "--dense-stress-demo"
         )
@@ -71,6 +72,7 @@ fn main() -> AppExit {
             "--site-demo" => spaces::DemoMode::Site,
             "--catalog-demo" => spaces::DemoMode::Catalog,
             "--design-graph-demo" => spaces::DemoMode::DesignGraph,
+            "--pattern-demo" => spaces::DemoMode::PatternGraph,
             "--dense-demo" => spaces::DemoMode::Dense,
             "--dense-stress-demo" => spaces::DemoMode::DenseStress,
             _ => spaces::DemoMode::Native,
@@ -85,6 +87,7 @@ fn main() -> AppExit {
                 spaces::DemoMode::Site => "benchmarks/output/site-demo.json".into(),
                 spaces::DemoMode::Catalog => "benchmarks/output/catalog-demo.json".into(),
                 spaces::DemoMode::DesignGraph => "benchmarks/output/design-graph-demo.json".into(),
+                spaces::DemoMode::PatternGraph => "benchmarks/output/pattern-demo.json".into(),
                 spaces::DemoMode::Dense => "benchmarks/output/dense-demo.json".into(),
                 spaces::DemoMode::DenseStress => "benchmarks/output/dense-stress-demo.json".into(),
             },

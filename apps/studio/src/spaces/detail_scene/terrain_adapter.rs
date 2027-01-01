@@ -64,29 +64,75 @@ impl TerrainFrame {
         }
     }
     pub fn path_mesh(&self, path: &terrain::PathDesign, anchor: Point2) -> Option<Mesh> {
-        let tin = self.tin.as_ref()?;
-        let uv_anchor = local64(*path.axis.first()?, anchor);
-        // Reuse the authored axis, width and joins from the path core but do
-        // not interpolate its two side elevations across a terrain crest.
-        // Split every ribbon triangle in XY at actual TIN face boundaries,
-        // just like detailed paving. On each resulting triangle the terrain
-        // is planar, so the 25mm visual offset is valid over its interior too.
-        let path = terrain::drape_path(tin, path, 0.75).ok()?;
+        self.path_mesh_impl(path, anchor, false).0
+    }
+    /// Native concept path axes may end at the surveyed boundary. Draw only
+    /// the intersection of their width-aware ribbon with actual TIN faces.
+    /// The caller reports any partial or omitted visual footprint explicitly.
+    pub fn concept_path_mesh(
+        &self,
+        path: &terrain::PathDesign,
+        anchor: Point2,
+    ) -> (Option<Mesh>, bool) {
+        self.path_mesh_impl(path, anchor, true)
+    }
+    fn path_mesh_impl(
+        &self,
+        path: &terrain::PathDesign,
+        anchor: Point2,
+        partial: bool,
+    ) -> (Option<Mesh>, bool) {
+        let Some(first) = path.axis.first() else {
+            return (None, true);
+        };
+        // All native network segments share survey/project-space texture
+        // origin, so overlapping junctions do not introduce mismatched UVs.
+        let uv_anchor = if partial {
+            DVec3::ZERO
+        } else {
+            local64(*first, anchor)
+        };
+        let triangles = if partial {
+            terrain::native_path_triangles(path)
+        } else {
+            match &self.tin {
+                Some(tin) => terrain::drape_path(tin, path, 0.75),
+                None => terrain::path_ribbon(path, 0.75),
+            }
+            .map(|ribbon| {
+                ribbon
+                    .triangles
+                    .iter()
+                    .map(|indices| indices.map(|i| ribbon.vertices[i].at))
+                    .collect()
+            })
+        };
+        let Ok(triangles) = triangles else {
+            return (None, true);
+        };
         let faces: Vec<_> = self.faces(anchor).collect();
         let mut mesh = Geometry::default();
         let mut tops = Vec::new();
-        for indices in path.triangles {
-            let subject = indices.map(|i| xz(local64(path.vertices[i].at, anchor)));
+        let mut clipped = false;
+        for triangle in triangles {
+            let subject = triangle.map(|p| xz(local64(p, anchor)));
             let expected = area2(subject[0], subject[1], subject[2]).abs() * 0.5;
             if expected <= 1e-12 {
                 continue;
             }
             tops.clear();
-            clip_top(subject, &faces, &mut tops);
-            // Never show a silently cropped path. The page's engineering
-            // quantities and path data remain independent of this skin.
-            if (top_area(&tops) - expected).abs() > 1e-7 * expected.max(1.) {
-                return None;
+            if self.tin.is_some() {
+                // Split at actual TIN faces, not a straight interpolation
+                // across the path sides (which can intersect a terrain ridge).
+                clip_top(subject, &faces, &mut tops);
+                if (top_area(&tops) - expected).abs() > 1e-7 * expected.max(1.) {
+                    clipped = true;
+                    if !partial {
+                        return (None, true);
+                    }
+                }
+            } else {
+                tops.push(subject.map(|p| DVec3::new(p.x, 0., p.y)));
             }
             for tri in &tops {
                 let tri = tri.map(|p| p + DVec3::Y * 0.025);
@@ -94,7 +140,7 @@ impl TerrainFrame {
                 mesh.triangle(tri, uv, true);
             }
         }
-        mesh.finish(true)
+        (mesh.finish(true), clipped)
     }
     pub fn mesh(&self, anchor: Point2) -> Option<Mesh> {
         let tin = self.tin.as_ref()?;
@@ -433,6 +479,43 @@ mod tests {
             anchor,
             TerrainFrame::from_tin(Arc::new(src.build().unwrap())),
         )
+    }
+    #[test]
+    fn native_path_flat_and_survey_edge_uses_real_width_and_datum() {
+        let (a, survey) = fixture();
+        let path = terrain::PathDesign {
+            axis: vec![a.offset(0., 2.), a.offset(0., 8.)],
+            width: 2.,
+        };
+        let flat = TerrainFrame::default();
+        let area_and_height = |f: &TerrainFrame, mesh: Mesh| {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("path positions absent")
+            };
+            points
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| {
+                    let t = tri.map(|p| DVec3::from_array(p.map(f64::from)));
+                    let mid = (t[0] + t[1] + t[2]) / 3.;
+                    let elev = f.elevation(a.offset(mid.x, -mid.z)).unwrap();
+                    assert!((mid.y - elev - 0.025).abs() < 0.002);
+                    ((t[1].x - t[0].x) * (t[2].z - t[0].z) - (t[1].z - t[0].z) * (t[2].x - t[0].x))
+                        .abs()
+                        * 0.5
+                })
+                .sum::<f64>()
+        };
+        let (m, clip) = flat.concept_path_mesh(&path, a);
+        assert!(!clip);
+        assert!((area_and_height(&flat, m.unwrap()) - 12.).abs() < 1e-5);
+        let (m, clip) = survey.concept_path_mesh(&path, a);
+        assert!(clip);
+        assert!((area_and_height(&survey, m.unwrap()) - 6.).abs() < 1e-5);
+        assert!(survey.path_mesh(&path, a).is_none());
     }
     #[test]
     fn exact_ground_hit_large_coordinates() {
