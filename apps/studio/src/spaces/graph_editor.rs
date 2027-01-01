@@ -5,6 +5,7 @@ use project::{
     Artifact, EntityId, Project,
     design_graph::{DesignGraph, GraphNode, GraphNodeKind, GraphPort, GraphPreview, NodeId},
     design_patterns::{PathPattern, PatternOptions, ZonePattern},
+    organic_patterns::{FlowOptions, FlowPreset},
 };
 pub(super) const CARD_W: f32 = 208.;
 pub(super) const PORT_STEP: f32 = 28.;
@@ -58,8 +59,11 @@ pub(super) fn is_result(port: GraphPort) -> bool {
         GraphPort::Plants | GraphPort::Paving | GraphPort::Zones | GraphPort::Paths
     )
 }
+pub(super) fn is_previewable(port: GraphPort) -> bool {
+    is_result(port) || port == GraphPort::FlowField
+}
 fn output_kind(k: &GraphNodeKind) -> bool {
-    is_result(k.output())
+    is_previewable(k.output())
 }
 impl State {
     pub fn prune(&mut self, p: &Project) {
@@ -216,9 +220,12 @@ pub(super) enum NodeType {
     PavingLayout,
     ZonePattern,
     PathPattern,
+    FlowField,
+    FlowPaths,
+    FlowZones,
 }
 impl NodeType {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 15] = [
         Self::Contour,
         Self::Axis,
         Self::PathExclusion,
@@ -231,6 +238,9 @@ impl NodeType {
         Self::PavingLayout,
         Self::ZonePattern,
         Self::PathPattern,
+        Self::FlowField,
+        Self::FlowPaths,
+        Self::FlowZones,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -246,6 +256,9 @@ impl NodeType {
             Self::PavingLayout => "Мощение · выход",
             Self::ZonePattern => "Узор зон",
             Self::PathPattern => "Узор дорожек",
+            Self::FlowField => "Биопоток",
+            Self::FlowPaths => "Дорожки потока",
+            Self::FlowZones => "Острова потока",
         }
     }
     pub fn kind(self, selected: Option<EntityId>, p: &Project) -> GraphNodeKind {
@@ -282,6 +295,11 @@ impl NodeType {
                 width_m: 1.2,
                 safe_boundary: false,
             },
+            Self::FlowField => GraphNodeKind::FlowField {
+                options: FlowOptions::default(),
+            },
+            Self::FlowPaths => GraphNodeKind::FlowPaths,
+            Self::FlowZones => GraphNodeKind::FlowZones,
         }
     }
 }
@@ -302,6 +320,9 @@ pub(super) fn node_label(k: &GraphNodeKind) -> &'static str {
         GraphNodeKind::PavingLayout => NodeType::PavingLayout,
         GraphNodeKind::ZonePattern { .. } => NodeType::ZonePattern,
         GraphNodeKind::PathPattern { .. } => NodeType::PathPattern,
+        GraphNodeKind::FlowField { .. } => NodeType::FlowField,
+        GraphNodeKind::FlowPaths => NodeType::FlowPaths,
+        GraphNodeKind::FlowZones => NodeType::FlowZones,
     }
     .label()
 }
@@ -317,7 +338,19 @@ pub(super) fn port_label(p: GraphPort) -> &'static str {
         GraphPort::Paving => "Мощение",
         GraphPort::Zones => "Зоны",
         GraphPort::Paths => "Дорожки",
+        GraphPort::FlowField => "Поток",
     }
+}
+pub(super) fn input_label(k: &GraphNodeKind, slot: usize, port: GraphPort) -> &'static str {
+    if matches!(k, GraphNodeKind::FlowField { .. }) {
+        return match slot {
+            0 => "Граница",
+            1 => "Направляющая",
+            2 => "Запрет (опц.)",
+            _ => port_label(port),
+        };
+    }
+    port_label(port)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Choice {
@@ -339,6 +372,12 @@ pub(super) enum Param {
     Resolution,
     Jitter,
     Width,
+    Curvature,
+    Attraction,
+    DensityGradient,
+    BranchProbability,
+    Elongation,
+    IslandFullness,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Edit {
@@ -357,6 +396,8 @@ pub(super) enum Edit {
     PatternGallery(bool),
     ZoneAlgorithm(ZonePattern),
     PathAlgorithm(PathPattern),
+    FlowPreset(FlowPreset),
+    FlowVariant,
     BoundarySetback(bool),
     Pick(Choice),
     Choose(EntityId),
@@ -382,6 +423,12 @@ pub(super) fn param_label(p: Param) -> &'static str {
         Param::Resolution => "Разрешение",
         Param::Jitter => "Разброс 0–1",
         Param::Width => "Ширина, м",
+        Param::Curvature => "Кривизна 0–1",
+        Param::Attraction => "Притяжение 0–1",
+        Param::DensityGradient => "Градиент плотности ±0,8",
+        Param::BranchProbability => "Ветвление 0–1",
+        Param::Elongation => "Вытянутость 1,2–8",
+        Param::IslandFullness => "Полнота островов 0,35–1",
     }
 }
 pub(super) const ZONE_PATTERNS: [ZonePattern; 5] = [
@@ -423,6 +470,47 @@ pub(super) fn path_label(p: PathPattern) -> &'static str {
         PathPattern::Concentric => "Кольца",
         PathPattern::Branching => "Ветвление",
     }
+}
+pub(super) const FLOW_PRESETS: [FlowPreset; 3] = [
+    FlowPreset::FlowIslands,
+    FlowPreset::BranchingVeins,
+    FlowPreset::MeadowPods,
+];
+pub(super) fn flow_label(p: FlowPreset) -> &'static str {
+    match p {
+        FlowPreset::FlowIslands => "Текучие острова",
+        FlowPreset::BranchingVeins => "Жилки и ветви",
+        FlowPreset::MeadowPods => "Луговые куртины",
+    }
+}
+pub(super) fn flow_description(p: FlowPreset) -> &'static str {
+    match p {
+        FlowPreset::FlowIslands => "Длинные изгибы и вытянутые острова между руслами.",
+        FlowPreset::BranchingVeins => "Ветви отходят от направляющей и возвращаются к ней.",
+        FlowPreset::MeadowPods => "Разреженные дорожки, свободные группы зелёных островов.",
+    }
+}
+pub(super) fn set_flow_preset(
+    k: &GraphNodeKind,
+    preset: FlowPreset,
+) -> Result<GraphNodeKind, String> {
+    let GraphNodeKind::FlowField { options } = k else {
+        return Err("Выберите узел биопотока".into());
+    };
+    let mut options = options.clone();
+    options.preset = preset;
+    options.validate()?;
+    Ok(GraphNodeKind::FlowField { options })
+}
+pub(super) fn flow_variant(k: &GraphNodeKind) -> Result<GraphNodeKind, String> {
+    let GraphNodeKind::FlowField { options } = k else {
+        return Err("Выберите узел биопотока".into());
+    };
+    let mut options = options.clone();
+    // Neighbouring stored seeds are hashed inside the deterministic generator.
+    // Changing seed is a normal undoable node edit, never an implicit apply.
+    options.seed = options.seed.wrapping_add(1);
+    Ok(GraphNodeKind::FlowField { options })
 }
 pub(super) fn pattern_label(k: &GraphNodeKind) -> Option<&'static str> {
     match k {
@@ -470,6 +558,17 @@ pub(super) fn node_params(k: &GraphNodeKind) -> Vec<Param> {
         GraphNodeKind::Field { .. } => vec![Param::Seed, Param::Spacing, Param::Density],
         GraphNodeKind::PathExclusion { .. } => vec![Param::Clearance],
         GraphNodeKind::Mix { .. } => vec![Param::Seed, Param::Weight],
+        GraphNodeKind::FlowField { .. } => vec![
+            Param::Spacing,
+            Param::Width,
+            Param::Curvature,
+            Param::Attraction,
+            Param::DensityGradient,
+            Param::BranchProbability,
+            Param::Elongation,
+            Param::IslandFullness,
+            Param::Seed,
+        ],
         GraphNodeKind::ZonePattern { pattern, .. } => {
             if *pattern == ZonePattern::Voronoi {
                 vec![Param::Spacing, Param::Angle, Param::Seed, Param::Jitter]
@@ -513,6 +612,20 @@ pub(super) fn node_params(k: &GraphNodeKind) -> Vec<Param> {
     }
 }
 pub(super) fn param_value(k: &GraphNodeKind, p: Param) -> Option<String> {
+    if let GraphNodeKind::FlowField { options: o } = k {
+        return match p {
+            Param::Seed => Some(o.seed.to_string()),
+            Param::Spacing => Some(o.spacing_m.to_string()),
+            Param::Width => Some(o.path_width_m.to_string()),
+            Param::Curvature => Some(o.curvature.to_string()),
+            Param::Attraction => Some(o.attraction.to_string()),
+            Param::DensityGradient => Some(o.density_gradient.to_string()),
+            Param::BranchProbability => Some(o.branch_probability.to_string()),
+            Param::Elongation => Some(o.elongation.to_string()),
+            Param::IslandFullness => Some(o.island_fullness.to_string()),
+            _ => None,
+        };
+    }
     if let Some(o) = options(k) {
         return match p {
             Param::Seed => Some(o.seed.to_string()),
@@ -559,6 +672,27 @@ pub(super) fn set_param(k: &GraphNodeKind, p: Param, value: &str) -> Result<Grap
             Ok(x)
         }
     };
+    if let GraphNodeKind::FlowField { options } = &mut next {
+        match p {
+            Param::Seed => {
+                options.seed = value
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| "Зерно — целое неотрицательное число")?
+            }
+            Param::Spacing => options.spacing_m = f()?,
+            Param::Width => options.path_width_m = f()?,
+            Param::Curvature => options.curvature = f()?,
+            Param::Attraction => options.attraction = f()?,
+            Param::DensityGradient => options.density_gradient = f()?,
+            Param::BranchProbability => options.branch_probability = f()?,
+            Param::Elongation => options.elongation = f()?,
+            Param::IslandFullness => options.island_fullness = f()?,
+            _ => return Err("Нет параметра у биопотока".into()),
+        }
+        options.validate()?;
+        return Ok(next);
+    }
     if let GraphNodeKind::PathPattern { width_m, .. } = &mut next
         && p == Param::Width
     {
@@ -675,4 +809,39 @@ pub(super) fn set_choice(
         Choice::PlantCatalog => GraphNodeKind::PlantCatalog { catalog: Some(id) },
         Choice::PavingCatalog => GraphNodeKind::PavingCatalog { catalog: Some(id) },
     })
+}
+
+#[cfg(test)]
+mod flow_ui_tests {
+    use super::*;
+
+    #[test]
+    fn flow_controls_edit_validated_shared_options() {
+        let k = GraphNodeKind::FlowField {
+            options: FlowOptions::default(),
+        };
+        let edited = set_param(&k, Param::Curvature, "0,72").unwrap();
+        assert_eq!(
+            param_value(&edited, Param::Curvature).as_deref(),
+            Some("0.72")
+        );
+        assert!(set_param(&edited, Param::DensityGradient, "0.95").is_err());
+        assert!(set_param(&edited, Param::Width, "99").is_err());
+        assert!(set_param(&edited, Param::IslandFullness, "0,2").is_err());
+        assert!(set_param(&edited, Param::IslandFullness, "0,9").is_ok());
+        let preset = set_flow_preset(&edited, FlowPreset::BranchingVeins).unwrap();
+        let variant = flow_variant(&preset).unwrap();
+        let GraphNodeKind::FlowField { options: a } = preset else {
+            panic!("expected flow");
+        };
+        let GraphNodeKind::FlowField { options: b } = variant else {
+            panic!("expected flow");
+        };
+        assert_eq!(b.seed, a.seed + 1);
+        assert_eq!(b.curvature, a.curvature);
+        assert_eq!(b.preset, FlowPreset::BranchingVeins);
+        assert_eq!(b.spacing_m, a.spacing_m);
+        assert!(is_previewable(GraphPort::FlowField));
+        assert!(!is_result(GraphPort::FlowField));
+    }
 }

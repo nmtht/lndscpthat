@@ -330,11 +330,11 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
             );
             let g = model.design_graph();
             let selected = s.design.selected.and_then(|id| g.node(id));
-            let output = selected.is_some_and(|n| graph_editor::is_result(n.kind.output()))
+            let output = selected.is_some_and(|n| graph_editor::is_previewable(n.kind.output()))
                 || s.design
                     .output
                     .and_then(|id| g.node(id))
-                    .is_some_and(|n| graph_editor::is_result(n.kind.output()));
+                    .is_some_and(|n| graph_editor::is_previewable(n.kind.output()));
             add(
                 "Предпросмотр графа",
                 "Без изменения объектов",
@@ -416,6 +416,37 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
                         "",
                         aliases,
                         Action::DesignGraph(DesignEdit::ZoneAlgorithm(pattern)),
+                        true,
+                    );
+                }
+            }
+            if matches!(
+                selected.map(|n| &n.kind),
+                Some(GraphNodeKind::FlowField { .. })
+            ) {
+                add(
+                    "Галерея биопотока",
+                    "Три направленных сценария",
+                    "",
+                    "organic flow bionic органика бионика узор",
+                    Action::DesignGraph(DesignEdit::PatternGallery(true)),
+                    true,
+                );
+                add(
+                    "Новый вариант биопотока",
+                    "Изменить сохранённое зерно, без применения",
+                    "",
+                    "randomize seed variation рандомизация зерно",
+                    Action::DesignGraph(DesignEdit::FlowVariant),
+                    true,
+                );
+                for preset in graph_editor::FLOW_PRESETS {
+                    add(
+                        graph_editor::flow_label(preset),
+                        graph_editor::flow_description(preset),
+                        "",
+                        "organic bionic flow islands veins meadow бионический поток остров",
+                        Action::DesignGraph(DesignEdit::FlowPreset(preset)),
                         true,
                     );
                 }

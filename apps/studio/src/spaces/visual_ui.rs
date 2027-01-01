@@ -467,7 +467,7 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
         );
         x += w + 3.;
     }
-    let tools: Vec<(&str, Action, bool)> = match e.doc.active {
+    let mut tools: Vec<(&str, Action, bool)> = match e.doc.active {
         Space::Vision if s.source.open => vec![
             ("Идеи", Action::VisionSources(false), false),
             ("Исходные данные", Action::VisionSources(true), true),
@@ -569,6 +569,25 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ),
         ],
     };
+    let flow_preview = e.doc.active == Space::Concept
+        && s.design.open
+        && s.design
+            .preview
+            .as_ref()
+            .map(|p| p.output)
+            .or(s.design.selected)
+            .and_then(|id| e.doc.model.design_graph().node(id))
+            .is_some_and(|n| n.kind.output() == project::design_graph::GraphPort::FlowField);
+    if flow_preview {
+        tools.retain(|(_, action, _)| {
+            *action != Action::DesignGraph(super::graph_editor::Edit::Apply)
+        });
+        for (label, action, _) in &mut tools {
+            if *action == Action::DesignGraph(super::graph_editor::Edit::Preview) {
+                *label = "Общий предпросмотр";
+            }
+        }
+    }
     // Separate creation/editing from navigation and commit actions: a quiet
     // two-line shelf with predictable tool size rather than squeezing labels.
     let secondary = |action: Action| {
@@ -1518,6 +1537,36 @@ fn draw_plan(
             p.outline(parent, &points, true, 1.3, Color::srgb(0.86, 0.8, 0.68));
         }
     }
+    let flow_zones = model
+        .design_graph()
+        .generated
+        .iter()
+        .filter(|r| {
+            r.active
+                && matches!(
+                    r.key.token,
+                    project::design_graph::GeneratedToken::FlowZone { .. }
+                )
+        })
+        .map(|r| r.object_id)
+        .collect::<std::collections::BTreeSet<_>>();
+    // A planted island remains legible at site overview. Catalog-linked
+    // generated labels appear on selection, not as a pile of overlapping text.
+    let mut flow_generated_labels = std::collections::BTreeSet::new();
+    if !flow_zones.is_empty() {
+        for r in &model.design_graph().generated {
+            if r.active
+                && flow_zones.contains(&r.key.surface)
+                && matches!(
+                    r.key.token,
+                    project::design_graph::GeneratedToken::Cell { .. }
+                )
+            {
+                flow_generated_labels.insert(r.object_id);
+                flow_generated_labels.extend(r.concept_id);
+            }
+        }
+    }
     let native_axes = model
         .concept_paths()
         .map(|(_, p)| p.axis)
@@ -1553,6 +1602,8 @@ fn draw_plan(
                         Some(Artifact::Surface { surface }) => {
                             if space == Space::Detail {
                                 Color::srgba(0.38, 0.52, 0.39, 0.12)
+                            } else if flow_zones.contains(&r) {
+                                rgb(surface.tint, 1.)
                             } else {
                                 rgb(surface.tint, 0.55)
                             }
@@ -1705,7 +1756,7 @@ fn draw_plan(
                     }
                 }
                 if symbol.kind!=ConceptKind::PlantingMass {p.circle(parent, q, (radius * 0.11).max(2.), PANEL, TEAL, 1.);}
-                if selected || !dense_plan {
+                if selected || (!dense_plan&&!flow_generated_labels.contains(id)) {
                 p.text(
                     parent,
                     q.x - 65.,
@@ -1717,7 +1768,7 @@ fn draw_plan(
                     if selected { AMBER } else { LIGHT },
                 );
                 }
-            } else if (selected || !dense_plan) && !model.records().iter().any(|(_,a)|matches!(a,Artifact::Plant{plant}if plant.source_concept==*id&&plant.position.distance(symbol.position)<0.1)) {
+            } else if (selected || (!dense_plan&&!flow_generated_labels.contains(id))) && !model.records().iter().any(|(_,a)|matches!(a,Artifact::Plant{plant}if plant.source_concept==*id&&plant.position.distance(symbol.position)<0.1)) {
                 p.text(
                     parent,
                     q.x - 75.,
@@ -1811,7 +1862,7 @@ fn draw_plan(
                     1.5,
                 );
                 p.circle(parent, q, 3., LIGHT, TEAL, 1.);
-                if selected || !dense_plan {
+                if selected || (!dense_plan && !flow_generated_labels.contains(id)) {
                     p.text(
                         parent,
                         q.x - 75.,

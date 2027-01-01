@@ -3,6 +3,7 @@ pub mod catalog;
 mod concept_path;
 pub mod design_graph;
 pub mod design_patterns;
+pub mod organic_patterns;
 pub use concept_path::{ConceptPath, ConceptPathDraft};
 mod domain;
 pub mod dwg;
@@ -30,7 +31,7 @@ use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 pub use workflow::Artifact;
 
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -304,7 +305,7 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=13) {
+        if !matches!(version, 1..=14) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
@@ -344,6 +345,9 @@ impl Project {
             return Err(ProjectError::InvalidMetadata);
         }
         if file.schema_version < 13 && file.needs_v13() {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        if file.schema_version < 14 && file.design_graph.needs_v14() {
             return Err(ProjectError::InvalidMetadata);
         }
         file.schema_version = SCHEMA_VERSION;

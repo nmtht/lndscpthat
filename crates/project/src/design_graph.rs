@@ -6,6 +6,7 @@ use crate::catalog::{CatalogBinding, CatalogSnapshot};
 use crate::design_patterns::{
     PathPattern, PatternOptions, ZonePattern, generate_paths, generate_zones,
 };
+use crate::organic_patterns::{FlowLayout, FlowOptions, generate_flow_with_guide};
 use std::collections::{BTreeMap, BTreeSet};
 use terrain::PathDesign;
 use vegetation::{PlantKind, ScatterSettings, scatter};
@@ -30,6 +31,7 @@ pub enum GraphPort {
     Paving,
     Zones,
     Paths,
+    FlowField,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,6 +64,11 @@ pub enum GraphNodeKind {
         catalog: Option<EntityId>,
     },
     PavingLayout,
+    FlowField {
+        options: FlowOptions,
+    },
+    FlowPaths,
+    FlowZones,
     ZonePattern {
         pattern: ZonePattern,
         options: PatternOptions,
@@ -89,8 +96,9 @@ impl GraphNodeKind {
             Self::Planting => GraphPort::Plants,
             Self::PavingCatalog { .. } => GraphPort::PavingStyle,
             Self::PavingLayout => GraphPort::Paving,
-            Self::ZonePattern { .. } => GraphPort::Zones,
-            Self::PathPattern { .. } => GraphPort::Paths,
+            Self::ZonePattern { .. } | Self::FlowZones => GraphPort::Zones,
+            Self::PathPattern { .. } | Self::FlowPaths => GraphPort::Paths,
+            Self::FlowField { .. } => GraphPort::FlowField,
         }
     }
     pub fn inputs(&self) -> &'static [GraphPort] {
@@ -102,8 +110,13 @@ impl GraphNodeKind {
             Self::Planting => &[GraphPort::Field, GraphPort::PlantPalette],
             Self::PavingLayout => &[GraphPort::Region, GraphPort::PavingStyle],
             Self::ZonePattern { .. } | Self::PathPattern { .. } => &[GraphPort::Region],
+            Self::FlowField { .. } => &[GraphPort::Region, GraphPort::Axis, GraphPort::Region],
+            Self::FlowPaths | Self::FlowZones => &[GraphPort::FlowField],
             _ => &[],
         }
+    }
+    pub fn input_optional(&self, slot: usize) -> bool {
+        matches!(self, Self::FlowField { .. }) && slot == 2
     }
     fn valid(&self) -> bool {
         match self {
@@ -112,6 +125,9 @@ impl GraphNodeKind {
                 spacing_m, density, ..
             } => (1. ..=30.).contains(spacing_m) && (0. ..=1.).contains(density),
             Self::Mix { weight, .. } => (0. ..=1.).contains(weight),
+            Self::FlowField { options } => {
+                options.validate().is_ok() && ConceptPath::valid_width(options.path_width_m)
+            }
             Self::ZonePattern { options, .. } => options.validate().is_ok(),
             Self::PathPattern {
                 options, width_m, ..
@@ -138,6 +154,8 @@ pub enum GeneratedToken {
     Paving,
     Zone { pattern: ZonePattern, key: u64 },
     Path { pattern: PathPattern, key: u64 },
+    FlowZone { key: u64 },
+    FlowPath { key: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -191,13 +209,13 @@ impl GeneratedRecord {
             return false;
         }
         match self.key.token {
-            GeneratedToken::Zone{..} => p.records().iter().any(|(_,a)|match a {
+            GeneratedToken::Zone{..} | GeneratedToken::FlowZone{..} => p.records().iter().any(|(_,a)|match a {
                 Artifact::Paving{paving}=>paving.source_surface==self.object_id,
                 Artifact::GroundCover{cover}=>cover.source_surface==self.object_id,
                 Artifact::Symbol{symbol}=>symbol.generation.as_ref().is_some_and(|g|g.mask==self.object_id),
                 _=>false,
             }) || p.design_graph().nodes.iter().any(|n|matches!(&n.kind,GraphNodeKind::Contour{surface:Some(id)}if *id==self.object_id)),
-            GeneratedToken::Path{..}=>p.design_graph().nodes.iter().any(|n|matches!(&n.kind,GraphNodeKind::Axis{path:Some(id)}if *id==self.object_id||Some(*id)==self.boundary_id)),
+            GeneratedToken::Path{..} | GeneratedToken::FlowPath{..}=>p.design_graph().nodes.iter().any(|n|matches!(&n.kind,GraphNodeKind::Axis{path:Some(id)}if *id==self.object_id||Some(*id)==self.boundary_id)),
             _=>false,
         }
     }
@@ -223,18 +241,38 @@ impl Default for DesignGraph {
     }
 }
 impl DesignGraph {
-    pub(super) fn needs_v13(&self) -> bool {
+    pub(super) fn needs_v14(&self) -> bool {
         self.nodes.iter().any(|n| {
             matches!(
                 n.kind,
-                GraphNodeKind::ZonePattern { .. } | GraphNodeKind::PathPattern { .. }
+                GraphNodeKind::FlowField { .. }
+                    | GraphNodeKind::FlowPaths
+                    | GraphNodeKind::FlowZones
             )
         }) || self.generated.iter().any(|r| {
             matches!(
                 r.key.token,
-                GeneratedToken::Zone { .. } | GeneratedToken::Path { .. }
+                GeneratedToken::FlowZone { .. } | GeneratedToken::FlowPath { .. }
             )
         })
+    }
+    pub(super) fn needs_v13(&self) -> bool {
+        self.needs_v14()
+            || self.nodes.iter().any(|n| {
+                matches!(
+                    n.kind,
+                    GraphNodeKind::ZonePattern { .. } | GraphNodeKind::PathPattern { .. }
+                )
+            })
+            || self.generated.iter().any(|r| {
+                matches!(
+                    r.key.token,
+                    GeneratedToken::Zone { .. }
+                        | GeneratedToken::Path { .. }
+                        | GeneratedToken::FlowZone { .. }
+                        | GeneratedToken::FlowPath { .. }
+                )
+            })
     }
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty() && self.generated.is_empty()
@@ -310,8 +348,12 @@ impl DesignGraph {
                         != match r.key.token {
                             GeneratedToken::Cell { .. } => GraphPort::Plants,
                             GeneratedToken::Paving => GraphPort::Paving,
-                            GeneratedToken::Zone { .. } => GraphPort::Zones,
-                            GeneratedToken::Path { .. } => GraphPort::Paths,
+                            GeneratedToken::Zone { .. } | GeneratedToken::FlowZone { .. } => {
+                                GraphPort::Zones
+                            }
+                            GeneratedToken::Path { .. } | GeneratedToken::FlowPath { .. } => {
+                                GraphPort::Paths
+                            }
                         }
                 })
         }) {
@@ -381,7 +423,10 @@ impl DesignGraph {
                 return Ok(());
             }
             let n = g.node(id).ok_or("Нет выходного узла")?;
-            for src in &n.inputs {
+            for (slot, src) in n.inputs.iter().enumerate() {
+                if src.is_none() && n.kind.input_optional(slot) {
+                    continue;
+                }
                 walk(
                     g,
                     src.ok_or_else(|| format!("Узел {id}: отсутствует вход"))?,
@@ -426,8 +471,12 @@ impl DesignGraph {
             }
             let expected = |id| r.expected.iter().find(|(i, _)| *i == id).map(|(_, a)| a);
             let shape_matches = |shape: &Shape| match r.key.token {
-                GeneratedToken::Path { .. } => matches!(shape, Shape::Polyline { .. }),
-                GeneratedToken::Paving | GeneratedToken::Zone { .. } => {
+                GeneratedToken::Path { .. } | GeneratedToken::FlowPath { .. } => {
+                    matches!(shape, Shape::Polyline { .. })
+                }
+                GeneratedToken::Paving
+                | GeneratedToken::Zone { .. }
+                | GeneratedToken::FlowZone { .. } => {
                     matches!(shape, Shape::Polygon { .. })
                 }
                 GeneratedToken::Cell { .. } => false,
@@ -464,14 +513,14 @@ impl DesignGraph {
                         return false;
                     }
                 }
-                GeneratedToken::Zone { .. } => {
+                GeneratedToken::Zone { .. } | GeneratedToken::FlowZone { .. } => {
                     if r.concept_id.is_some()
                         || !matches!(expected(r.object_id),Some(Artifact::Surface{surface})if Some(surface.boundary)==r.boundary_id)
                     {
                         return false;
                     }
                 }
-                GeneratedToken::Path { .. } => {
+                GeneratedToken::Path { .. } | GeneratedToken::FlowPath { .. } => {
                     if r.concept_id.is_some()
                         || !matches!(expected(r.object_id),Some(Artifact::ConceptPath{path})if Some(path.axis)==r.boundary_id&&ConceptPath::valid_width(path.width_m))
                     {
@@ -613,8 +662,52 @@ enum Value {
     Field(FieldValue),
     Palette(Palette),
     PavingStyle(EntityId),
+    Flow {
+        region: Region,
+        layout: FlowLayout,
+        width_m: f64,
+    },
 }
 
+fn polygons_overlap(a: &[Point2], b: &[Point2]) -> bool {
+    use geo::{Area, BooleanOps, Coord, LineString, Polygon};
+    let bounds = |points: &[Point2]| {
+        points.iter().fold(
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |[x1, y1, x2, y2], p| [x1.min(p.x), y1.min(p.y), x2.max(p.x), y2.max(p.y)],
+        )
+    };
+    let a_bounds = bounds(a);
+    let b_bounds = bounds(b);
+    if a_bounds[2] <= b_bounds[0]
+        || b_bounds[2] <= a_bounds[0]
+        || a_bounds[3] <= b_bounds[1]
+        || b_bounds[3] <= a_bounds[1]
+    {
+        return false;
+    }
+    let anchor = a[0];
+    let polygon = |points: &[Point2]| {
+        Polygon::new(
+            LineString::new(
+                points
+                    .iter()
+                    .map(|p| Coord {
+                        x: p.x - anchor.x,
+                        y: p.y - anchor.y,
+                    })
+                    .collect(),
+            ),
+            vec![],
+        )
+    };
+    polygon(a).intersection(&polygon(b)).unsigned_area() > 1e-6
+}
 fn mix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9e3779b97f4a7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
@@ -800,7 +893,11 @@ impl Project {
         let order = graph.ancestors(output)?;
         if !matches!(
             graph.node(output).unwrap().kind.output(),
-            GraphPort::Plants | GraphPort::Paving | GraphPort::Zones | GraphPort::Paths
+            GraphPort::Plants
+                | GraphPort::Paving
+                | GraphPort::Zones
+                | GraphPort::Paths
+                | GraphPort::FlowField
         ) {
             return Err("Выберите выход размещения или раскладки".into());
         }
@@ -974,48 +1071,166 @@ impl Project {
                     });
                     None
                 }
+                GraphNodeKind::FlowField { options } => {
+                    let Value::Region(region) = get(0)? else {
+                        return Err("Ожидается контур".into());
+                    };
+                    let Value::Axis(guide) = get(1)? else {
+                        return Err("Ожидается направляющая".into());
+                    };
+                    // Both outputs share an immutable source field. A guide,
+                    // contour or obstacle owned by either sibling would create
+                    // a hidden geometric feedback loop across applications.
+                    let sources = n
+                        .inputs
+                        .iter()
+                        .flatten()
+                        .filter_map(|id| graph.node(*id))
+                        .filter_map(|node| match node.kind {
+                            GraphNodeKind::Axis { path } => path,
+                            GraphNodeKind::Contour { surface } => surface,
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    if graph.generated.iter().any(|r| {
+                        r.active
+                            && graph.node(r.key.output).is_some_and(|node| {
+                                matches!(
+                                    node.kind,
+                                    GraphNodeKind::FlowPaths | GraphNodeKind::FlowZones
+                                ) && node.inputs.first() == Some(&Some(id))
+                            })
+                            && sources.iter().any(|source| {
+                                *source == r.object_id || Some(*source) == r.boundary_id
+                            })
+                    }) {
+                        return Err(
+                            "Выберите независимый контур, направляющую и запретную зону".into()
+                        );
+                    }
+                    self.pattern_region(region)?;
+                    let obstacles = match n.inputs[2] {
+                        None => vec![],
+                        Some(_) => {
+                            let Value::Region(obstacle) = get(2)? else {
+                                return Err("Ожидается запретная зона".into());
+                            };
+                            vec![obstacle.vertices.clone()]
+                        }
+                    };
+                    let layout = generate_flow_with_guide(
+                        &region.vertices,
+                        &guide.axis,
+                        &obstacles,
+                        options,
+                        guide.width,
+                    )?;
+                    if layout.paths.len() > MAX_PATTERN_PIECES
+                        || layout.zones.len() > MAX_PATTERN_PIECES
+                    {
+                        return Err("Предел 2048 объектов каждого вида; увеличьте шаг".into());
+                    }
+                    // Validate using the same native width footprints as the renderer.
+                    for piece in &layout.paths {
+                        let triangles = terrain::native_path_triangles(&PathDesign {
+                            axis: piece.points.clone(),
+                            width: options.path_width_m,
+                        })
+                        .map_err(|x| x.to_string())?;
+                        if triangles.iter().any(|triangle| {
+                            !polygon_within(triangle, &region.vertices)
+                                || obstacles
+                                    .iter()
+                                    .any(|obstacle| polygons_overlap(triangle, obstacle))
+                        }) {
+                            return Err(
+                                "Полоса потока пересекает границу или запретную зону".into()
+                            );
+                        }
+                    }
+                    if layout.zones.iter().any(|piece| {
+                        !polygon_within(&piece.vertices, &region.vertices)
+                            || obstacles
+                                .iter()
+                                .any(|obstacle| polygons_overlap(&piece.vertices, obstacle))
+                    }) {
+                        return Err("Островок потока пересекает границу или запретную зону".into());
+                    }
+                    if id == output {
+                        // Field-only presentation of correlated proposals. Its
+                        // keys are visual, never owners, and its diff is zero.
+                        self.preview_pattern_paths(
+                            output,
+                            region,
+                            layout.paths.clone(),
+                            options.path_width_m,
+                            true,
+                            |key| GeneratedToken::FlowPath { key },
+                            &mut preview,
+                        )?;
+                        self.preview_pattern_zones(
+                            output,
+                            region,
+                            layout.zones.clone(),
+                            |key| GeneratedToken::FlowZone { key },
+                            &mut preview,
+                        )?;
+                    }
+                    Some(Value::Flow {
+                        region: region.clone(),
+                        layout,
+                        width_m: options.path_width_m,
+                    })
+                }
+                GraphNodeKind::FlowPaths => {
+                    let Value::Flow {
+                        region,
+                        layout,
+                        width_m,
+                    } = get(0)?
+                    else {
+                        return Err("Ожидается поле потока".into());
+                    };
+                    self.preview_pattern_paths(
+                        output,
+                        region,
+                        layout.paths.clone(),
+                        *width_m,
+                        true,
+                        |key| GeneratedToken::FlowPath { key },
+                        &mut preview,
+                    )?;
+                    None
+                }
+                GraphNodeKind::FlowZones => {
+                    let Value::Flow { region, layout, .. } = get(0)? else {
+                        return Err("Ожидается поле потока".into());
+                    };
+                    self.preview_pattern_zones(
+                        output,
+                        region,
+                        layout.zones.clone(),
+                        |key| GeneratedToken::FlowZone { key },
+                        &mut preview,
+                    )?;
+                    None
+                }
                 GraphNodeKind::ZonePattern { pattern, options } => {
                     let Value::Region(region) = get(0)? else {
                         return Err("Ожидается контур".into());
                     };
                     self.pattern_region(region)?;
                     let pieces = generate_zones(&region.vertices, *pattern, options)?;
-                    if pieces.len() > MAX_PATTERN_PIECES {
-                        return Err(
-                            "Предел 2048 зон за выход; увеличьте шаг или разбейте область".into(),
-                        );
-                    }
-                    let mut keys = BTreeSet::new();
-                    for piece in pieces {
-                        if !keys.insert(piece.key) {
-                            return Err("Генератор вернул повторный ключ зоны".into());
-                        }
-                        let shape = Shape::Polygon {
-                            vertices: piece.vertices.clone(),
-                        };
-                        shape.validate().map_err(|x| x.to_string())?;
-                        // Skip an identical manually authored zone, except the
-                        // source contour itself, which is explicitly partitioned.
-                        let duplicate=self.records().iter().any(|(actual,a)|{
-                            if *actual==region.source||self.generated_by(output,*actual){return false}
-                            matches!(a,Artifact::Surface{surface}if self.get(surface.boundary).is_some_and(|e|e.shape==shape))
-                        });
-                        if !duplicate {
-                            preview.zones.push(PreviewZone {
-                                key: GeneratedKey {
-                                    output,
-                                    surface: region.source,
-                                    token: GeneratedToken::Zone {
-                                        pattern: *pattern,
-                                        key: piece.key,
-                                    },
-                                },
-                                area_m2: geometry::polygon_area(&piece.vertices).abs(),
-                                vertices: piece.vertices,
-                            });
-                        }
-                    }
-                    preview.zones.sort_by_key(|p| p.key);
+                    self.preview_pattern_zones(
+                        output,
+                        region,
+                        pieces,
+                        |key| GeneratedToken::Zone {
+                            pattern: *pattern,
+                            key,
+                        },
+                        &mut preview,
+                    )?;
                     None
                 }
                 GraphNodeKind::PathPattern {
@@ -1038,70 +1253,18 @@ impl Project {
                     } else {
                         generate_paths(&region.vertices, *pattern, options)?
                     };
-                    if pieces.len() > MAX_PATTERN_PIECES {
-                        return Err(
-                            "Предел 2048 дорожек за выход; увеличьте шаг или разбейте область"
-                                .into(),
-                        );
-                    }
-                    let actual = self.all_path_designs();
-                    let mut triangle_count = 0usize;
-                    let mut keys = BTreeSet::new();
-                    for piece in pieces {
-                        if !keys.insert(piece.key) {
-                            return Err("Генератор вернул повторный ключ дорожки".into());
-                        }
-                        Shape::Polyline {
-                            vertices: piece.points.clone(),
-                        }
-                        .validate()
-                        .map_err(|x| x.to_string())?;
-                        let duplicate = actual.iter().any(|(id, p)| {
-                            !self.generated_by(output, *id)
-                                && (p.axis == piece.points
-                                    || p.axis.iter().eq(piece.points.iter().rev()))
-                        });
-                        if !duplicate {
-                            // Preflight the same actual width footprint used by
-                            // the native renderer. No unrenderable path is committed.
-                            let triangles = terrain::native_path_triangles(&PathDesign {
-                                axis: piece.points.clone(),
-                                width: *width_m,
-                            })
-                            .map_err(|x| format!("Не удалось построить полосу дорожки: {x}"))?;
-                            triangle_count = triangle_count
-                                .checked_add(triangles.len())
-                                .ok_or("Предел геометрии дорожек")?;
-                            if triangle_count > 200_000 {
-                                return Err("Предел 200000 треугольников полос дорожек; увеличьте шаг или разбейте область".into());
-                            }
-                            if *safe_boundary
-                                && triangles
-                                    .iter()
-                                    .any(|tri| !polygon_within(tri, &region.vertices))
-                            {
-                                return Err("Полоса дорожки выходит за контур; увеличьте отступ или измените параметры".into());
-                            }
-                            preview.paths.push(PreviewPath {
-                                key: GeneratedKey {
-                                    output,
-                                    surface: region.source,
-                                    token: GeneratedToken::Path {
-                                        pattern: *pattern,
-                                        key: piece.key,
-                                    },
-                                },
-                                length_m: piece
-                                    .points
-                                    .windows(2)
-                                    .map(|s| s[0].distance(s[1]))
-                                    .sum(),
-                                points: piece.points,
-                                width_m: *width_m,
-                            });
-                        }
-                    }
-                    preview.paths.sort_by_key(|p| p.key);
+                    self.preview_pattern_paths(
+                        output,
+                        region,
+                        pieces,
+                        *width_m,
+                        *safe_boundary,
+                        |key| GeneratedToken::Path {
+                            pattern: *pattern,
+                            key,
+                        },
+                        &mut preview,
+                    )?;
                     None
                 }
             };
@@ -1109,8 +1272,120 @@ impl Project {
                 values.insert(id, v);
             }
         }
-        preview.diff = self.diff_graph(&preview)?;
+        if graph.node(output).unwrap().kind.output() != GraphPort::FlowField {
+            preview.diff = self.diff_graph(&preview)?;
+        }
         Ok(preview)
+    }
+    fn preview_pattern_zones(
+        &self,
+        output: NodeId,
+        region: &Region,
+        pieces: Vec<crate::design_patterns::ZonePiece>,
+        token: impl Fn(u64) -> GeneratedToken,
+        preview: &mut GraphPreview,
+    ) -> Result<(), String> {
+        if pieces.len() > MAX_PATTERN_PIECES {
+            return Err("Предел 2048 зон за выход; увеличьте шаг или разбейте область".into());
+        }
+        let mut keys = BTreeSet::new();
+        for piece in pieces {
+            if !keys.insert(piece.key) {
+                return Err("Генератор вернул повторный ключ зоны".into());
+            }
+            let shape = Shape::Polygon {
+                vertices: piece.vertices.clone(),
+            };
+            shape.validate().map_err(|x| x.to_string())?;
+            // Skip an identical manually authored zone, except the
+            // source contour itself, which is explicitly partitioned.
+            let duplicate=self.records().iter().any(|(actual,a)|{
+                            if *actual==region.source||self.generated_by(output,*actual){return false}
+                            matches!(a,Artifact::Surface{surface}if self.get(surface.boundary).is_some_and(|e|e.shape==shape))
+                        });
+            if !duplicate {
+                preview.zones.push(PreviewZone {
+                    key: GeneratedKey {
+                        output,
+                        surface: region.source,
+                        token: token(piece.key),
+                    },
+                    area_m2: geometry::polygon_area(&piece.vertices).abs(),
+                    vertices: piece.vertices,
+                });
+            }
+        }
+        preview.zones.sort_by_key(|p| p.key);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn preview_pattern_paths(
+        &self,
+        output: NodeId,
+        region: &Region,
+        pieces: Vec<crate::design_patterns::PathPiece>,
+        width_m: f64,
+        safe_boundary: bool,
+        token: impl Fn(u64) -> GeneratedToken,
+        preview: &mut GraphPreview,
+    ) -> Result<(), String> {
+        if pieces.len() > MAX_PATTERN_PIECES {
+            return Err("Предел 2048 дорожек за выход; увеличьте шаг или разбейте область".into());
+        }
+        let actual = self.all_path_designs();
+        let mut triangle_count = 0usize;
+        let mut keys = BTreeSet::new();
+        for piece in pieces {
+            if !keys.insert(piece.key) {
+                return Err("Генератор вернул повторный ключ дорожки".into());
+            }
+            Shape::Polyline {
+                vertices: piece.points.clone(),
+            }
+            .validate()
+            .map_err(|x| x.to_string())?;
+            let duplicate = actual.iter().any(|(id, p)| {
+                !self.generated_by(output, *id)
+                    && (p.axis == piece.points || p.axis.iter().eq(piece.points.iter().rev()))
+            });
+            if !duplicate {
+                // Preflight the same actual width footprint used by
+                // the native renderer. No unrenderable path is committed.
+                let triangles = terrain::native_path_triangles(&PathDesign {
+                    axis: piece.points.clone(),
+                    width: width_m,
+                })
+                .map_err(|x| format!("Не удалось построить полосу дорожки: {x}"))?;
+                triangle_count = triangle_count
+                    .checked_add(triangles.len())
+                    .ok_or("Предел геометрии дорожек")?;
+                if triangle_count > 200_000 {
+                    return Err("Предел 200000 треугольников полос дорожек; увеличьте шаг или разбейте область".into());
+                }
+                if safe_boundary
+                    && triangles
+                        .iter()
+                        .any(|tri| !polygon_within(tri, &region.vertices))
+                {
+                    return Err(
+                        "Полоса дорожки выходит за контур; увеличьте отступ или измените параметры"
+                            .into(),
+                    );
+                }
+                preview.paths.push(PreviewPath {
+                    key: GeneratedKey {
+                        output,
+                        surface: region.source,
+                        token: token(piece.key),
+                    },
+                    length_m: piece.points.windows(2).map(|s| s[0].distance(s[1])).sum(),
+                    points: piece.points,
+                    width_m,
+                });
+            }
+        }
+        preview.paths.sort_by_key(|p| p.key);
+        Ok(())
     }
     fn generated_by(&self, output: NodeId, id: EntityId) -> bool {
         self.design_graph()
@@ -1401,7 +1676,7 @@ impl Project {
                     vertices: p.vertices.clone(),
                 });
             }
-            GeneratedToken::Zone { .. } => {
+            GeneratedToken::Zone { .. } | GeneratedToken::FlowZone { .. } => {
                 let p = preview
                     .zones
                     .iter()
@@ -1409,17 +1684,37 @@ impl Project {
                     .ok_or("Нет зоны")?;
                 let surface = ConceptSurface {
                     boundary: r.boundary_id.ok_or("Нет ID контура")?,
-                    label: format!("Зона · {}", r.object_id),
+                    label: format!(
+                        "{} · {}",
+                        if matches!(key.token, GeneratedToken::FlowZone { .. }) {
+                            "Остров"
+                        } else {
+                            "Зона"
+                        },
+                        r.object_id
+                    ),
                     note: None,
                     tint: {
-                        let colors = [
-                            [154, 177, 131],
-                            [149, 170, 164],
-                            [186, 175, 134],
-                            [175, 153, 147],
-                            [159, 164, 190],
-                        ];
-                        let GeneratedToken::Zone { key, .. } = key.token else {
+                        let colors = if matches!(key.token, GeneratedToken::FlowZone { .. }) {
+                            [
+                                [113, 151, 91],
+                                [139, 164, 111],
+                                [92, 130, 86],
+                                [161, 177, 124],
+                                [113, 149, 120],
+                            ]
+                        } else {
+                            [
+                                [154, 177, 131],
+                                [149, 170, 164],
+                                [186, 175, 134],
+                                [175, 153, 147],
+                                [159, 164, 190],
+                            ]
+                        };
+                        let (GeneratedToken::Zone { key, .. } | GeneratedToken::FlowZone { key }) =
+                            key.token
+                        else {
                             unreachable!()
                         };
                         colors[(mix(key) % colors.len() as u64) as usize]
@@ -1431,7 +1726,7 @@ impl Project {
                     vertices: p.vertices.clone(),
                 });
             }
-            GeneratedToken::Path { .. } => {
+            GeneratedToken::Path { .. } | GeneratedToken::FlowPath { .. } => {
                 let p = preview
                     .paths
                     .iter()
@@ -1483,6 +1778,16 @@ impl Project {
         Ok(diff)
     }
     pub fn apply_design_graph(&mut self, preview: &GraphPreview) -> Result<Delta, ProjectError> {
+        if self
+            .design_graph()
+            .node(preview.output)
+            .is_some_and(|n| n.kind.output() == GraphPort::FlowField)
+        {
+            return Err(ProjectError::InvalidSite(
+                "Общий предпросмотр не создаёт объекты; примените выход дорожек или островов"
+                    .into(),
+            ));
+        }
         if preview.revision != self.revision()
             || self
                 .preview_design_graph(preview.output)
@@ -1553,7 +1858,10 @@ impl Project {
             let object_id = first.checked_add(1).ok_or(ProjectError::IdExhausted)?;
             let native = matches!(
                 key.token,
-                GeneratedToken::Zone { .. } | GeneratedToken::Path { .. }
+                GeneratedToken::Zone { .. }
+                    | GeneratedToken::Path { .. }
+                    | GeneratedToken::FlowZone { .. }
+                    | GeneratedToken::FlowPath { .. }
             );
             let binding_id = if native {
                 0
@@ -1567,7 +1875,9 @@ impl Project {
                 GeneratedToken::Cell { .. } => (Some(first), None),
                 GeneratedToken::Paving
                 | GeneratedToken::Zone { .. }
-                | GeneratedToken::Path { .. } => (None, Some(first)),
+                | GeneratedToken::Path { .. }
+                | GeneratedToken::FlowPath { .. }
+                | GeneratedToken::FlowZone { .. } => (None, Some(first)),
             };
             let r = self
                 .desired_record(
@@ -2231,6 +2541,163 @@ mod pattern_tests {
         let mut value = serde_json::from_str::<serde_json::Value>(&p.to_json().unwrap()).unwrap();
         value.as_object_mut().unwrap().remove("next_id");
         value
+    }
+
+    #[test]
+    fn organic_shared_flow_native_outputs_history_and_optional_obstacle() {
+        let (mut p, _) = base();
+        let source = make_surface(
+            &mut p,
+            vec![
+                Point2::new(0., 0.),
+                Point2::new(100., 0.),
+                Point2::new(100., 60.),
+                Point2::new(0., 60.),
+            ],
+        );
+        let obstacle = make_surface(
+            &mut p,
+            vec![
+                Point2::new(42., 42.),
+                Point2::new(52., 42.),
+                Point2::new(52., 52.),
+                Point2::new(42., 52.),
+            ],
+        );
+        let guide = p
+            .add_concept_path(ConceptPathDraft {
+                points: vec![
+                    Point2::new(5., 24.),
+                    Point2::new(33., 31.),
+                    Point2::new(68., 27.),
+                    Point2::new(95., 36.),
+                ],
+                width_m: 2.,
+                label: "Направляющая".into(),
+            })
+            .unwrap()
+            .id;
+        let before_guide = p.path_design(guide).unwrap();
+        let before_source = p.record(source).unwrap().clone();
+        let mut g = DesignGraph::default();
+        let region = g
+            .add_node(
+                GraphNodeKind::Contour {
+                    surface: Some(source),
+                },
+                [0., 0.],
+            )
+            .unwrap();
+        let axis = g
+            .add_node(GraphNodeKind::Axis { path: Some(guide) }, [0., 100.])
+            .unwrap();
+        let no_go = g
+            .add_node(
+                GraphNodeKind::Contour {
+                    surface: Some(obstacle),
+                },
+                [0., 200.],
+            )
+            .unwrap();
+        let field = g
+            .add_node(
+                GraphNodeKind::FlowField {
+                    options: FlowOptions::default(),
+                },
+                [200., 0.],
+            )
+            .unwrap();
+        let paths = g.add_node(GraphNodeKind::FlowPaths, [400., 0.]).unwrap();
+        let zones = g.add_node(GraphNodeKind::FlowZones, [400., 100.]).unwrap();
+        g.connect(field, 0, region).unwrap();
+        g.connect(field, 1, axis).unwrap();
+        g.connect(paths, 0, field).unwrap();
+        g.connect(zones, 0, field).unwrap();
+        p.set_design_graph(g.clone()).unwrap();
+        assert!(!p.preview_design_graph(paths).unwrap().paths.is_empty());
+        g.connect(field, 2, no_go).unwrap();
+        p.set_design_graph(g).unwrap();
+        let combined = p.preview_design_graph(field).unwrap();
+        let revision = p.revision();
+        assert_eq!(combined.diff, GraphDiff::default());
+        assert!(p.apply_design_graph(&combined).is_err());
+        assert_eq!(p.revision(), revision);
+        let path_preview = p.preview_design_graph(paths).unwrap();
+        let zone_preview = p.preview_design_graph(zones).unwrap();
+        assert_eq!(
+            combined.paths.iter().map(|p| &p.points).collect::<Vec<_>>(),
+            path_preview
+                .paths
+                .iter()
+                .map(|p| &p.points)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            combined
+                .zones
+                .iter()
+                .map(|p| &p.vertices)
+                .collect::<Vec<_>>(),
+            zone_preview
+                .zones
+                .iter()
+                .map(|p| &p.vertices)
+                .collect::<Vec<_>>()
+        );
+
+        assert!(!path_preview.paths.is_empty() && !zone_preview.zones.is_empty());
+        for triangle in terrain::native_path_triangles(&before_guide).unwrap() {
+            assert!(
+                !zone_preview
+                    .zones
+                    .iter()
+                    .any(|zone| polygons_overlap(&triangle, &zone.vertices))
+            );
+        }
+        // Both correlated outputs represent disjoint occupied widths. Check
+        // the actual native triangles as rendered, not just centreline distance.
+        for path in &path_preview.paths {
+            let triangles = terrain::native_path_triangles(&PathDesign {
+                axis: path.points.clone(),
+                width: path.width_m,
+            })
+            .unwrap();
+            for zone in &zone_preview.zones {
+                assert!(
+                    !triangles
+                        .iter()
+                        .any(|triangle| polygons_overlap(triangle, &zone.vertices))
+                );
+            }
+        }
+
+        assert_eq!(path_preview, p.preview_design_graph(paths).unwrap());
+        assert_eq!(zone_preview, p.preview_design_graph(zones).unwrap());
+        p.apply_design_graph(&path_preview).unwrap();
+        let committed_paths = active(&p, paths);
+        assert!(p.apply_design_graph(&zone_preview).is_err()); // stale preview
+        let zone_preview = p.preview_design_graph(zones).unwrap();
+        p.apply_design_graph(&zone_preview).unwrap();
+        let committed_zones = active(&p, zones);
+        assert_eq!(active(&p, paths), committed_paths);
+        assert_eq!(p.path_design(guide).unwrap(), before_guide);
+        assert_eq!(p.record(source), Some(&before_source));
+        assert!(p.site().is_none());
+        assert_eq!(p.preview_design_graph(paths).unwrap().diff.added, 0);
+        let saved = p.to_json().unwrap();
+        assert!(saved.contains("\"schema_version\": 14"));
+        assert!(
+            Project::from_json(&saved.replace("\"schema_version\": 14", "\"schema_version\": 13"))
+                .is_err()
+        );
+        let reopened = Project::from_json(&saved).unwrap();
+        assert_eq!(active(&reopened, zones), committed_zones);
+        assert_eq!(active(&reopened, paths), committed_paths);
+        p.undo().unwrap();
+        assert!(active(&p, zones).is_empty());
+        assert_eq!(active(&p, paths), committed_paths);
+        p.redo().unwrap();
+        assert_eq!(active(&p, zones), committed_zones);
     }
 
     #[test]

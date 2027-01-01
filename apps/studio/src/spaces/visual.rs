@@ -1516,8 +1516,13 @@ impl State {
                     .design_graph()
                     .node(id)
                     .ok_or("Узел не найден")?;
-                if graph_editor::pattern_label(&node.kind).is_none() {
-                    return Err("Выберите узел узора зон или дорожек".into());
+                if graph_editor::pattern_label(&node.kind).is_none()
+                    && !matches!(
+                        node.kind,
+                        project::design_graph::GraphNodeKind::FlowField { .. }
+                    )
+                {
+                    return Err("Выберите узел узора или биопотока".into());
                 }
                 self.design.pattern_gallery = open;
                 self.design.picker = None;
@@ -1572,6 +1577,30 @@ impl State {
                 self.design.pattern_gallery = false;
                 e.status =
                     "Алгоритм дорожек выбран · объекты изменятся только после применения".into();
+            }
+            DesignEdit::FlowPreset(preset) => {
+                let id = self.design.selected.ok_or("Выберите узел биопотока")?;
+                let mut g = e.doc.model.design_graph().clone();
+                let kind = graph_editor::set_flow_preset(
+                    &g.node(id).ok_or("Узел не найден")?.kind,
+                    preset,
+                )?;
+                if g.node(id).is_some_and(|n| n.kind == kind) {
+                    self.design.pattern_gallery = false;
+                    return Ok(());
+                }
+                g.set_kind(id, kind)?;
+                self.commit_design(e, g)?;
+                self.design.pattern_gallery = false;
+                e.status = "Сценарий биопотока выбран · рассчитайте общий предпросмотр".into();
+            }
+            DesignEdit::FlowVariant => {
+                let id = self.design.selected.ok_or("Выберите узел биопотока")?;
+                let mut g = e.doc.model.design_graph().clone();
+                let kind = graph_editor::flow_variant(&g.node(id).ok_or("Узел не найден")?.kind)?;
+                g.set_kind(id, kind)?;
+                self.commit_design(e, g)?;
+                e.status = "Новое зерно сохранено · прежние объекты не изменились".into();
             }
             DesignEdit::BoundarySetback(enabled) => {
                 let id = self.design.selected.ok_or("Выберите узел дорожек")?;
@@ -1640,19 +1669,18 @@ impl State {
             }
             DesignEdit::BackChoice => self.design.picker = None,
             DesignEdit::Preview => {
-                let output = self
-                    .design
-                    .selected
-                    .filter(|id| {
-                        e.doc
-                            .model
-                            .design_graph()
-                            .nodes
-                            .iter()
-                            .any(|n| n.id == *id && graph_editor::is_result(n.kind.output()))
-                    })
-                    .or(self.design.output)
-                    .ok_or("Выберите выход посадок, мощения, зон или дорожек")?;
+                let output =
+                    self.design
+                        .selected
+                        .filter(|id| {
+                            e.doc.model.design_graph().nodes.iter().any(|n| {
+                                n.id == *id && graph_editor::is_previewable(n.kind.output())
+                            })
+                        })
+                        .or(self.design.output)
+                        .ok_or(
+                            "Выберите узел биопотока или выход посадок, мощения, зон, дорожек",
+                        )?;
                 self.design.preview = None;
                 let preview = e
                     .doc
@@ -1661,14 +1689,25 @@ impl State {
                     .map_err(|x| format!("Предпросмотр отклонён: {x}"))?;
                 self.design.output = Some(output);
                 self.design.selected = Some(output);
-                e.status = format!(
-                    "Предпросмотр · +{} ~{} −{} ={} · защищено {}",
-                    preview.diff.added,
-                    preview.diff.updated,
-                    preview.diff.removed,
-                    preview.diff.retained,
-                    preview.diff.protected
-                );
+                e.status =
+                    if e.doc.model.design_graph().node(output).is_some_and(|n| {
+                        n.kind.output() == project::design_graph::GraphPort::FlowField
+                    }) {
+                        format!(
+                            "Общий предпросмотр · {} дорожек · {} островов · без применения",
+                            preview.paths.len(),
+                            preview.zones.len()
+                        )
+                    } else {
+                        format!(
+                            "Предпросмотр · +{} ~{} −{} ={} · защищено {}",
+                            preview.diff.added,
+                            preview.diff.updated,
+                            preview.diff.removed,
+                            preview.diff.retained,
+                            preview.diff.protected
+                        )
+                    };
                 self.design.preview = Some(preview);
             }
             DesignEdit::Apply => {
@@ -1680,6 +1719,14 @@ impl State {
                 if preview.revision != e.doc.model.revision() {
                     self.design.preview = None;
                     return Err("Проект изменился; повторите предпросмотр".into());
+                }
+                if e.doc
+                    .model
+                    .design_graph()
+                    .node(preview.output)
+                    .is_some_and(|n| n.kind.output() == project::design_graph::GraphPort::FlowField)
+                {
+                    return Err("Общий предпросмотр только для сравнения. Применяйте выходы дорожек и зон отдельно".into());
                 }
                 let diff = preview.diff;
                 if diff.added + diff.updated + diff.removed == 0 {
@@ -5008,6 +5055,359 @@ pub(super) fn pattern_capture_phase(
     Ok(())
 }
 
+/// Reproducible organic study in the same native project, on an irregular
+/// design envelope with a real hand-authored guide and independent no-go zone.
+pub(super) fn seed_organic_graph(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
+    use graph_editor::{Choice, NodeType};
+    s.apply(e, Action::Tab(Space::Concept), size)?;
+    let surface = |s: &mut State,
+                   e: &mut Editor,
+                   label: &str,
+                   tint: [u8; 3],
+                   vertices: &[(f64, f64)]|
+     -> Result<EntityId, String> {
+        s.change(
+            e,
+            Command::CreateConceptSurface(SurfaceDraft {
+                vertices: vertices.iter().map(|&(x, y)| Point2::new(x, y)).collect(),
+                label: label.into(),
+                note: None,
+                tint,
+                texture_ref: None,
+            }),
+        )?;
+        e.doc
+            .model
+            .records()
+            .iter()
+            .rev()
+            .find_map(|(id, a)| matches!(a, Artifact::Surface { .. }).then_some(*id))
+            .ok_or("Не создан контур".into())
+    };
+    let boundary = surface(
+        s,
+        e,
+        "Участок · эскизная граница",
+        [104, 117, 108],
+        &[
+            (0., 8.),
+            (25., 0.),
+            (74., 3.),
+            (97., 20.),
+            (91., 59.),
+            (67., 68.),
+            (29., 58.),
+            (2., 48.),
+        ],
+    )?;
+    let obstacle = surface(
+        s,
+        e,
+        "Запретная зона · сохранить",
+        [129, 102, 87],
+        &[(46., 11.), (55., 11.), (58., 20.), (46., 21.)],
+    )?;
+    let guide = e
+        .doc
+        .model
+        .add_concept_path(project::ConceptPathDraft {
+            points: [
+                (3., 27.),
+                (10., 25.5),
+                (17., 25.),
+                (24., 27.),
+                (30., 31.),
+                (36., 36.5),
+                (43., 41.5),
+                (50., 44.),
+                (57., 43.7),
+                (64., 40.),
+                (72., 33.5),
+                (79., 27.5),
+                (86., 23.8),
+                (94., 22.),
+            ]
+            .into_iter()
+            .map(|(x, y)| Point2::new(x, y))
+            .collect(),
+            width_m: 3.,
+            label: "Основная направляющая · вручную".into(),
+        })
+        .map_err(|x| x.to_string())?
+        .id;
+    let mut shrubs = project::catalog::PlantCatalogEntry::default();
+    shrubs.profile.name = "Пример · низкий куст для острова".into();
+    shrubs.profile.species = "Куст условный".into();
+    shrubs.profile.model_key = project::planting::PlantType::Shrub.model().into();
+    shrubs.profile.planting_height_m = 0.4;
+    shrubs.profile.planting_crown_m = 0.5;
+    shrubs.profile.mature_height_m = 1.5;
+    shrubs.profile.mature_crown_m = 1.8;
+    shrubs.profile.growth_years = 5;
+    s.change(e, Command::Append(Artifact::PlantCatalog { entry: shrubs }))?;
+    let seed = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(e.path.with_extension("seed.json"))
+        .and_then(|mut f| f.write_all(seed.as_bytes()))
+        .map_err(|x| x.to_string())?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(e.path.with_extension("previews.jsonl"))
+        .map_err(|x| x.to_string())?;
+    let act = |s: &mut State, e: &mut Editor, a| s.apply(e, Action::DesignGraph(a), size);
+    let add = |s: &mut State, e: &mut Editor, t: NodeType| -> Result<u64, String> {
+        act(s, e, DesignEdit::Add(t))?;
+        s.design.selected.ok_or("Нет узла".into())
+    };
+    let bind = |s: &mut State, e: &mut Editor, node, c, id| -> Result<(), String> {
+        act(s, e, DesignEdit::Select(node))?;
+        act(s, e, DesignEdit::Pick(c))?;
+        act(s, e, DesignEdit::Choose(id))
+    };
+    let link = |s: &mut State, e: &mut Editor, src, dst, slot| -> Result<(), String> {
+        act(s, e, DesignEdit::Output(src))?;
+        act(s, e, DesignEdit::Input(dst, slot))
+    };
+    act(s, e, DesignEdit::Toggle)?;
+    let a = add(s, e, NodeType::Contour)?;
+    bind(s, e, a, Choice::Contour, boundary)?;
+    let b = add(s, e, NodeType::Axis)?;
+    bind(s, e, b, Choice::Axis, guide)?;
+    let c = add(s, e, NodeType::Contour)?;
+    bind(s, e, c, Choice::Contour, obstacle)?;
+    let flow = add(s, e, NodeType::FlowField)?;
+    let paths = add(s, e, NodeType::FlowPaths)?;
+    let zones = add(s, e, NodeType::FlowZones)?;
+    link(s, e, a, flow, 0)?;
+    link(s, e, b, flow, 1)?;
+    link(s, e, c, flow, 2)?;
+    link(s, e, flow, paths, 0)?;
+    link(s, e, flow, zones, 0)?;
+    Ok(())
+}
+
+pub(super) fn organic_capture_phase(
+    e: &mut Editor,
+    s: &mut State,
+    phase: usize,
+    size: Vec2,
+) -> Result<(), String> {
+    use graph_editor::{Choice, NodeType};
+    use project::design_graph::GraphNodeKind;
+    use project::organic_patterns::FlowPreset;
+    let find = |f: fn(&GraphNodeKind) -> bool| {
+        e.doc
+            .model
+            .design_graph()
+            .nodes
+            .iter()
+            .find(|n| f(&n.kind))
+            .map(|n| n.id)
+            .ok_or("Нет узла биопотока")
+    };
+    let flow = find(|k| matches!(k, GraphNodeKind::FlowField { .. }))?;
+    let paths = find(|k| matches!(k, GraphNodeKind::FlowPaths))?;
+    let zones = find(|k| matches!(k, GraphNodeKind::FlowZones))?;
+    let act = |s: &mut State, e: &mut Editor, a| s.apply(e, Action::DesignGraph(a), size);
+    if phase <= 4 {
+        e.doc.active = Space::Concept;
+        s.design.open = true;
+        s.design.plan = false;
+        s.design.fit(e.doc.model.design_graph(), size);
+        act(s, e, DesignEdit::Select(flow))?;
+        if phase == 0 {
+            act(s, e, DesignEdit::PatternGallery(true))?;
+            return Ok(());
+        }
+        if phase <= 3 {
+            act(
+                s,
+                e,
+                DesignEdit::FlowPreset(graph_editor::FLOW_PRESETS[phase - 1]),
+            )?;
+        } else {
+            act(s, e, DesignEdit::FlowPreset(FlowPreset::FlowIslands))?;
+            act(s, e, DesignEdit::FlowVariant)?;
+        }
+        let before = e.doc.model.to_json().map_err(|x| x.to_string())?;
+        let rev = e.doc.model.revision();
+        act(s, e, DesignEdit::Preview)?;
+        let p = s
+            .design
+            .preview
+            .as_ref()
+            .ok_or("Нет общего предпросмотра")?;
+        if p.paths.len() < 2 || p.zones.len() < 4 || p.diff != Default::default() {
+            return Err(
+                "Недостаточно реальных кривых/островов либо предпросмотр пометил изменение".into(),
+            );
+        }
+        println!(
+            "Actual organic preview phase {phase}: {} paths, {} zones / {:.2} m², shared immutable field",
+            p.paths.len(),
+            p.zones.len(),
+            p.zones.iter().map(|v| v.area_m2).sum::<f64>()
+        );
+        let options = match &e
+            .doc
+            .model
+            .design_graph()
+            .node(flow)
+            .ok_or("Нет поля")?
+            .kind
+        {
+            GraphNodeKind::FlowField { options } => options,
+            _ => return Err("Нет опций потока".into()),
+        };
+        let manifest = serde_json::json!({"phase":phase,"options":options,"paths":p.paths.iter().map(|v|serde_json::json!({"points":v.points,"width_m":v.width_m})).collect::<Vec<_>>(),"zones":p.zones.iter().map(|v|serde_json::json!({"vertices":v.vertices,"area_m2":v.area_m2})).collect::<Vec<_>>()});
+        use std::io::Write as _;
+        writeln!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(e.path.with_extension("previews.jsonl"))
+                .map_err(|x| x.to_string())?,
+            "{manifest}"
+        )
+        .map_err(|x| x.to_string())?;
+        if e.doc.model.revision() != rev
+            || e.doc.model.to_json().map_err(|x| x.to_string())? != before
+        {
+            return Err("Общий предпросмотр изменил проект".into());
+        }
+        if act(s, e, DesignEdit::Apply).is_ok() {
+            return Err("Применён промежуточный узел".into());
+        }
+        act(s, e, DesignEdit::Plan(true))?;
+        return Ok(());
+    }
+    if phase == 5 {
+        // A richer branching result on the same guide, using a stored seed and
+        // explicit branch probability rather than perturbing arbitrary pixels.
+        let sources = e.doc.model.records().to_vec();
+        act(s, e, DesignEdit::Select(flow))?;
+        act(s, e, DesignEdit::FlowPreset(FlowPreset::BranchingVeins))?;
+        for (param, value) in [
+            (DesignParam::Seed, "42"),
+            (DesignParam::BranchProbability, "0.8"),
+        ] {
+            act(s, e, DesignEdit::Parameter(param))?;
+            s.editing.as_mut().ok_or("Нет параметра")?.buffer = value.into();
+            s.apply(e, Action::ApplyText, size)?;
+        }
+        act(s, e, DesignEdit::Preview)?;
+        let both = s.design.preview.clone().ok_or("Нет потока")?;
+        act(s, e, DesignEdit::Select(paths))?;
+        act(s, e, DesignEdit::Preview)?;
+        let pp = s.design.preview.as_ref().ok_or("Нет дорожек")?;
+        if pp
+            .paths
+            .iter()
+            .map(|p| (&p.points, p.width_m))
+            .collect::<Vec<_>>()
+            != both
+                .paths
+                .iter()
+                .map(|p| (&p.points, p.width_m))
+                .collect::<Vec<_>>()
+        {
+            return Err("Дорожки разошлись с общим полем".into());
+        }
+        act(s, e, DesignEdit::Apply)?;
+        act(s, e, DesignEdit::Select(zones))?;
+        act(s, e, DesignEdit::Preview)?;
+        let zz = s.design.preview.as_ref().ok_or("Нет островов")?;
+        if zz.zones.iter().map(|z| &z.vertices).collect::<Vec<_>>()
+            != both.zones.iter().map(|z| &z.vertices).collect::<Vec<_>>()
+        {
+            return Err("Острова разошлись с общим полем".into());
+        }
+        act(s, e, DesignEdit::Apply)?;
+        for (id, item) in &sources {
+            if e.doc.model.record(*id) != Some(item) {
+                return Err("Источник изменён".into());
+            }
+        }
+        // Actual catalog-linked plants on the largest generated island through
+        // the same existing contour/field/palette/planting pipeline.
+        let island = e
+            .doc
+            .model
+            .design_graph()
+            .generated
+            .iter()
+            .filter(|r| r.active && r.key.output == zones)
+            .filter_map(|r| {
+                let Some(Artifact::Surface { surface }) = e.doc.model.record(r.object_id) else {
+                    return None;
+                };
+                Some((
+                    r.object_id,
+                    e.doc.model.get(surface.boundary)?.shape.area()?,
+                ))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|r| r.0)
+            .ok_or("Нет острова")?;
+        let catalog = e
+            .doc
+            .model
+            .records()
+            .iter()
+            .find_map(|(id, a)| matches!(a, Artifact::PlantCatalog { .. }).then_some(*id))
+            .ok_or("Нет каталога")?;
+        act(s, e, DesignEdit::Add(NodeType::Contour))?;
+        let contour = s.design.selected.ok_or("Нет контура")?;
+        act(s, e, DesignEdit::Pick(Choice::Contour))?;
+        act(s, e, DesignEdit::Choose(island))?;
+        act(s, e, DesignEdit::Add(NodeType::Field))?;
+        let field = s.design.selected.ok_or("Нет поля")?;
+        act(s, e, DesignEdit::Parameter(DesignParam::Spacing))?;
+        s.editing.as_mut().ok_or("Нет шага")?.buffer = "3".into();
+        s.apply(e, Action::ApplyText, size)?;
+        act(s, e, DesignEdit::Add(NodeType::PlantCatalog))?;
+        let palette = s.design.selected.ok_or("Нет палитры")?;
+        act(s, e, DesignEdit::Pick(Choice::PlantCatalog))?;
+        act(s, e, DesignEdit::Choose(catalog))?;
+        act(s, e, DesignEdit::Add(NodeType::Planting))?;
+        let planting = s.design.selected.ok_or("Нет посадок")?;
+        for (a, b, slot) in [
+            (contour, field, 0),
+            (field, planting, 0),
+            (palette, planting, 1),
+        ] {
+            act(s, e, DesignEdit::Output(a))?;
+            act(s, e, DesignEdit::Input(b, slot))?;
+        }
+        act(s, e, DesignEdit::Preview)?;
+        if s.design.preview.as_ref().is_some_and(|p| p.diff.added > 0) {
+            act(s, e, DesignEdit::Apply)?;
+        }
+        s.apply(e, Action::Save, size)?;
+        let saved = e.doc.model.to_json().map_err(|x| x.to_string())?;
+        e.key(KeyCode::KeyO, true, None)?;
+        if e.doc.model.to_json().map_err(|x| x.to_string())? != saved {
+            return Err("Биопоток изменился при открытии".into());
+        }
+        s.saved_revision = e.doc.model.revision();
+        s.design.open = false;
+        e.doc.active = Space::Concept;
+        s.choose(Space::Concept, None);
+        s.fit(&e.doc.model, Space::Concept, size);
+        e.status = "Биопоток · реальные острова и дорожки · связи L3".into();
+        return Ok(());
+    }
+    s.design.open = false;
+    e.doc.active = Space::Detail;
+    s.choose(Space::Detail, None);
+    s.fit(&e.doc.model, Space::Detail, size);
+    s.apply(e, Action::DetailOverview, size)?;
+    Ok(())
+}
+
 pub(super) fn seed_catalog(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
     let catalog =
         |s: &mut State, e: &mut Editor, a: CatalogEdit| s.apply(e, Action::Catalog(a), size);
@@ -5516,6 +5916,36 @@ mod tests {
         assert!(e.doc.model.concept_path(id).is_none());
         s.apply(&mut e, Action::Undo, size).unwrap();
         assert_eq!(e.doc.model.path_design(id).unwrap().axis, edited);
+    }
+    #[test]
+    fn native_flow_gallery_preset_and_variant_are_real_graph_actions() {
+        let (mut e, mut s) = (editor(), State::default());
+        let size = Vec2::new(900., 660.);
+        let a = |s: &mut State, e: &mut Editor, edit| s.apply(e, Action::DesignGraph(edit), size);
+        a(&mut s, &mut e, DesignEdit::Toggle).unwrap();
+        a(
+            &mut s,
+            &mut e,
+            DesignEdit::Add(graph_editor::NodeType::FlowField),
+        )
+        .unwrap();
+        let id = s.design.selected.unwrap();
+        let records = e.doc.model.records().to_vec();
+        a(&mut s, &mut e, DesignEdit::PatternGallery(true)).unwrap();
+        assert!(s.design.pattern_gallery);
+        a(
+            &mut s,
+            &mut e,
+            DesignEdit::FlowPreset(project::organic_patterns::FlowPreset::BranchingVeins),
+        )
+        .unwrap();
+        assert!(!s.design.pattern_gallery);
+        let old = e.doc.model.design_graph().node(id).unwrap().kind.clone();
+        a(&mut s, &mut e, DesignEdit::FlowVariant).unwrap();
+        assert_ne!(e.doc.model.design_graph().node(id).unwrap().kind, old);
+        assert_eq!(e.doc.model.records(), records);
+        s.apply(&mut e, Action::Undo, size).unwrap();
+        assert_eq!(e.doc.model.design_graph().node(id).unwrap().kind, old);
     }
     #[test]
     fn design_graph_native_actions_reject_types_drag_disconnect_and_undo() {

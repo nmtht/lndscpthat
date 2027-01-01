@@ -168,7 +168,7 @@ fn card(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2, node
                 center.y - r.min.y - port_font * 0.65,
                 caption_width,
                 port_font * 1.6,
-                fitted(graph::port_label(port), caption_chars),
+                fitted(graph::input_label(&node.kind, slot, port), caption_chars),
                 port_font,
                 if pending_compatible { LIGHT } else { MUTE },
             );
@@ -420,9 +420,11 @@ fn selected_node_panel(
     let inputs = node.kind.inputs();
     for (slot, port) in inputs.iter().copied().enumerate() {
         let source = node.inputs.get(slot).copied().flatten();
+        let role = graph::input_label(&node.kind, slot, port);
         let title = match source {
-            Some(id) => format!("{} ← №{}", graph::port_label(port), id),
-            None => format!("{} ← не связан", graph::port_label(port)),
+            Some(id) => format!("{role} ← №{id}"),
+            None if node.kind.input_optional(slot) => format!("{role} · не задан"),
+            None => format!("{role} ← не связан"),
         };
         p.button(
             parent,
@@ -471,6 +473,78 @@ fn selected_node_panel(
             false,
         );
         y += 35.;
+    }
+    if let GraphNodeKind::FlowField { options } = &node.kind {
+        btn(
+            p,
+            parent,
+            w,
+            y,
+            &format!("{}  ›", graph::flow_label(options.preset)),
+            Edit::PatternGallery(true),
+            false,
+        );
+        y += 34.;
+        let params = graph::node_params(&node.kind);
+        let half = (w - 34.) * 0.5;
+        for (i, param) in params.iter().copied().enumerate() {
+            let name = match param {
+                graph::Param::Seed => "Зерно",
+                graph::Param::Spacing => "Шаг, м",
+                graph::Param::Width => "Ширина, м",
+                graph::Param::Curvature => "Кривизна",
+                graph::Param::Attraction => "Притяжение",
+                graph::Param::DensityGradient => "Градиент",
+                graph::Param::BranchProbability => "Ветвление",
+                graph::Param::Elongation => "Вытянутость",
+                graph::Param::IslandFullness => "Полнота островов",
+                _ => graph::param_label(param),
+            };
+            if let Some(value) = graph::param_value(&node.kind, param) {
+                p.button(
+                    parent,
+                    14. + (i % 2) as f32 * (half + 6.),
+                    y + (i / 2) as f32 * 30.,
+                    half,
+                    27.,
+                    &fitted(&format!("{name}: {value}"), 19),
+                    action(Edit::Parameter(param)),
+                    false,
+                );
+            }
+        }
+        y += params.len().div_ceil(2) as f32 * 30.;
+        p.button(
+            parent,
+            14.,
+            y,
+            half,
+            30.,
+            "Новый вариант",
+            action(Edit::FlowVariant),
+            false,
+        );
+        p.button(
+            parent,
+            20. + half,
+            y,
+            half,
+            30.,
+            "Общий просмотр",
+            action(Edit::Preview),
+            true,
+        );
+        y += 34.;
+        pair(
+            p,
+            parent,
+            w,
+            y,
+            ("Дублировать", Edit::Duplicate),
+            ("Удалить", Edit::Delete),
+        );
+        p.text(parent,14.,y+39.,w-28.,56.,"Свяжите выход с узлами «Дорожки потока» и «Острова потока». Одна форма, два результата. Новый вариант меняет только зерно.",12.,MUTE);
+        return;
     }
     if let Some(title) = graph::pattern_label(&node.kind) {
         btn(
@@ -538,6 +612,26 @@ fn selected_node_panel(
                 y += 35.;
             }
         }
+    }
+    if matches!(
+        node.kind,
+        GraphNodeKind::FlowPaths | GraphNodeKind::FlowZones
+    ) {
+        p.text(
+            parent,
+            14.,
+            y,
+            w - 28.,
+            47.,
+            if matches!(node.kind, GraphNodeKind::FlowPaths) {
+                "Дорожки из общего биопотока. Исходная направляющая сохраняется."
+            } else {
+                "Острова из того же биопотока. Зоны не перекрывают дорожки и запреты."
+            },
+            12.,
+            MUTE,
+        );
+        y += 49.;
     }
     pair(
         p,
@@ -776,6 +870,52 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
                 GraphTerrain::FlatDatum => "Плоская отметка · без рельефа",
             },
         );
+        if model
+            .design_graph()
+            .node(preview.output)
+            .is_some_and(|n| n.kind.output() == GraphPort::FlowField)
+        {
+            p.text(
+                parent,
+                14.,
+                164.,
+                w - 28.,
+                30.,
+                format!(
+                    "Дорожки: {} · {:.1} м",
+                    preview.paths.len(),
+                    preview.paths.iter().map(|v| v.length_m).sum::<f64>()
+                ),
+                15.,
+                LIGHT,
+            );
+            p.text(
+                parent,
+                14.,
+                200.,
+                w - 28.,
+                30.,
+                format!(
+                    "Острова: {} · {:.1} м²",
+                    preview.zones.len(),
+                    preview.zones.iter().map(|v| v.area_m2).sum::<f64>()
+                ),
+                15.,
+                LIGHT,
+            );
+            p.block(parent, 14., 239., w - 28., 1., EDGE);
+            p.text(parent,14.,252.,w-28.,88.,"Общий результат предназначен для выбора композиции. Он не меняет проект. Дорожки и острова применяются отдельно через подключённые выходы.",13.,MUTE);
+            btn(
+                p,
+                parent,
+                w,
+                350.,
+                "Вернуться к параметрам",
+                Edit::ClearPreview,
+                false,
+            );
+            return;
+        }
         let summary = preview_summary(model, preview);
         p.text(parent, 14., 164., w - 28., 26., summary, 15., LIGHT);
         p.block(parent, 14., 197., w - 28., 1., EDGE);
@@ -838,7 +978,11 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
             88.,
             w - 28.,
             27.,
-            "Библиотека узоров",
+            if selected.is_some_and(|n| matches!(n.kind, GraphNodeKind::FlowField { .. })) {
+                "Органические формы"
+            } else {
+                "Библиотека узоров"
+            },
             20.,
             LIGHT,
         );
@@ -903,6 +1047,40 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
                         );
                     }
                     p.text(parent,14.,407.,w-28.,58.,"Геометрия осей и ширина сохраняются как объекты. Открытая линия не превращается в фиктивную зону.",12.,MUTE);
+                }
+                GraphNodeKind::FlowField { options } => {
+                    for (i, preset) in graph::FLOW_PRESETS.into_iter().enumerate() {
+                        let y = 161. + i as f32 * 88.;
+                        btn(
+                            p,
+                            parent,
+                            w,
+                            y,
+                            graph::flow_label(preset),
+                            Edit::FlowPreset(preset),
+                            preset == options.preset,
+                        );
+                        p.text(
+                            parent,
+                            14.,
+                            y + 35.,
+                            w - 28.,
+                            49.,
+                            graph::flow_description(preset),
+                            12.,
+                            MUTE,
+                        );
+                    }
+                    p.text(
+                        parent,
+                        14.,
+                        430.,
+                        w - 28.,
+                        45.,
+                        "Выбор сценария сохраняет остальные параметры и зерно.",
+                        12.,
+                        MUTE,
+                    );
                 }
                 _ => {}
             }
@@ -986,15 +1164,15 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
             p.button(
                 parent,
                 14. + (i % 2) as f32 * (half + 6.),
-                151. + (i / 2) as f32 * 38.,
+                151. + (i / 2) as f32 * 33.,
                 half,
-                32.,
+                29.,
                 kind.label(),
                 action(Edit::Add(kind)),
                 false,
             );
         }
-        p.text(parent,14.,397.,w-28.,88.,"Контур → узор зон или дорожек. Для посадок: контур → поле → посадка; каталог подключается ко второму входу.",13.,MUTE);
+        p.text(parent,14.,420.,w-28.,68.,"Биопоток: контур + ось (запрет по желанию) → биопоток → дорожки / острова. Посадки используют отдельное поле и каталог.",12.,MUTE);
         return;
     }
     if let Some(node) = state
@@ -1008,7 +1186,7 @@ pub(super) fn inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, 
         let outputs = g
             .nodes
             .iter()
-            .filter(|node| is_result(node.kind.output()))
+            .filter(|node| graph::is_previewable(node.kind.output()))
             .collect::<Vec<_>>();
         if !outputs.is_empty() {
             label(
@@ -1039,6 +1217,11 @@ fn preview_summary(model: &Project, preview: &GraphPreview) -> String {
         .node(preview.output)
         .map(|n| n.kind.output())
     {
+        Some(GraphPort::FlowField) => format!(
+            "{} дорожек · {} островов",
+            preview.paths.len(),
+            preview.zones.len()
+        ),
         Some(GraphPort::Zones) => format!(
             "Зоны: {} · {:.2} м²",
             preview.zones.len(),
@@ -1072,6 +1255,12 @@ pub(super) fn draw_preview(p: &mut Painter, parent: Entity, e: &Editor, s: &Stat
     if preview.revision != model.revision() {
         return;
     }
+    let organic = model.design_graph().node(preview.output).is_some_and(|n| {
+        matches!(
+            n.kind,
+            GraphNodeKind::FlowField { .. } | GraphNodeKind::FlowPaths | GraphNodeKind::FlowZones
+        )
+    });
     let local = |point| s.local_position(model, e.doc.active, point);
     if let Some(paving) = &preview.paving {
         let points = paving
@@ -1092,21 +1281,63 @@ pub(super) fn draw_preview(p: &mut Painter, parent: Entity, e: &Editor, s: &Stat
             parent,
             &points,
             size,
-            Color::srgba(1., 1., 1., if i % 2 == 0 { 0.10 } else { 0.18 }),
+            if organic {
+                if i % 2 == 0 {
+                    Color::srgb(0.33, 0.47, 0.29)
+                } else {
+                    Color::srgb(0.38, 0.51, 0.32)
+                }
+            } else {
+                Color::srgba(1., 1., 1., if i % 2 == 0 { 0.10 } else { 0.18 })
+            },
         );
-        p.outline(parent, &points, true, 1.5, LIGHT);
+        p.outline(
+            parent,
+            &points,
+            true,
+            1.5,
+            if organic {
+                Color::srgb(0.60, 0.74, 0.48)
+            } else {
+                LIGHT
+            },
+        );
     }
     for path in &preview.paths {
         let points = path.points.iter().map(|&pt| local(pt)).collect::<Vec<_>>();
         let zoom = s.view(e.doc.active).zoom;
+        let width = (path.width_m as f32 * zoom).clamp(1., 90.);
+        if organic {
+            // Opaque equal-colour joints avoid the segmented translucent stripe
+            // artifacts of stacked line rectangles. This is a visual width
+            // guide; core geometry checks actual native miter-buffer triangles.
+            let lane = Color::srgb(0.47, 0.59, 0.63);
+            p.outline(parent, &points, false, width, lane);
+            if points.len() <= 2048 {
+                for &point in &points {
+                    p.circle(parent, point, width * 0.5, lane, lane, 0.);
+                }
+            }
+        } else {
+            p.outline(
+                parent,
+                &points,
+                false,
+                width,
+                Color::srgba(1., 1., 1., 0.17),
+            );
+        }
         p.outline(
             parent,
             &points,
             false,
-            (path.width_m as f32 * zoom).clamp(1., 90.),
-            Color::srgba(1., 1., 1., 0.17),
+            1.5,
+            if organic {
+                Color::srgb(0.72, 0.84, 0.88)
+            } else {
+                LIGHT
+            },
         );
-        p.outline(parent, &points, false, 1.5, LIGHT);
     }
     for plant in &preview.plants {
         let xy = local(plant.at);

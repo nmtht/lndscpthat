@@ -44,6 +44,7 @@ pub enum DemoMode {
     Catalog,
     DesignGraph,
     PatternGraph,
+    OrganicGraph,
     Dense,
     DenseStress,
 }
@@ -67,7 +68,30 @@ const PATTERN_CAPTURES: [&str; 18] = [
     "applied",
     "detail3d",
 ];
+const ORGANIC_CAPTURES: [&str; 7] = [
+    "gallery",
+    "flow-islands",
+    "branching-veins",
+    "meadow-pods",
+    "seed-variant",
+    "applied",
+    "detail3d",
+];
 pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
+    if mode == DemoMode::OrganicGraph
+        && (path.exists()
+            || path.with_extension("seed.json").exists()
+            || path.with_extension("previews.jsonl").exists()
+            || ORGANIC_CAPTURES
+                .iter()
+                .any(|n| path.with_extension(format!("{n}.png")).exists()))
+    {
+        eprintln!(
+            "Диагностика биопотока: выберите новый путь; существующие файлы не перезаписываются."
+        );
+        return AppExit::error();
+    }
+
     if mode == DemoMode::PatternGraph
         && (path.exists()
             || path.with_extension("seed.json").exists()
@@ -178,6 +202,7 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
             | DemoMode::DenseStress
             | DemoMode::DesignGraph
             | DemoMode::PatternGraph
+            | DemoMode::OrganicGraph
     ) || (mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1"))
     {
         app.add_systems(
@@ -219,7 +244,13 @@ fn demo_tick(
         return;
     };
     if !cap.seeded {
-        let result = if *mode == DemoMode::PatternGraph {
+        let result = if *mode == DemoMode::OrganicGraph {
+            visual::seed_organic_graph(
+                &mut editor,
+                &mut state,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            )
+        } else if *mode == DemoMode::PatternGraph {
             visual::seed_pattern_graph(
                 &mut editor,
                 &mut state,
@@ -309,6 +340,8 @@ fn demo_tick(
     let dense = matches!(*mode, DemoMode::Dense | DemoMode::DenseStress);
     let phases = if dense {
         6
+    } else if *mode == DemoMode::OrganicGraph {
+        ORGANIC_CAPTURES.len()
     } else if *mode == DemoMode::PatternGraph {
         PATTERN_CAPTURES.len()
     } else if *mode == DemoMode::DesignGraph {
@@ -346,6 +379,15 @@ fn demo_tick(
             (KeyCode::F3, "detail3d-rain"),
             (KeyCode::F3, "detail-return"),
         ][cap.phase]
+    } else if *mode == DemoMode::OrganicGraph {
+        (
+            if cap.phase == 6 {
+                KeyCode::F3
+            } else {
+                KeyCode::F2
+            },
+            ORGANIC_CAPTURES[cap.phase],
+        )
     } else if *mode == DemoMode::PatternGraph {
         (
             if cap.phase == 17 {
@@ -413,7 +455,18 @@ fn demo_tick(
             editor.doc.active,
             visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
         );
-        if *mode == DemoMode::PatternGraph {
+        if *mode == DemoMode::OrganicGraph {
+            if let Err(error) = visual::organic_capture_phase(
+                &mut editor,
+                &mut state,
+                cap.phase,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            ) {
+                eprintln!("Ошибка биопотока: {error}");
+                exit.write(AppExit::error());
+                return;
+            }
+        } else if *mode == DemoMode::PatternGraph {
             if let Err(error) = visual::pattern_capture_phase(
                 &mut editor,
                 &mut state,
@@ -482,7 +535,8 @@ fn demo_tick(
             || (*mode == DemoMode::Site && cap.phase == 3)
             || (dense && matches!(cap.phase, 2..=4))
             || (*mode == DemoMode::DesignGraph && cap.phase == 4)
-            || (*mode == DemoMode::PatternGraph && cap.phase == 17);
+            || (*mode == DemoMode::PatternGraph && cap.phase == 17)
+            || (*mode == DemoMode::OrganicGraph && cap.phase == 6);
         if dense {
             state.detail_focus = None;
             state.detail_focus_epoch = state.detail_focus_epoch.wrapping_add(1);
@@ -522,6 +576,9 @@ fn demo_tick(
             },
             _ => default(),
         };
+        if *mode == DemoMode::OrganicGraph {
+            state.detail_environment = default();
+        }
         if dense {
             state.detail_environment = match cap.phase {
                 3 => crate::grove::Environment {
@@ -544,7 +601,7 @@ fn demo_tick(
             editor.status = "DWG → рельеф → дорожка и реальные растения · единый проект".into();
         } else if !matches!(
             *mode,
-            DemoMode::Sources | DemoMode::Dwg | DemoMode::PatternGraph
+            DemoMode::Sources | DemoMode::Dwg | DemoMode::PatternGraph | DemoMode::OrganicGraph
         ) {
             editor.status = "Общий проект · сохранение и чтение проверены".into();
         }
