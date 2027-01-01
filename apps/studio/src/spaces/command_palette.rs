@@ -600,14 +600,16 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
                 Action::Tool(Tool::Mask),
                 true,
             );
-            add(
-                "Свободный эскиз",
-                "Рисовать линию",
-                "",
-                "sketch draw линия карандаш",
-                Action::Tool(Tool::Sketch),
-                true,
-            );
+            if !s.scene_primary {
+                add(
+                    "Свободный эскиз",
+                    "Рисовать линию",
+                    "",
+                    "sketch draw линия карандаш",
+                    Action::Tool(Tool::Sketch),
+                    true,
+                );
+            }
             add(
                 "Условное дерево",
                 "Разместить замысел",

@@ -164,6 +164,14 @@ pub(super) struct State {
     pub confirm_reload: bool,
     pub detail_3d: bool,
     pub shared_scene: bool,
+    /// Real native editor uses one persistent scene; diagnostic demos retain legacy views.
+    pub scene_primary: bool,
+    pub in_dna: bool,
+    pub dna_dock: bool,
+    pub top_view: Option<super::detail_scene::TopView>,
+    pub top_fit_epoch: u64,
+    /// Spatial selection survives DNA card selection and stage changes.
+    pub scene_selection: Option<Selection>,
     pub navigation: super::navigation::State,
     pub detail_camera_preset: u8,
     pub detail_age: f32,
@@ -221,6 +229,12 @@ impl Default for State {
             confirm_reload: false,
             detail_3d: false,
             shared_scene: false,
+            scene_primary: false,
+            in_dna: true,
+            dna_dock: false,
+            top_view: None,
+            top_fit_epoch: 0,
+            scene_selection: None,
             navigation: Default::default(),
             detail_camera_preset: 0,
             detail_age: 1.,
@@ -303,6 +317,7 @@ pub(super) enum Action {
     PavingLayerScroll(i32),
     Paving(PavingEdit),
     EditPavingNumber(PavingField),
+    DnaDock(bool),
     VisionSources(bool),
     VisionAlbum(bool),
     VisionAlbumPage(EntityId),
@@ -426,6 +441,10 @@ impl State {
         let Some(Selection::Record(id)) = self.plan_at(&e.doc.model, space, at) else {
             return Err("Выберите растение или условный объект".into());
         };
+        self.toggle_group_id(e, id)
+    }
+    fn toggle_group_id(&mut self, e: &mut Editor, id: EntityId) -> Result<(), String> {
+        let space = e.doc.active;
         if !matches!(
             (space, e.doc.model.record(id)),
             (Space::Concept, Some(Artifact::Symbol { .. }))
@@ -485,6 +504,9 @@ impl State {
             self.paving_page = PavingPage::Surface;
         }
         self.selections[space as usize] = s;
+        if self.scene_primary && space != Space::Vision {
+            self.scene_selection = s;
+        }
     }
     pub fn note(&self, project: &Project) -> Option<EntityId> {
         match self.selected(Space::Vision) {
@@ -502,7 +524,22 @@ impl State {
             _ => None,
         }
     }
+    pub fn scene_choice_record(&self, space: Space) -> Option<EntityId> {
+        if self.scene_primary && space == Space::Vision {
+            return match self.scene_selection {
+                Some(Selection::Record(id)) => Some(id),
+                _ => None,
+            };
+        }
+        self.choice_record(space)
+    }
     pub fn prune(&mut self, project: &Project) {
+        if self.scene_selection.is_some_and(|s| match s {
+            Selection::Record(id) => project.record(id).is_none(),
+            Selection::Geometry(id) => project.get(id).is_none(),
+        }) {
+            self.scene_selection = None;
+        }
         self.library.prune(project);
         self.design.prune(project);
         self.guided.prune(project);
@@ -710,12 +747,20 @@ impl State {
             return;
         }
         self.switch(e, Space::Vision, size);
+        if e.doc.active != Space::Vision {
+            return;
+        }
+        if self.scene_primary {
+            self.dna_dock = true;
+        }
         self.source.open = false;
         self.vision.album = false;
         self.choose(Space::Vision, Some(Selection::Record(id)));
         let p = vision_position(&e.doc.model, id);
+        let board_size = dna_dock_rect(self, size).map_or(size, |r| r.size());
         let v = &mut self.views[0];
-        v.pan = size * 0.5 - (Vec2::new(p.x as f32, p.y as f32) + CARD / 2.) * v.zoom;
+        v.initialized = true;
+        v.pan = board_size * 0.5 - (Vec2::new(p.x as f32, p.y as f32) + CARD / 2.) * v.zoom;
     }
     fn cycle(&mut self, e: &mut Editor, forward: bool, size: Vec2) {
         let ids = vision_ids(&e.doc.model);
@@ -746,6 +791,17 @@ impl State {
         if old == space {
             return;
         }
+        if self.scene_primary
+            && (!self.draft.is_empty()
+                || self.drawing
+                || self.contour_drag.is_some()
+                || self.library.armed.is_some())
+        {
+            e.status =
+                "Завершите текущую форму (Enter) или отмените (Esc), затем смените стадию".into();
+            return;
+        }
+        let global_selection = self.scene_selection;
         self.catalog.open = false;
         self.library.close();
         self.guided.open = false;
@@ -753,42 +809,96 @@ impl State {
         self.guided.cancel_job();
         self.design.open = false;
         self.design.drag = None;
-        if old == Space::Concept
-            && space == Space::Detail
-            && let Some(s) = self.selected(Space::Concept)
-        {
-            let chosen = match s {
-                Selection::Record(id) => e
-                    .doc
-                    .model
-                    .asset_detail_for_concept(id)
-                    .map_or(s, |(actual, _)| Selection::Record(actual)),
-                _ => s,
-            };
-            self.choose(space, Some(chosen));
-        }
-        if old == Space::Detail
-            && space == Space::Concept
-            && let Some(Selection::Record(id)) = self.selected(old)
-        {
-            let source = match e.doc.model.record(id) {
-                Some(Artifact::Plant { plant }) => Some(plant.source_concept),
-                Some(Artifact::Paving { paving }) => Some(paving.source_surface),
-                Some(Artifact::GroundCover { cover }) => Some(cover.source_surface),
-                Some(Artifact::DetailedAsset { asset }) => Some(asset.source_concept),
-                _ => None,
-            };
-            if let Some(id) = source {
-                self.choose(space, Some(Selection::Record(id)));
+        if self.scene_primary {
+            if space != Space::Vision {
+                let selected = match global_selection {
+                    Some(Selection::Record(id)) if space == Space::Concept => {
+                        let source = match e.doc.model.record(id) {
+                            Some(Artifact::Plant { plant }) => plant.source_concept,
+                            Some(Artifact::Paving { paving }) => paving.source_surface,
+                            Some(Artifact::GroundCover { cover }) => cover.source_surface,
+                            Some(Artifact::DetailedAsset { asset }) => asset.source_concept,
+                            _ => id,
+                        };
+                        Some(Selection::Record(source))
+                    }
+                    Some(Selection::Record(id)) if space == Space::Detail => {
+                        // Switch only where the relationship is one-to-one. Multiple planting
+                        // instances keep the source selection until an explicit actual pick.
+                        let mut linked =
+                            e.doc
+                                .model
+                                .records()
+                                .iter()
+                                .filter_map(|(actual, a)| match a {
+                                    Artifact::Plant { plant } if plant.source_concept == id => {
+                                        Some(*actual)
+                                    }
+                                    Artifact::Paving { paving } if paving.source_surface == id => {
+                                        Some(*actual)
+                                    }
+                                    Artifact::GroundCover { cover }
+                                        if cover.source_surface == id =>
+                                    {
+                                        Some(*actual)
+                                    }
+                                    Artifact::DetailedAsset { asset }
+                                        if asset.source_concept == id =>
+                                    {
+                                        Some(*actual)
+                                    }
+                                    _ => None,
+                                });
+                        let first = linked.next();
+                        Some(Selection::Record(if linked.next().is_none() {
+                            first.unwrap_or(id)
+                        } else {
+                            id
+                        }))
+                    }
+                    other => other,
+                };
+                self.choose(space, selected);
+            }
+        } else {
+            if old == Space::Concept
+                && space == Space::Detail
+                && let Some(s) = self.selected(Space::Concept)
+            {
+                let chosen = match s {
+                    Selection::Record(id) => e
+                        .doc
+                        .model
+                        .asset_detail_for_concept(id)
+                        .map_or(s, |(actual, _)| Selection::Record(actual)),
+                    _ => s,
+                };
+                self.choose(space, Some(chosen));
+            }
+            if old == Space::Detail
+                && space == Space::Concept
+                && let Some(Selection::Record(id)) = self.selected(old)
+            {
+                let source = match e.doc.model.record(id) {
+                    Some(Artifact::Plant { plant }) => Some(plant.source_concept),
+                    Some(Artifact::Paving { paving }) => Some(paving.source_surface),
+                    Some(Artifact::GroundCover { cover }) => Some(cover.source_surface),
+                    Some(Artifact::DetailedAsset { asset }) => Some(asset.source_concept),
+                    _ => None,
+                };
+                if let Some(id) = source {
+                    self.choose(space, Some(Selection::Record(id)));
+                }
             }
         }
+        self.in_dna = space == Space::Vision;
         e.doc.active = space;
         self.contour_grip = None;
         self.group_mode = false;
         self.brush_revision = None;
         self.brush_preview.clear();
         self.detail_preview_world = None;
-        if space == Space::Detail && !self.navigation.is_free() {
+        if !self.scene_primary && space == Space::Detail && !self.navigation.is_free() {
             self.detail_focus = self.choice_record(space);
             self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
         }
@@ -1411,7 +1521,9 @@ impl State {
                 self.design.open = false;
                 self.catalog.open = false;
                 self.planting_open = false;
-                self.detail_3d = false;
+                if !self.scene_primary {
+                    self.detail_3d = false;
+                }
                 self.tool = Tool::Pick;
                 self.inspector_collapsed = false;
                 self.inspector_scroll = 0.;
@@ -1619,6 +1731,12 @@ impl State {
         Ok(())
     }
     fn finish_draft(&mut self, e: &mut Editor) -> Result<(), String> {
+        if !matches!(
+            self.tool,
+            Tool::Path | Tool::Area | Tool::Mask | Tool::Sketch
+        ) {
+            return Err("Текущий инструмент не создаёт контур".into());
+        }
         let points = self.draft.clone();
         if self.scene_visible(e.doc.active)
             && let Some(site) = e.doc.model.site()
@@ -1869,6 +1987,17 @@ impl State {
     ) -> Result<(), String> {
         match action {
             DesignEdit::Toggle => {
+                if !self.design.open
+                    && (self.drawing
+                        || !self.draft.is_empty()
+                        || !self.brush_preview.is_empty()
+                        || self.contour_drag.is_some())
+                {
+                    return Err(
+                        "Сначала завершите форму (Enter) или отмените (Esc), затем откройте граф"
+                            .into(),
+                    );
+                }
                 if !self.design.open {
                     self.guided.open = false;
                     self.guided.cancel_job();
@@ -1878,10 +2007,10 @@ impl State {
                     self.design.drag = None;
                     self.design.pending = None;
                 } else {
-                    if self.drawing || !self.brush_preview.is_empty() {
-                        return Err("Сначала завершите или отмените эскиз".into());
-                    }
                     self.switch(e, Space::Concept, size);
+                    if e.doc.active != Space::Concept {
+                        return Ok(());
+                    }
                     self.tool = Tool::Pick;
                     self.group_mode = false;
                     self.catalog.open = false;
@@ -2330,7 +2459,11 @@ impl State {
     ) -> Result<(), String> {
         match action {
             CatalogEdit::Open(kind) | CatalogEdit::Tab(kind) => {
-                if self.drawing || !self.brush_preview.is_empty() {
+                if self.drawing
+                    || !self.draft.is_empty()
+                    || !self.brush_preview.is_empty()
+                    || self.contour_drag.is_some()
+                {
                     return Err("Сначала завершите или отмените эскиз".into());
                 }
                 self.tool = Tool::Pick;
@@ -2577,6 +2710,9 @@ impl State {
                 Some(Artifact::Plant { plant }) => tin
                     .sample(plant.position.offset(delta.x, delta.y))
                     .is_some(),
+                Some(Artifact::Symbol { symbol }) if self.scene_primary => tin
+                    .sample(symbol.position.offset(delta.x, delta.y))
+                    .is_some(),
                 Some(Artifact::Paving { paving }) => {
                     matches!(e.doc.model.get(paving.boundary).map(|g|&g.shape),Some(Shape::Polygon{vertices}) if vertices.iter().all(|p|tin.sample(p.offset(delta.x,delta.y)).is_some()))
                 }
@@ -2587,6 +2723,14 @@ impl State {
             }
         }
         let cmd = match e.doc.model.record(id) {
+            Some(Artifact::Symbol { symbol }) if self.scene_primary => {
+                let mut symbol = symbol.clone();
+                symbol.position = symbol.position.offset(delta.x, delta.y);
+                Command::ReplaceRecord {
+                    id,
+                    item: Artifact::Symbol { symbol },
+                }
+            }
             Some(Artifact::Plant { plant }) => {
                 let mut plant = plant.clone();
                 plant.position = plant.position.offset(delta.x, delta.y);
@@ -2606,6 +2750,10 @@ impl State {
         Ok(())
     }
     pub(super) fn scene_visible(&self, space: Space) -> bool {
+        if self.scene_primary {
+            return !self.session.home
+                && !(space == Space::Concept && (self.guided.open || self.design.open));
+        }
         !self.session.home
             && self.detail_3d
             && (space == Space::Detail
@@ -2661,7 +2809,9 @@ impl State {
                     self.clear_drag();
                     self.design.drag = None;
                     self.detail_preview_world = None;
-                    if self.drawing {
+                    if self.scene_primary {
+                        self.drawing = false;
+                    } else if self.drawing {
                         self.drawing = false;
                         self.draft.clear();
                         self.brush_preview.clear();
@@ -2785,12 +2935,24 @@ impl State {
             }
 
             Action::Tool(t) => {
+                if self.scene_primary && t == Tool::Sketch && self.scene_visible(space) {
+                    return Err("Свободный нетипизированный эскиз доступен только в прежнем 2D виде; в общей сцене выберите дорожку или область".into());
+                }
+                if self.scene_primary && self.tool != t && (!self.draft.is_empty() || self.drawing)
+                {
+                    return Err("Сначала завершите форму (Enter) или отмените (Esc)".into());
+                }
+                if self.scene_primary && self.tool == t && (!self.draft.is_empty() || self.drawing)
+                {
+                    return Ok(());
+                }
                 self.library.armed = None;
                 if self.guided.open {
                     self.guided.open = false;
                     self.guided.cancel_job();
                 }
-                if !matches!(t, Tool::Pick | Tool::Path | Tool::Area | Tool::Mask)
+                if !self.scene_primary
+                    && !matches!(t, Tool::Pick | Tool::Path | Tool::Area | Tool::Mask)
                     && self.scene_visible(space)
                 {
                     self.detail_3d = false;
@@ -2808,7 +2970,7 @@ impl State {
                     Tool::Pick => "Клик: выбрать · перетаскивание: переместить",
                     Tool::Connect => "Выберите две идеи или протяните связь из порта",
                     Tool::Tree | Tool::Shrub | Tool::Mass => {
-                        "Кликните на плане для размещения замысла"
+                        "Кликните на поверхности для размещения замысла"
                     }
                     Tool::Sketch => "Нажмите и рисуйте свободную линию",
                     Tool::Path => "Клик: вершины оси дорожки · Готово: ширина и рельеф",
@@ -2865,6 +3027,14 @@ impl State {
                 }
             }
             Action::Undo | Action::Redo => {
+                if self.scene_primary
+                    && (!self.draft.is_empty()
+                        || self.drawing
+                        || self.contour_drag.is_some()
+                        || !self.brush_preview.is_empty())
+                {
+                    return Err("Сначала завершите форму (Enter), удалите последнюю точку (Backspace) или отмените (Esc), затем изменяйте историю проекта".into());
+                }
                 if self.editing.is_some() {
                     return Err("Сначала примените или отмените редактирование".into());
                 }
@@ -2894,21 +3064,41 @@ impl State {
             }
             Action::Fit => {
                 self.clear_drag();
+                if self.scene_primary && self.scene_visible(space) && !self.detail_3d {
+                    self.top_view = None;
+                    self.top_fit_epoch = self.top_fit_epoch.wrapping_add(1);
+                    e.status = "Верхний вид · участок вписан".into();
+                    return Ok(());
+                }
+                let fit_size = dna_dock_rect(self, size).map_or(size, |r| r.size());
                 if space == Space::Vision && self.source.open {
-                    self.source.fit(&e.doc.model, size);
+                    self.source.fit(&e.doc.model, fit_size);
                 } else {
-                    self.fit(&e.doc.model, space, size);
+                    self.fit(&e.doc.model, space, fit_size);
                 }
                 if self.scene_visible(space) || space == Space::Detail {
                     self.navigation.reset();
                     self.detail_camera_preset = 0;
                     self.detail_distance = 1.;
                     self.detail_orbit = Vec2::new(0.65, 0.48);
-                    self.detail_focus = self.choice_record(space);
+                    self.detail_focus = self.scene_choice_record(space);
                     self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
                 }
             }
+            Action::DnaDock(on) => {
+                if self.scene_primary && space == Space::Vision {
+                    self.dna_dock = on;
+                    self.views[Space::Vision as usize].initialized = false;
+                    self.source.data_ready = false;
+                    self.drag = None;
+                    self.wire = None;
+                }
+            }
             Action::VisionSources(on) => {
+                if self.scene_primary {
+                    self.dna_dock = true;
+                    self.views[Space::Vision as usize].initialized = false;
+                }
                 self.vision.album = false;
                 self.source.open = on;
                 self.source.data_ready = false;
@@ -2922,6 +3112,9 @@ impl State {
                 .into();
             }
             Action::VisionAlbum(on) => {
+                if self.scene_primary {
+                    self.dna_dock = true;
+                }
                 self.source.open = false;
                 self.vision.album = on;
                 self.drag = None;
@@ -2955,9 +3148,14 @@ impl State {
             Action::GoZone(id) => {
                 if matches!(e.doc.model.record(id), Some(Artifact::Surface { .. })) {
                     self.switch(e, Space::Concept, size);
+                    if e.doc.active != Space::Concept {
+                        return Ok(());
+                    }
                     self.choose(Space::Concept, Some(Selection::Record(id)));
-                    self.detail_3d = false;
-                    self.fit(&e.doc.model, Space::Concept, size);
+                    if !self.scene_primary {
+                        self.detail_3d = false;
+                        self.fit(&e.doc.model, Space::Concept, size);
+                    }
                 }
             }
             Action::ZoneStyle(on) => {
@@ -3210,10 +3408,16 @@ impl State {
                 e.status = "Проектный рельеф возвращён к исходным отметкам".into();
             }
             Action::GroupMode => {
+                if !self.draft.is_empty() || self.drawing || self.contour_drag.is_some() {
+                    return Err(
+                        "Сначала завершите форму (Enter) или отмените (Esc), затем выберите группу"
+                            .into(),
+                    );
+                }
                 if space == Space::Vision {
                     return Err("Группы растений доступны в концепции и деталях".into());
                 }
-                if space == Space::Detail {
+                if space == Space::Detail && !self.scene_primary {
                     self.detail_3d = false;
                 }
                 self.tool = Tool::Pick;
@@ -3386,7 +3590,9 @@ impl State {
                     self.group[Space::Detail as usize] =
                         ids.iter().copied().map(Selection::Record).collect();
                     self.choose(Space::Detail, ids.last().copied().map(Selection::Record));
-                    self.detail_3d = false;
+                    if !self.scene_primary {
+                        self.detail_3d = false;
+                    }
                     self.confirm_reload = false;
                     e.status = format!(
                         "Создано {} отдельных связанных растений одной операцией",
@@ -3414,7 +3620,10 @@ impl State {
                     .ok_or("Выберите исходный слой для выгрузки")?;
                 self.open_editor(e, TextKind::SourceExport(id));
             }
-            Action::SourceSelect(id) => self.source.select(&e.doc.model, id, size),
+            Action::SourceSelect(id) => {
+                let size = dna_dock_rect(self, size).map_or(size, |r| r.size());
+                self.source.select(&e.doc.model, id, size);
+            }
             Action::SourceToggle(id) => {
                 let Some(Artifact::SourceLayer { layer }) = e.doc.model.record(id) else {
                     return Err("Исходный слой не найден".into());
@@ -3440,11 +3649,18 @@ impl State {
             Action::Previous => self.cycle(e, false, size),
             Action::Next => self.cycle(e, true, size),
             Action::NewNote => {
+                if self.scene_primary {
+                    self.dna_dock = true;
+                    self.views[Space::Vision as usize].initialized = false;
+                }
                 self.vision.album = false;
                 self.source.open = false;
                 self.open_editor(e, TextKind::NewNote);
             }
             Action::NewSheet => {
+                if self.scene_primary {
+                    self.dna_dock = true;
+                }
                 let id = self
                     .note(&e.doc.model)
                     .ok_or("Выберите идею для листа альбома")?;
@@ -3522,14 +3738,14 @@ impl State {
                 self.detail_3d = on;
                 self.cursor = None;
                 self.clear_drag();
-                if on && !self.navigation.is_free() {
+                if on && !self.scene_primary && !self.navigation.is_free() {
                     self.detail_focus = self.choice_record(space);
                     self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
                 }
                 e.status = if on {
                     "3D · ПКМ обзор · WASD/QE свободное движение · СКМ панорама · F фокус"
                 } else {
-                    "План · прежний ракурс 3D и незавершённый контур сохранены"
+                    "Сверху · прежний ракурс 3D и незавершённый контур сохранены"
                 }
                 .into();
             }
@@ -4862,6 +5078,8 @@ impl State {
                 KeyCode::F1 => Some(Action::Tab(Space::Vision)),
                 KeyCode::F2 => Some(Action::Tab(Space::Concept)),
                 KeyCode::F3 => Some(Action::Tab(Space::Detail)),
+                KeyCode::Digit1 if self.scene_primary => Some(Action::DetailView(true)),
+                KeyCode::Digit2 if self.scene_primary => Some(Action::DetailView(false)),
                 KeyCode::KeyF => Some(Action::Fit),
                 KeyCode::KeyV if e.doc.active != Space::Vision => Some(Action::Tool(Tool::Pick)),
                 KeyCode::KeyB if e.doc.active == Space::Concept => Some(Action::Tool(Tool::Brush)),
@@ -4869,6 +5087,18 @@ impl State {
                 KeyCode::KeyP if e.doc.active == Space::Concept => Some(Action::Tool(Tool::Path)),
                 KeyCode::KeyM if e.doc.active == Space::Concept => Some(Action::Tool(Tool::Mask)),
                 KeyCode::KeyS if e.doc.active == Space::Concept => Some(Action::Snap),
+                KeyCode::Backspace
+                    if self.scene_primary
+                        && !self.draft.is_empty()
+                        && matches!(self.tool, Tool::Path | Tool::Area | Tool::Mask) =>
+                {
+                    self.draft.pop();
+                    e.status = format!(
+                        "{} точек черновика · история проекта не менялась",
+                        self.draft.len()
+                    );
+                    None
+                }
                 KeyCode::Delete | KeyCode::Backspace
                     if self
                         .contour_grip
@@ -4906,7 +5136,13 @@ impl State {
                     self.group_mode = false;
                     self.group[e.doc.active as usize].clear();
                     if !active {
-                        if self.selected(e.doc.active).is_some() {
+                        if self.scene_primary
+                            && e.doc.active == Space::Vision
+                            && self.scene_selection.is_some()
+                        {
+                            self.scene_selection = None;
+                            e.status = "Выделение сцены снято".into();
+                        } else if self.selected(e.doc.active).is_some() {
                             self.choose(e.doc.active, None);
                         } else if self.inspector_collapsed {
                             self.inspector_collapsed = false;
@@ -4968,11 +5204,21 @@ pub(super) fn detail_image_rect(size: Vec2) -> Rect {
     let x = (size.x - w) * 0.5;
     Rect::from_corners(Vec2::new(x, 0.), Vec2::new(x + w, h))
 }
+pub(super) fn dna_dock_rect(state: &State, size: Vec2) -> Option<Rect> {
+    if !state.scene_primary || !state.in_dna || !state.dna_dock {
+        return None;
+    }
+    let width = (size.x * 0.44)
+        .clamp(260., 440.)
+        .min((size.x - 320. - 8.).max(40.));
+    Some(Rect::from_corners(Vec2::new(size.x - width, 0.), size))
+}
 pub(super) fn scene_rect(state: &State, size: Vec2) -> Rect {
     if state.shared_scene {
+        let width = dna_dock_rect(state, size).map_or(size.x, |dock| dock.min.x - 8.);
         Rect::from_corners(
             Vec2::ZERO,
-            Vec2::new(size.x.max(40.), (size.y - 65.).max(40.)),
+            Vec2::new(width.max(40.), (size.y - 65.).max(40.)),
         )
     } else {
         detail_image_rect(size)
@@ -5121,6 +5367,8 @@ pub(super) struct PointerState {
     cursor: Option<Vec2>,
     pan: bool,
     canvas_press: bool,
+    dna_press: bool,
+    dna_pan: bool,
     scene_drag: Option<SceneDrag>,
     mods: [bool; 6],
     layout: Option<Layout>,
@@ -5186,12 +5434,16 @@ fn sync_layout(s: &mut State, pointer: &mut PointerState, size: Vec2) -> (Layout
         }
         pointer.pan = false;
         pointer.canvas_press = false;
+        pointer.dna_press = false;
+        pointer.dna_pan = false;
         pointer.scene_drag = None;
         stop_camera_input(pointer);
         s.clear_drag();
         s.design.drag = None;
         s.detail_preview_world = None;
-        if s.drawing {
+        if s.scene_primary {
+            s.drawing = false;
+        } else if s.drawing {
             s.drawing = false;
             s.draft.clear();
             s.brush_preview.clear();
@@ -5252,8 +5504,12 @@ pub(super) fn input(
     stale_actions |= project_changed;
     sync_inspector(&mut state, &e, &mut pointer);
     let space = e.doc.active;
-    if !state.views[space as usize].initialized {
-        state.fit(&e.doc.model, space, layout.canvas.size());
+    let canvas_size = layout.canvas.size();
+    let dock = dna_dock_rect(&state, canvas_size);
+    if !state.views[space as usize].initialized
+        && (!state.scene_primary || space != Space::Vision || dock.is_some())
+    {
+        state.fit(&e.doc.model, space, dock.map_or(canvas_size, |r| r.size()));
     }
     const MODS: [KeyCode; 6] = [
         KeyCode::ControlLeft,
@@ -5271,13 +5527,16 @@ pub(super) fn input(
         sync_inspector(&mut state, &e, &mut pointer);
         let size = layout.canvas.size();
         let viewport = scene_rect(&state, size);
+        let dock = dna_dock_rect(&state, size);
         match ev {
             WindowEvent::KeyboardInput(ev) => {
                 if let Some(i) = MODS.iter().position(|k| *k == ev.key_code) {
                     pointer.mods[i] = ev.state.is_pressed();
                     continue;
                 }
-                if let Some(i) = nav_index(ev.key_code) {
+                if let Some(i) =
+                    nav_index(ev.key_code).filter(|_| !state.scene_primary || state.detail_3d)
+                {
                     if !ev.state.is_pressed() {
                         pointer.fly_keys[i] = false;
                     } else if (pointer.require_scene_rearm || (ev.repeat && !pointer.fly_keys[i]))
@@ -5413,7 +5672,28 @@ pub(super) fn input(
                     }
                     continue;
                 }
-                if e.doc.active == Space::Vision && state.source.open {
+                if let Some(dock) = dock
+                    && (dock.contains(local) || pointer.dna_press || pointer.dna_pan)
+                    && !pointer.scene_pan
+                    && !pointer.scene_fly
+                    && pointer.scene_drag.is_none()
+                {
+                    let at = local - dock.min;
+                    if pointer.dna_pan
+                        && let Some(prev) = prev
+                    {
+                        if state.source.open {
+                            state.source.pan += ev.position - prev;
+                        } else {
+                            state.views[Space::Vision as usize].pan += ev.position - prev;
+                        }
+                    }
+                    if pointer.dna_press && !state.source.open && !state.vision.album {
+                        state.motion(&e, at);
+                    }
+                    continue;
+                }
+                if e.doc.active == Space::Vision && state.source.open && !state.scene_primary {
                     if (pointer.pan || pointer.canvas_press)
                         && let Some(prev) = prev
                     {
@@ -5433,11 +5713,40 @@ pub(super) fn input(
                     } else if pointer.scene_pan
                         && let Some(prev) = prev
                     {
-                        state.engage_camera(&projection);
-                        state.navigation.pan(ev.position - prev);
+                        if state.scene_primary && !state.detail_3d {
+                            if let Some(mut top) = state.top_view.or_else(|| projection.top_view())
+                            {
+                                top.pan(ev.position - prev, viewport.height());
+                                state.top_view = Some(top);
+                            }
+                        } else {
+                            state.engage_camera(&projection);
+                            state.navigation.pan(ev.position - prev);
+                        }
+                    }
+                    if state.scene_primary
+                        && e.doc.active == Space::Concept
+                        && state.drawing
+                        && pointer.canvas_press
+                        && matches!(state.tool, Tool::Sketch | Tool::Brush)
+                        && let Some(world) =
+                            detail_uv(viewport, local).and_then(|uv| projection.ground(uv))
+                        && state.draft.len() < 4096
+                        && state
+                            .draft
+                            .last()
+                            .is_none_or(|last| last.distance(world) >= 0.05)
+                    {
+                        state.draft.push(world);
+                        if state.tool == Tool::Brush {
+                            state.update_brush(&e);
+                        }
                     }
                     if e.doc.active == Space::Concept
-                        && matches!(state.tool, Tool::Path | Tool::Area | Tool::Mask)
+                        && matches!(
+                            state.tool,
+                            Tool::Path | Tool::Area | Tool::Mask | Tool::Sketch | Tool::Brush
+                        )
                     {
                         state.cursor = viewport.contains(local).then_some(local);
                     }
@@ -5507,12 +5816,26 @@ pub(super) fn input(
                 }
                 if !ev.state.is_pressed() {
                     match ev.button {
-                        MouseButton::Right => pointer.scene_fly = false,
-                        MouseButton::Middle => pointer.scene_pan = false,
+                        MouseButton::Right => {
+                            pointer.scene_fly = false;
+                            pointer.scene_pan = false;
+                            pointer.dna_pan = false;
+                        }
+                        MouseButton::Middle => {
+                            pointer.scene_pan = false;
+                            pointer.dna_pan = false;
+                        }
                         _ => {}
                     }
                 }
                 if stale_actions && ev.state.is_pressed() {
+                    continue;
+                }
+                if matches!(ev.button, MouseButton::Right | MouseButton::Middle)
+                    && dock.is_some_and(|r| r.contains(local))
+                    && state.editing.is_none()
+                {
+                    pointer.dna_pan = ev.state.is_pressed();
                     continue;
                 }
                 if state.scene_visible(e.doc.active)
@@ -5526,8 +5849,12 @@ pub(super) fn input(
                         pointer.scene_focus = true;
                         pointer.require_scene_rearm = false;
                         pointer.canvas_press = false;
-                        state.engage_camera(&projection);
-                        if ev.button == MouseButton::Right {
+                        if !state.scene_primary || state.detail_3d {
+                            state.engage_camera(&projection);
+                        }
+                        if ev.button == MouseButton::Right
+                            && (!state.scene_primary || state.detail_3d)
+                        {
                             pointer.scene_fly = true;
                         } else {
                             pointer.scene_pan = true;
@@ -5575,7 +5902,15 @@ pub(super) fn input(
                         let session_before = state.session.clone();
                         state.action(&mut e, *a, size);
                         if state.session != session_before
-                            || matches!(*a, Action::ToggleInspector | Action::PaletteOpen)
+                            || matches!(
+                                *a,
+                                Action::ToggleInspector
+                                    | Action::PaletteOpen
+                                    | Action::DnaDock(_)
+                                    | Action::VisionSources(_)
+                                    | Action::VisionAlbum(_)
+                                    | Action::Tab(_)
+                            )
                         {
                             stale_actions = true;
                         }
@@ -5593,7 +5928,21 @@ pub(super) fn input(
                         }
                         continue;
                     }
-                    if e.doc.active == Space::Vision && state.source.open {
+                    if let Some(dock) = dock
+                        && dock.contains(local)
+                    {
+                        pointer.dna_press = true;
+                        pointer.scene_focus = false;
+                        stop_camera_input(&mut pointer);
+                        if !state.source.open
+                            && !state.vision.album
+                            && let Err(err) = state.press(&mut e, local - dock.min)
+                        {
+                            e.status = err;
+                        }
+                        continue;
+                    }
+                    if e.doc.active == Space::Vision && state.source.open && !state.scene_primary {
                         pointer.canvas_press =
                             layout.canvas.contains(cursor) && state.editing.is_none();
                         continue;
@@ -5610,6 +5959,63 @@ pub(super) fn input(
                         pointer.scene_drag = None;
                         state.detail_preview_world = None;
                         if let Some(uv) = detail_uv(viewport, local) {
+                            if state.scene_primary
+                                && e.doc.active == Space::Concept
+                                && matches!(
+                                    state.tool,
+                                    Tool::Tree
+                                        | Tool::Shrub
+                                        | Tool::Mass
+                                        | Tool::Sketch
+                                        | Tool::Brush
+                                )
+                                && state.library.armed.is_none()
+                            {
+                                if let Some(world) = projection.ground(uv) {
+                                    let result = match state.tool {
+                                        Tool::Tree => {
+                                            state.place_symbol(&mut e, ConceptKind::Tree, world)
+                                        }
+                                        Tool::Shrub => {
+                                            state.place_symbol(&mut e, ConceptKind::Shrub, world)
+                                        }
+                                        Tool::Mass => state.place_symbol(
+                                            &mut e,
+                                            ConceptKind::PlantingMass,
+                                            world,
+                                        ),
+                                        Tool::Sketch | Tool::Brush => {
+                                            state.draft = vec![world];
+                                            state.drawing = true;
+                                            pointer.canvas_press = true;
+                                            if state.tool == Tool::Brush {
+                                                state.brush_revision = Some(e.doc.model.revision());
+                                                state.update_brush(&e);
+                                            }
+                                            Ok(())
+                                        }
+                                        _ => unreachable!(),
+                                    };
+                                    if let Err(err) = result {
+                                        e.status = err;
+                                    }
+                                } else {
+                                    e.status = "Выберите точку на поверхности участка".into();
+                                }
+                                continue;
+                            }
+                            if state.scene_primary && e.doc.active == Space::Vision {
+                                state.scene_selection = projection
+                                    .pick(uv, &e.doc.model, state.detail_age)
+                                    .or_else(|| {
+                                        projection
+                                            .ground(uv)
+                                            .and_then(|p| picked_path(&e.doc.model, p))
+                                    })
+                                    .map(Selection::Record);
+                                e.status = "ДНК · пространственный выбор сохранён, исходники не редактируются здесь".into();
+                                continue;
+                            }
                             if e.doc.active == Space::Concept
                                 && matches!(state.tool, Tool::Path | Tool::Area | Tool::Mask)
                             {
@@ -5673,13 +6079,29 @@ pub(super) fn input(
                             };
                             if let Some(id) = id {
                                 let space = e.doc.active;
+                                if state.scene_primary
+                                    && (state.group_mode || pointer.mods[4..].iter().any(|b| *b))
+                                {
+                                    pointer.canvas_press = false;
+                                    if let Err(err) = state.toggle_group_id(&mut e, id) {
+                                        e.status = err;
+                                    }
+                                    continue;
+                                }
                                 state.choose(space, Some(Selection::Record(id)));
                                 state.group[space as usize].clear();
                                 if (space == Space::Concept
                                     && (!matches!(
                                         e.doc.model.record(id),
-                                        Some(Artifact::ConceptAsset { .. })
-                                    ) || e.doc.model.asset_detail_for_concept(id).is_some()))
+                                        Some(
+                                            Artifact::ConceptAsset { .. } | Artifact::Symbol { .. }
+                                        )
+                                    ) || e.doc.model.asset_detail_for_concept(id).is_some()
+                                        || (!state.scene_primary
+                                            && matches!(
+                                                e.doc.model.record(id),
+                                                Some(Artifact::Symbol { .. })
+                                            ))))
                                     || matches!(
                                         e.doc.model.record(id),
                                         Some(Artifact::ConceptPath { .. })
@@ -5744,6 +6166,15 @@ pub(super) fn input(
                     {
                         e.status = err;
                     }
+                } else if pointer.dna_press {
+                    pointer.dna_press = false;
+                    if let Some(dock) = dock
+                        && !state.source.open
+                        && !state.vision.album
+                        && let Err(err) = state.release(&mut e, local - dock.min)
+                    {
+                        e.status = err;
+                    }
                 } else if pointer.canvas_press {
                     if e.doc.active == Space::Concept && state.design.open && !state.design.plan {
                         pointer.canvas_press = false;
@@ -5753,13 +6184,22 @@ pub(super) fn input(
                         continue;
                     }
 
-                    if e.doc.active == Space::Vision && state.source.open {
+                    if e.doc.active == Space::Vision && state.source.open && !state.scene_primary {
                         pointer.canvas_press = false;
                         continue;
                     }
                     if state.scene_visible(e.doc.active) {
                         pointer.canvas_press = false;
                         state.detail_preview_world = None;
+                        if state.scene_primary
+                            && state.drawing
+                            && matches!(state.tool, Tool::Sketch | Tool::Brush)
+                        {
+                            if let Err(err) = state.release(&mut e, local) {
+                                e.status = err;
+                            }
+                            continue;
+                        }
                         if state.contour_drag.is_some()
                             && let Some(drag) = pointer.scene_drag.take()
                         {
@@ -5836,7 +6276,18 @@ pub(super) fn input(
                         state.design.zoom_at(cursor - layout.canvas.min, amount);
                         continue;
                     }
-                    if e.doc.active == Space::Vision && state.source.open {
+                    if let Some(dock) = dock
+                        && dock.contains(cursor - layout.canvas.min)
+                    {
+                        let local = cursor - layout.canvas.min - dock.min;
+                        if state.source.open {
+                            state.source.zoom_at(local, amount);
+                        } else if !state.vision.album {
+                            state.zoom(Space::Vision, local, amount);
+                        }
+                        continue;
+                    }
+                    if e.doc.active == Space::Vision && state.source.open && !state.scene_primary {
                         state.source.zoom_at(cursor - layout.canvas.min, amount);
                         continue;
                     }
@@ -5848,8 +6299,17 @@ pub(super) fn input(
                         }
                         pointer.scene_focus = true;
                         pointer.require_scene_rearm = false;
-                        state.engage_camera(&projection);
-                        state.navigation.dolly(amount);
+                        if state.scene_primary && !state.detail_3d {
+                            if let Some(mut top) = state.top_view.or_else(|| projection.top_view())
+                                && let Some(uv) = detail_uv(viewport, cursor - layout.canvas.min)
+                            {
+                                top.zoom(amount, uv, projection.aspect_ratio());
+                                state.top_view = Some(top);
+                            }
+                        } else {
+                            state.engage_camera(&projection);
+                            state.navigation.dolly(amount);
+                        }
                     } else {
                         state.zoom(e.doc.active, cursor - layout.canvas.min, amount);
                     }
@@ -5902,12 +6362,16 @@ pub(super) fn input(
                 pointer.mods = [false; 6];
                 pointer.pan = false;
                 pointer.canvas_press = false;
+                pointer.dna_press = false;
+                pointer.dna_pan = false;
                 pointer.scene_drag = None;
                 state.detail_preview_world = None;
                 state.clear_drag();
                 state.design.drag = None;
                 state.wire = None;
-                if state.drawing {
+                if state.scene_primary {
+                    state.drawing = false;
+                } else if state.drawing {
                     state.drawing = false;
                     state.draft.clear();
                     state.brush_preview.clear();
@@ -5926,7 +6390,7 @@ pub(super) fn input(
         && pointer.scene_drag.is_none();
     if !navigating {
         stop_camera_input(&mut pointer);
-    } else if pointer.fly_keys.iter().any(|v| *v) {
+    } else if (!state.scene_primary || state.detail_3d) && pointer.fly_keys.iter().any(|v| *v) {
         let k = pointer.fly_keys.map(|v| if v { 1. } else { 0. });
         let v = Vec3::new(k[1] - k[0], k[3] - k[2], k[5] - k[4]);
         state.engage_camera(&projection);
@@ -7439,6 +7903,89 @@ mod tests {
             load_epoch: 0,
             native: false,
         }
+    }
+    #[test]
+    fn p1_stage_projection_and_dna_dock_preserve_author_state() {
+        let size = Vec2::new(1024., 640.);
+        let (mut e, mut s) = (editor(), State::default());
+        s.scene_primary = true;
+        s.shared_scene = true;
+        s.detail_3d = true;
+        assert!(s.scene_visible(Space::Vision));
+        let old = scene_rect(&s, size);
+        s.apply(&mut e, Action::VisionSources(false), size).unwrap();
+        assert!(s.dna_dock && dna_dock_rect(&s, size).is_some());
+        assert!(scene_rect(&s, size).width() < old.width());
+        assert!(s.scene_visible(Space::Vision));
+        s.apply(&mut e, Action::Tab(Space::Concept), size).unwrap();
+        assert!(dna_dock_rect(&s, size).is_none());
+        s.apply(&mut e, Action::Tool(Tool::Path), size).unwrap();
+        s.draft = vec![Point2::new(1., 2.), Point2::new(9., 2.)];
+        let points = s.draft.clone();
+        let token = e.doc.model.history_token();
+        let pose = super::super::detail_scene::TopView {
+            center: Point2::new(3., 4.),
+            height_m: 20.,
+        };
+        s.top_view = Some(pose);
+        s.apply(&mut e, Action::DetailView(false), size).unwrap();
+        assert!(s.scene_visible(Space::Concept));
+        assert_eq!(s.draft, points);
+        let mut pointer = PointerState::default();
+        sync_layout(&mut s, &mut pointer, size);
+        sync_layout(&mut s, &mut pointer, Vec2::new(1440., 900.));
+        assert_eq!(s.draft, points);
+        s.apply(&mut e, Action::Tab(Space::Detail), size).unwrap();
+        assert_eq!(e.doc.active, Space::Concept);
+        assert_eq!(s.draft, points);
+        assert_eq!(e.doc.model.history_token(), token);
+        s.apply(&mut e, Action::DetailView(true), size).unwrap();
+        assert_eq!(s.top_view, Some(pose));
+        assert_eq!(s.draft, points);
+        s.apply(&mut e, Action::Finish, size).unwrap();
+        let id = s.choice_record(Space::Concept).unwrap();
+        assert_eq!(e.doc.model.path_design(id).unwrap().axis, points);
+        s.apply(&mut e, Action::Tab(Space::Detail), size).unwrap();
+        assert!(s.scene_visible(Space::Detail));
+        assert_eq!(s.scene_choice_record(Space::Detail), Some(id));
+        s.apply(&mut e, Action::Tab(Space::Vision), size).unwrap();
+        assert_eq!(s.scene_choice_record(Space::Vision), Some(id));
+        assert!(s.scene_visible(Space::Vision));
+        assert_eq!(s.top_view, Some(pose));
+    }
+    #[test]
+    fn p1_graph_transition_cannot_orphan_draft_and_dna_escape_clears_scene_selection() {
+        let size = Vec2::new(1024., 640.);
+        let (mut e, mut s) = (editor(), State::default());
+        s.scene_primary = true;
+        s.shared_scene = true;
+        s.detail_3d = true;
+        s.apply(&mut e, Action::Tab(Space::Concept), size).unwrap();
+        s.apply(&mut e, Action::Tool(Tool::Path), size).unwrap();
+        s.draft = vec![Point2::new(1., 1.), Point2::new(5., 2.)];
+        let before = s.draft.clone();
+        assert!(
+            s.apply(&mut e, Action::DesignGraph(DesignEdit::Toggle), size)
+                .is_err()
+        );
+        assert_eq!(s.tool, Tool::Path);
+        assert_eq!(s.draft, before);
+        assert!(s.scene_visible(Space::Concept));
+        assert!(s.apply(&mut e, Action::GroupMode, size).is_err());
+        assert_eq!(s.tool, Tool::Path);
+        assert_eq!(s.draft, before);
+        let token = e.doc.model.history_token();
+        assert!(s.apply(&mut e, Action::Undo, size).is_err());
+        assert!(s.apply(&mut e, Action::Redo, size).is_err());
+        assert_eq!(s.draft, before);
+        assert_eq!(e.doc.model.history_token(), token);
+        assert!(s.apply(&mut e, Action::Tool(Tool::Sketch), size).is_err());
+        s.apply(&mut e, Action::Finish, size).unwrap();
+        assert!(s.draft.is_empty());
+        s.apply(&mut e, Action::Tab(Space::Vision), size).unwrap();
+        assert!(s.scene_selection.is_some());
+        s.key(&mut e, KeyCode::Escape, false, false, None, size);
+        assert!(s.scene_selection.is_none());
     }
     #[test]
     fn command_palette_real_actions_modal_disabled_and_alias_search() {

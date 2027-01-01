@@ -1,8 +1,9 @@
-//! Native graphical workspace presentation. Each workspace renders its own scene and inspector.
+//! Native graphical workspace presentation. The primary editor shares a scene; legacy demos retain their layout.
 mod asset_library_ui;
 mod catalog_ui;
 mod design_graph_ui;
 mod guided_ui;
+mod primary_ui;
 mod vision_ui;
 mod zone_ui;
 use super::vision_media::ThumbnailCache;
@@ -404,6 +405,10 @@ fn rgb(t: [u8; 3], a: f32) -> Color {
 }
 
 fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
+    if s.scene_primary {
+        primary_ui::header(p, root, e, s, size);
+        return;
+    }
     p.block(root, 0., 0., size.x, 116., PANEL);
     p.block(root, 0., 47., size.x, 1., Color::srgb(0.18, 0.18, 0.18));
     p.text(root, 16., 5., 200., 24., "landscapethat!", 18., LIGHT);
@@ -3142,7 +3147,11 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             324.,
             w - 28.,
             96.,
-            "Проведите мышью по плану. До применения это только эскиз; один шаг отмены.",
+            if s.scene_primary {
+                "Проведите кистью по поверхности в 3D. Точки — предпросмотр; примените одним действием."
+            } else {
+                "Проведите мышью по плану. До применения это только эскиз; один шаг отмены."
+            },
             14.,
             MUTE,
         );
@@ -4109,7 +4118,14 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
         }
         p.text(parent,14.,275.,w-28.,82.,"Связанная геометрия редактируется. Точные числовые параметры доступны в CAD того же проекта.",14.,MUTE);
     } else {
-        p.text(parent,14.,55.,w-28.,160.,if space==Space::Concept{"Разместите дерево или нарисуйте область прямо на плане. Перемещайте замыслы мышью, а конструкцию определите позже."}else{"Выберите замысел или детальный объект. Добавляйте растения и покрытия отдельно; исходная идея сохраняется."},17.,MUTE);
+        p.text(
+            parent, 14., 55., w - 28., 160.,
+            if space == Space::Concept {
+                if s.scene_primary { "Выберите инструмент и рисуйте прямо в 3D. Перемещайте и редактируйте замыслы, не меняя вида проекта. Конструкцию определите позже." }
+                else { "Разместите дерево или нарисуйте область прямо на плане. Перемещайте замыслы мышью, а конструкцию определите позже." }
+            } else { "Выберите замысел или детальный объект. Добавляйте растения и покрытия отдельно; исходная идея сохраняется." },
+            17., MUTE,
+        );
         if space == Space::Concept
             && let Some(note) = s.note(m)
         {
@@ -4138,14 +4154,18 @@ fn draw_detail_preview(
     let width = viewport.width();
     let height = viewport.height();
     let x = viewport.min.x;
+    // In a primary DNA split, controls live strictly in the camera column.
+    // Legacy aspect-fit scenes retain their historical canvas controls.
+    let controls_width = if s.scene_primary { width } else { size.x };
+    let compact = s.scene_primary && controls_width < 560.;
     p.cmd.spawn((
         ChildOf(parent),
-        rect(x, 0., width, height),
+        rect(x, viewport.min.y, width, height),
         ImageNode::new(image),
     ));
     let badge = p.panel(
         parent,
-        bounds(10., 7., (size.x - 20.).min(480.), 30.),
+        bounds(10., 7., (controls_width - 20.).min(480.), 30.),
         Color::srgba(0., 0., 0., 0.90),
         true,
     );
@@ -4153,17 +4173,26 @@ fn draw_detail_preview(
         badge,
         8.,
         6.,
-        (size.x - 36.).min(460.),
+        (controls_width - 36.).min(460.),
         24.,
         format!(
-            "ПРОЕКТ 3D · {}{}",
+            "{} · {}{}",
+            if s.scene_primary && !s.detail_3d {
+                "СВЕРХУ"
+            } else {
+                "ПРОЕКТ 3D"
+            },
             if terrain_info.0 {
                 "рельеф участка"
             } else {
                 "без съёмки · плоскость"
             },
             if terrain_info.1 > 0 {
-                format!(" · вне поверхности: {}", terrain_info.1)
+                if compact {
+                    format!(" · вне TIN: {}", terrain_info.1)
+                } else {
+                    format!(" · вне поверхности: {}", terrain_info.1)
+                }
             } else {
                 String::new()
             }
@@ -4172,7 +4201,7 @@ fn draw_detail_preview(
         LIGHT,
     );
     if s.shared_scene {
-        let hint_w = (size.x - 20.).min(580.);
+        let hint_w = (controls_width - 20.).min(580.);
         let hint_y = viewport.max.y - 32.;
         let hint = p.panel(
             parent,
@@ -4186,10 +4215,24 @@ fn draw_detail_preview(
             5.,
             hint_w - 16.,
             22.,
-            if matches!(s.tool, Tool::Path | Tool::Area | Tool::Mask) {
-                "ЛКМ: точка · Enter: готово · Esc: отмена · ПКМ/WASD: камера"
+            if s.scene_primary && s.tool == Tool::Brush {
+                if compact {
+                    "ЛКМ: кисть · применить/отмена в свойствах"
+                } else {
+                    "ЛКМ: кисть · применить/отмена в свойствах · ПКМ: камера"
+                }
+            } else if matches!(s.tool, Tool::Path | Tool::Area | Tool::Mask)
+                || s.scene_primary && s.tool == Tool::Sketch
+            {
+                if compact {
+                    "ЛКМ: точка · Enter: готово · Esc: отмена"
+                } else {
+                    "ЛКМ: точка · Enter: готово · Esc: отмена · ПКМ/WASD: камера"
+                }
             } else if s.contour_grip.is_some() {
                 "Тяните ручку · + вставить · ПКМ/WASD: камера · Esc: отмена"
+            } else if compact {
+                "ПКМ / WASD · СКМ сдвиг · F фокус"
             } else if s.navigation.is_free() {
                 "Свободная камера · ПКМ обзор · WASD/QE · СКМ панорама · F фокус"
             } else {
@@ -4227,7 +4270,26 @@ fn draw_detail_preview(
             }
         ),
     ];
-    let w = ((size.x - 32.) / 4. - 4.).min(156.);
+    let short_labels = [
+        format!("{:02}:{:02}", env.minutes / 60, env.minutes % 60),
+        match env.season {
+            18 => "Зима",
+            127 => "Весна",
+            278 => "Осень",
+            _ => "Лето",
+        }
+        .into(),
+        ["Солнце", "Облака", "Пасмурно", "Дождь", "Снег"][env.weather as usize].into(),
+        match env.quality {
+            Some(0) => "Низкая",
+            Some(1) => "Средняя",
+            Some(2) => "Высокая",
+            _ => "Графика",
+        }
+        .into(),
+    ];
+    let labels = if compact { &short_labels } else { &labels };
+    let w = ((controls_width - 32.) / 4. - 4.).clamp(40., 156.);
     for (i, label) in labels.iter().enumerate() {
         p.button(
             parent,
@@ -4241,11 +4303,11 @@ fn draw_detail_preview(
         );
     }
     let y = size.y - 58.;
-    p.block(parent, 0., y - 6., size.x, 66., PANEL);
+    p.block(parent, 0., y - 6., controls_width, 66., PANEL);
     let selected = e
         .doc
         .model
-        .record(s.choice_record(e.doc.active).unwrap_or_default());
+        .record(s.scene_choice_record(e.doc.active).unwrap_or_default());
     let heading = match selected {
         Some(Artifact::Plant { plant }) => format!(
             "{} · рост: {:.0} лет",
@@ -4270,7 +4332,16 @@ fn draw_detail_preview(
         }
         _ => "Клик по объекту: выбор · свободная камера не изменяет проект".into(),
     };
-    p.text(parent, 12., y, size.x - 24., 20., heading, 13., MUTE);
+    p.text(
+        parent,
+        12.,
+        y,
+        controls_width - 24.,
+        20.,
+        heading,
+        13.,
+        MUTE,
+    );
     if matches!(selected, Some(Artifact::Paving { .. })) {
         p.button(
             parent,
@@ -4297,7 +4368,7 @@ fn draw_detail_preview(
     if !matches!(selected, Some(Artifact::Plant { .. })) {
         return;
     }
-    let w = ((size.x - 40.) / 5.).min(150.);
+    let w = ((controls_width - 40.) / 5.).min(150.);
     for (i, (name, age)) in [
         ("Посадка", 0.),
         ("25%", 0.25),
@@ -4464,9 +4535,24 @@ fn scene_overlay_key(
         closed = d.contour.closed;
         key.invalid = d.error.is_some();
         key.snap = d.snap.and_then(to_screen);
-    } else if !s.draft.is_empty() && matches!(s.tool, Tool::Path | Tool::Area | Tool::Mask) {
+    } else if !s.draft.is_empty()
+        && (matches!(s.tool, Tool::Path | Tool::Area | Tool::Mask)
+            || s.scene_primary && matches!(s.tool, Tool::Sketch | Tool::Brush))
+    {
         points = s.draft.clone();
-        key.dots = points.iter().copied().filter_map(to_screen).collect();
+        key.dots = if s.scene_primary && s.tool == Tool::Brush {
+            // Preview the actual computed placements, not a decorative brush.
+            // Keep screen overlays bounded even with a large planting stroke.
+            let step = s.brush_preview.len().div_ceil(512).max(1);
+            s.brush_preview
+                .iter()
+                .step_by(step)
+                .copied()
+                .filter_map(to_screen)
+                .collect()
+        } else {
+            points.iter().copied().filter_map(to_screen).collect()
+        };
         if let Some(cursor) = s.cursor.filter(|p| viewport.contains(*p))
             && let Some((world, snapped)) =
                 s.scene_draft_point(&e.doc.model, projection, viewport, cursor)
@@ -4591,22 +4677,31 @@ pub(super) fn draw(
     let layout = Layout::with_inspector(size, state.inspector_collapsed);
     let overlay = scene_overlay_key(&e, &state, &projection, layout);
     sync_scene_overlay(&mut commands, &mut scene_overlay, overlay, *camera, &font);
-    if !state.views[e.doc.active as usize].initialized {
-        state.fit(&e.doc.model, e.doc.active, layout.canvas.size());
+    let dna_dock = visual::dna_dock_rect(&state, layout.canvas.size());
+    let dna_primary = state.scene_primary && e.doc.active == Space::Vision;
+    let work_size = dna_dock.map_or(layout.canvas.size(), |dock| dock.size());
+    if !state.views[e.doc.active as usize].initialized && (!dna_primary || dna_dock.is_some()) {
+        state.fit(&e.doc.model, e.doc.active, work_size);
     }
     references.update(&e.doc.model, e.load_epoch);
     let images_changed = thumbnails.sync(&e.doc.model, e.load_epoch, &mut images);
-    if e.doc.active == Space::Vision && state.source.open && !state.source.data_ready {
-        state.source.fit(&e.doc.model, layout.canvas.size());
+    if e.doc.active == Space::Vision
+        && state.source.open
+        && !state.source.data_ready
+        && (!dna_primary || dna_dock.is_some())
+    {
+        state.source.fit(&e.doc.model, work_size);
     }
     let mut render_state = state.clone();
     // Orbit/distance belong to the offscreen camera; keep the UI tree stable during drag.
     let navigation_free = render_state.navigation.is_free();
     render_state.navigation.reset();
+    // Top-view pan/zoom is camera state as well, not a UI-layout revision.
+    render_state.top_view = None;
     render_state.detail_orbit = Vec2::ZERO;
     render_state.detail_distance = 0.;
     render_state.detail_preview_world = None;
-    if state.scene_visible(e.doc.active) {
+    if state.scene_visible(e.doc.active) && !(dna_primary && state.wire.is_some()) {
         render_state.cursor = None;
     }
     render_state.detail_focus_epoch = 0;
@@ -4731,6 +4826,54 @@ pub(super) fn draw(
                 layout.inspector.height(),
             );
         }
+    } else if dna_primary {
+        // Scene uses the same camera and geometry as Concept/Detail. The DNA
+        // dock is a clipped sibling, not a switch to an alternate viewport.
+        draw_detail_preview(
+            &mut p,
+            canvas,
+            &e,
+            &state,
+            layout.canvas.size(),
+            detail_image.0.clone(),
+            (projection.has_terrain(), projection.omitted_count()),
+        );
+        if let Some(dock) = dna_dock {
+            let panel = p.panel(canvas, dock, BG, true);
+            if state.source.open {
+                draw_sources(&mut p, panel, &e, &state, dock.size(), &references);
+            } else if state.vision.album {
+                vision_ui::album(&mut p, panel, &e, &state, dock.size(), &thumbnails);
+            } else if visual::vision_ids(&e.doc.model).is_empty() && state.editing.is_none() {
+                primary_ui::empty_board(&mut p, panel, dock.size());
+            } else {
+                draw_vision(&mut p, panel, &e, &state, dock.size(), &thumbnails);
+            }
+        }
+        if let Some((_, inner)) = inspector {
+            if dna_dock.is_some() && state.source.open {
+                source_inspector(
+                    &mut p,
+                    inner,
+                    &e,
+                    &state,
+                    layout.inspector.width(),
+                    &references,
+                );
+            } else if dna_dock.is_some() || state.editing.is_some() {
+                vision_inspector(
+                    &mut p,
+                    inner,
+                    &e,
+                    &state,
+                    layout.inspector.width(),
+                    layout.inspector.height(),
+                    &thumbnails,
+                );
+            } else {
+                primary_ui::dna_inspector(&mut p, inner, &e, &state, layout.inspector.width());
+            }
+        }
     } else if e.doc.active == Space::Vision && state.source.open {
         draw_sources(
             &mut p,
@@ -4820,6 +4963,15 @@ pub(super) fn draw(
                     layout.inspector.height(),
                     &thumbnails,
                 );
+            } else if state.scene_primary
+                && e.doc.active == Space::Detail
+                && state.selected(Space::Detail).is_none()
+                && state.editing.is_none()
+                && !state.library.open
+                && !state.catalog.open
+                && !state.planting_open
+            {
+                primary_ui::detail_inspector(&mut p, inner, layout.inspector.width());
             } else {
                 plan_inspector(
                     &mut p,

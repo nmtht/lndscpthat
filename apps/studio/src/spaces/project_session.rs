@@ -337,6 +337,8 @@ fn install(
     e.status = status.into();
     *s = State::default();
     s.shared_scene = true;
+    s.scene_primary = true;
+    s.detail_3d = true;
     s.session = session;
     s.saved_revision = e.doc.model.revision();
 }
@@ -467,6 +469,11 @@ pub(super) fn dispatch(e: &mut Editor, s: &mut State, a: Action) -> Result<(), S
     // lose them even if the underlying project currently has no changes.
     let draft = s.editing.is_some()
         || s.drawing
+        || !s.draft.is_empty()
+        || s.contour_drag.is_some()
+        || s.brush_revision.is_some()
+        || !s.brush_preview.is_empty()
+        || s.library.armed.is_some()
         || s.drag.is_some()
         || s.design.drag.is_some()
         || s.source.job_active
@@ -482,6 +489,10 @@ pub(super) fn dispatch(e: &mut Editor, s: &mut State, a: Action) -> Result<(), S
                 | Action::Reload
                 | Action::Recent(_)
                 | Action::Close
+                | Action::SaveThen
+                | Action::Discard
+                | Action::Overwrite
+                | Action::SubmitPath
         )
     {
         return Err("Завершите операцию или нажмите Esc перед работой с файлом".into());
@@ -673,6 +684,43 @@ mod tests {
             .model
             .execute(Command::Append(Artifact::Note { text: text.into() }))
             .unwrap();
+    }
+    #[test]
+    fn p1_click_draft_blocks_file_replacement_and_save_then() {
+        let (mut e, mut s, dir) = fixture();
+        s.scene_primary = true;
+        s.tool = super::super::visual::Tool::Path;
+        s.draft = vec![geometry::Point2::new(1., 2.), geometry::Point2::new(3., 4.)];
+        let draft = s.draft.clone();
+        let original = e.doc.model.to_json().unwrap();
+        let path = e.path.clone();
+        let epoch = e.load_epoch;
+        for action in [
+            Action::New,
+            Action::Open,
+            Action::Home,
+            Action::Close,
+            Action::Reload,
+            Action::Recent(0),
+            Action::Save,
+            Action::SaveAs,
+            Action::SaveThen,
+            Action::Discard,
+            Action::Overwrite,
+            Action::SubmitPath,
+        ] {
+            assert!(dispatch(&mut e, &mut s, action).is_err());
+            assert_eq!(s.draft, draft);
+            assert_eq!(e.doc.model.to_json().unwrap(), original);
+            assert_eq!(e.path, path);
+            assert_eq!(e.load_epoch, epoch);
+            assert!(!s.session.exit_requested);
+        }
+        assert!(!path.exists());
+        s.draft.clear();
+        dispatch(&mut e, &mut s, Action::New).unwrap();
+        assert!(s.draft.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn real_project_file_session_and_history_identity() {

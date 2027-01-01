@@ -13,7 +13,7 @@ mod wet_path;
 use asset_render::{AssetObject, AssetPart};
 use bevy::{
     asset::RenderAssetUsages,
-    camera::{Exposure, Hdr, RenderTarget, visibility::RenderLayers},
+    camera::{Exposure, Hdr, RenderTarget, ScalingMode, visibility::RenderLayers},
     core_pipeline::tonemapping::Tonemapping,
     math::{DQuat, DVec3},
     mesh::{Indices, VertexAttributeValues},
@@ -35,6 +35,59 @@ use terrain_adapter::{DrapedFootprint, TerrainFrame};
 pub(super) const LAYER: usize = 23;
 
 const ASPECT: f32 = 1024. / 768.;
+const MIN_TOP_HEIGHT_M: f32 = 0.25;
+const MAX_TOP_HEIGHT_M: f32 = 100_000.;
+
+/// Session-only north-up top viewport. The centre is in the authoritative
+/// project CRS (f64); height_m describes the *visible* vertical span in metres,
+/// independently of offscreen target pixels. No document or 3D pose mutation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TopView {
+    pub center: Point2,
+    pub height_m: f32,
+}
+impl TopView {
+    fn valid(self) -> bool {
+        self.center.finite() && (MIN_TOP_HEIGHT_M..=MAX_TOP_HEIGHT_M).contains(&self.height_m)
+    }
+    pub(super) fn pan(&mut self, delta: Vec2, canvas_height: f32) {
+        if !self.valid() || !delta.is_finite() || !canvas_height.is_finite() || canvas_height <= 1.
+        {
+            return;
+        }
+        let metres = f64::from(self.height_m) / f64::from(canvas_height);
+        let candidate = self.center.offset(
+            -f64::from(delta.x.clamp(-2000., 2000.)) * metres,
+            f64::from(delta.y.clamp(-2000., 2000.)) * metres,
+        );
+        if candidate.finite() {
+            self.center = candidate;
+        }
+    }
+    /// Positive wheel input zooms in; retain the world point under the cursor.
+    pub(super) fn zoom(&mut self, amount: f32, uv: Vec2, aspect: f32) {
+        if !self.valid()
+            || !amount.is_finite()
+            || !uv.is_finite()
+            || !aspect.is_finite()
+            || aspect <= 0.
+        {
+            return;
+        }
+        let height = (self.height_m * (-amount.clamp(-20., 20.) * 0.13).exp())
+            .clamp(MIN_TOP_HEIGHT_M, MAX_TOP_HEIGHT_M);
+        let change = f64::from(self.height_m - height);
+        let candidate = self.center.offset(
+            f64::from((uv.x.clamp(0., 1.) - 0.5) * aspect) * change,
+            f64::from(0.5 - uv.y.clamp(0., 1.)) * change,
+        );
+        if candidate.finite() {
+            self.center = candidate;
+            self.height_m = height;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PlantPickBounds {
     base: Vec3,
@@ -48,6 +101,8 @@ pub(super) struct DetailProjection {
     active: bool,
     camera: Transform,
     fov: f32,
+    /// None means perspective. Orthographic rays have varying origins.
+    top: Option<TopView>,
     aspect: f32,
     near: f32,
     far: f32,
@@ -59,6 +114,7 @@ pub(super) struct DetailProjection {
     asset_bounds: Arc<BTreeMap<EntityId, (AssetObject, DVec3)>>,
     concept_bounds: Arc<BTreeMap<EntityId, ConceptBounds>>,
     concept: bool,
+    primary: bool,
     season: i32,
     omitted: usize,
 }
@@ -69,6 +125,7 @@ impl Default for DetailProjection {
             active: false,
             camera: Transform::IDENTITY,
             fov: p.fov,
+            top: None,
             aspect: ASPECT,
             near: p.near,
             far: p.far,
@@ -80,6 +137,7 @@ impl Default for DetailProjection {
             asset_bounds: default(),
             concept_bounds: default(),
             concept: false,
+            primary: false,
             season: 175,
             omitted: 0,
         }
@@ -92,14 +150,35 @@ struct DetailRay {
 }
 impl DetailProjection {
     pub(super) fn camera_pose(&self) -> Option<Pose> {
-        if !self.active {
+        if !self.active || self.top.is_some() {
             return None;
         }
         Pose::from_render(self.camera, self.anchor, self.terrain.datum)
     }
+    pub(super) fn top_view(&self) -> Option<TopView> {
+        self.active.then_some(self.top).flatten()
+    }
+    pub(super) fn aspect_ratio(&self) -> f32 {
+        self.aspect
+    }
     fn ray(&self, uv: Vec2) -> Option<DetailRay> {
-        if !self.active || !uv.is_finite() {
+        if !self.active || !uv.is_finite() || !self.aspect.is_finite() || self.aspect <= 0. {
             return None;
+        }
+        if let Some(top) = self.top {
+            let half = top.height_m * 0.5;
+            let shift = Vec3::new(
+                (uv.x * 2. - 1.) * half * self.aspect,
+                (1. - uv.y * 2.) * half,
+                0.,
+            );
+            let world = self.camera.translation + self.camera.rotation * shift;
+            return Some(DetailRay {
+                origin: world.as_dvec3(),
+                direction: (self.camera.rotation * Vec3::NEG_Z)
+                    .try_normalize()?
+                    .as_dvec3(),
+            });
         }
         let tan = (self.fov * 0.5).tan();
         let view = Vec3::new(
@@ -152,10 +231,12 @@ impl DetailProjection {
         if depth < self.near || depth > self.far {
             return None;
         }
-        let tan = (self.fov * 0.5).tan();
+        let half = self
+            .top
+            .map_or_else(|| depth * (self.fov * 0.5).tan(), |t| t.height_m * 0.5);
         let uv = Vec2::new(
-            0.5 + 0.5 * v.x / (depth * tan * self.aspect),
-            0.5 - 0.5 * v.y / (depth * tan),
+            0.5 + 0.5 * v.x / (half * self.aspect),
+            0.5 - 0.5 * v.y / half,
         );
         uv.is_finite().then_some(uv)
     }
@@ -196,12 +277,15 @@ impl DetailProjection {
                     _ => None,
                 }?;
                 (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
-                    .then_some((t, *id))
+                    .then_some((t, false, *id))
             })
             .chain(self.asset_bounds.iter().filter_map(|(id, (asset, base))| {
                 let t = asset.hit(ray, *base)?;
-                (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
-                    .then_some((t, *id))
+                (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005)).then_some((
+                    t,
+                    asset.proxy,
+                    *id,
+                ))
             }))
             .chain(self.concept_bounds.iter().filter_map(|(id, bounds)| {
                 // Vertical schematic symbols participate in the same near-hit
@@ -212,16 +296,26 @@ impl DetailProjection {
                 };
                 let t = bounds.hit(ray)?;
                 (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
-                    .then_some((t, *id))
+                    .then_some((t, true, *id))
             }))
-            .min_by(|(a, ida), (b, idb)| a.total_cmp(b).then_with(|| ida.cmp(idb)))
-            .map(|(_, id)| id)
+            .min_by(|(a, proxy_a, ida), (b, proxy_b, idb)| {
+                a.total_cmp(b)
+                    .then_with(|| {
+                        if self.primary {
+                            proxy_a.cmp(proxy_b)
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .then_with(|| ida.cmp(idb))
+            })
+            .map(|(_, _, id)| id)
             .or_else(|| {
                 let ground = self.ground(uv)?;
                 // Native road ribbons sit above the conceptual zone overlay.
                 // Prefer the nearest semantic axis for intersections, as in
                 // the plan view. Do not return legacy geometry-only IDs.
-                if self.concept
+                if (self.concept || self.primary)
                     && let Some(id) = project
                         .concept_paths()
                         .filter_map(|(id, path)| {
@@ -525,6 +619,45 @@ impl DetailObject {
         }
     }
 }
+/// Only interactions which actually move/refit the perspective may regenerate
+/// its transform. Changing tabs/material, top pan or top zoom cannot do so.
+#[derive(Clone, PartialEq)]
+struct PerspectiveKey {
+    navigation: super::navigation::State,
+    orbit: Vec2,
+    distance: f32,
+    preset: u8,
+    focus_epoch: u64,
+}
+impl PerspectiveKey {
+    fn new(state: &State) -> Self {
+        Self {
+            navigation: state.navigation.clone(),
+            orbit: state.detail_orbit,
+            distance: state.detail_distance,
+            preset: state.detail_camera_preset,
+            focus_epoch: state.detail_focus_epoch,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct SavedPerspective {
+    transform: Transform,
+    anchor: Point2,
+    datum: f64,
+}
+impl SavedPerspective {
+    fn rebase(self, anchor: Point2, datum: f64) -> Transform {
+        let local = self.transform.translation.as_dvec3();
+        let rebase = DVec3::new(
+            self.anchor.x - anchor.x,
+            self.datum - datum,
+            anchor.y - self.anchor.y,
+        );
+        Transform::from_translation((local + rebase).as_vec3())
+            .with_rotation(self.transform.rotation)
+    }
+}
 #[derive(Default)]
 pub(super) struct DetailCache {
     objects: Vec<DetailObject>,
@@ -538,6 +671,14 @@ pub(super) struct DetailCache {
     valid: bool,
     focus: Vec3,
     radius: f32,
+    auto_top: Option<TopView>,
+    top_override: bool,
+    top_fit_epoch: u64,
+    primary: bool,
+    top_scene_y: (f32, f32),
+    saved_projection: Option<PerspectiveProjection>,
+    saved_perspective: Option<SavedPerspective>,
+    perspective_key: Option<PerspectiveKey>,
     library: PlantLibrary,
     asset_library: asset_render::Library,
     marker_material: Option<Handle<StandardMaterial>>,
@@ -1312,8 +1453,9 @@ pub(super) fn update(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    image: Res<DetailImage>,
     mut camera: Single<
-        (&mut Camera, &mut Transform, &Projection),
+        (&mut Camera, &mut Transform, &mut Projection),
         (With<DetailCamera>, Without<DetailMesh>),
     >,
     old: Query<Entity, With<DetailMesh>>,
@@ -1344,7 +1486,16 @@ pub(super) fn update(
         return;
     }
     let entering = !cache.active;
-    let concept = e.doc.active == Space::Concept;
+    let primary = state.scene_primary;
+    let want_top = primary && !state.detail_3d;
+    let was_top = matches!(&*camera.2, Projection::Orthographic(_));
+    let aspect = images
+        .get(&image.0)
+        .map(|a| a.size())
+        .filter(|s| s.x > 0 && s.y > 0)
+        .map_or(ASPECT, |s| s.x as f32 / s.y as f32);
+    let document_changed = cache.load_epoch != e.load_epoch;
+    let concept = e.doc.active == Space::Concept || (primary && e.doc.active == Space::Vision);
     let asset_id = |selected: Option<EntityId>| {
         selected.map(|id| {
             e.doc
@@ -1357,10 +1508,10 @@ pub(super) fn update(
     // linked descendants are matched only for camera extent and outlines.
     // Retain the existing single-instance MAF remap in Detail.
     let (selected, focus_id) = if concept {
-        (state.choice_record(e.doc.active), state.detail_focus)
+        (state.scene_choice_record(e.doc.active), state.detail_focus)
     } else {
         (
-            asset_id(state.choice_record(e.doc.active)),
+            asset_id(state.scene_choice_record(e.doc.active)),
             asset_id(state.detail_focus),
         )
     };
@@ -1368,13 +1519,17 @@ pub(super) fn update(
     let data_changed = !cache.valid
         || cache.revision != Some(e.doc.model.revision())
         || cache.load_epoch != e.load_epoch
+        || cache.primary != primary
         || concept_changed;
     let mut terrain_changed = false;
     let mut paths_changed = false;
     let mut objects_changed = false;
     let mut boundary_changed = false;
     if data_changed {
-        let next = objects(&e.doc.model, concept);
+        // In the native primary workspace stage is a tool/selection context,
+        // never a visibility filter for unfinished authored objects.
+        let next = objects(&e.doc.model, concept || primary);
+        cache.primary = primary;
         cache.concept = concept;
         objects_changed = next != cache.objects;
         if objects_changed {
@@ -1422,12 +1577,13 @@ pub(super) fn update(
             cache.paths = paths;
         }
     }
-    let focus_changed = entering
+    let focus_changed = (entering && !primary)
         || !cache.valid
         || terrain_changed
-        || (paths_changed && cache.objects.is_empty())
-        || cache.focus_id != focus_id
-        || cache.focus_epoch != state.detail_focus_epoch;
+        || (!primary && paths_changed && cache.objects.is_empty())
+        || (cache.focus_id != focus_id && (!primary || !concept_changed))
+        || cache.focus_epoch != state.detail_focus_epoch
+        || (primary && document_changed);
     let old_anchor = cache.anchor;
     let selected_changed = cache.selected != selected || concept_changed;
     let preview_changed = cache.preview != state.detail_preview_world;
@@ -1470,39 +1626,187 @@ pub(super) fn update(
         cache.focus_id = focus_id;
         cache.focus_epoch = state.detail_focus_epoch;
     }
-    if focus_changed || state.is_changed() {
-        let yaw = state.detail_orbit.x;
-        let pitch = state.detail_orbit.y.clamp(0.08, 1.48);
-        let fit = if state.detail_focus.is_some() {
-            2.7
-        } else {
-            1.94
-        };
-        let distance = (cache.radius * fit * state.detail_distance.clamp(0.3, 4.)).max(0.6);
-        let offset = Vec3::new(
-            yaw.cos() * pitch.cos(),
-            pitch.sin(),
-            yaw.sin() * pitch.cos(),
-        ) * distance;
-        let orbit =
-            Transform::from_translation(cache.focus + offset).looking_at(cache.focus, Vec3::Y);
-        *camera.1 = if let Some(free) = state
-            .navigation
-            .transform(cache.anchor, cache.terrain.datum)
-        {
-            free
-        } else if state.detail_camera_preset != 0 {
-            eye_camera(
-                state.detail_camera_preset,
-                &cache.paths,
+    if primary && (data_changed || focus_changed || cache.auto_top.is_none()) {
+        let (center, extent) = extents(
+            &cache.objects,
+            &cache.paths,
+            None,
+            concept,
+            cache.anchor,
+            &cache.terrain,
+        );
+        // Full scene bounds for clip planes, independent of selected object.
+        cache.top_scene_y = (center.y - extent, center.y + extent);
+    }
+    // Mapping a linked selection across stage changes is not an implicit reframe.
+    if primary && concept_changed {
+        cache.focus_id = focus_id;
+    }
+    let top_override = state.top_view.filter(|top| top.valid());
+    let top_fit = primary && cache.top_fit_epoch != state.top_fit_epoch;
+    cache.top_fit_epoch = state.top_fit_epoch;
+    if document_changed {
+        cache.saved_perspective = None;
+        cache.perspective_key = None;
+        cache.auto_top = None;
+    }
+    if primary
+        && (cache.auto_top.is_none()
+            || focus_changed
+            || top_fit
+            || (cache.top_override && top_override.is_none()))
+    {
+        // Explicit top Fit always frames current document geometry. It never
+        // changes the independent perspective focus or stored navigation pose.
+        let (fit_center, fit_radius) = if top_fit {
+            extents(
                 &cache.objects,
-                &cache.terrain,
+                &cache.paths,
+                None,
+                concept,
                 cache.anchor,
+                &cache.terrain,
             )
-            .unwrap_or(orbit)
         } else {
-            orbit
+            (cache.focus, cache.radius)
         };
+        let mut center = cache
+            .anchor
+            .offset(f64::from(fit_center.x), -f64::from(fit_center.z));
+        let mut height = 2.2 * fit_radius;
+        if (focus_id.is_none() || top_fit)
+            && let Some(boundary) = cache.site_boundary.as_ref().filter(|v| !v.is_empty())
+        {
+            let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+            for pt in boundary {
+                let p = local64(*pt, cache.anchor);
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+            if lo.is_finite() && hi.is_finite() {
+                let scene = fit_center.as_dvec3();
+                let radius = f64::from(fit_radius);
+                lo = lo.min(scene - DVec3::splat(radius));
+                hi = hi.max(scene + DVec3::splat(radius));
+                let mid = (lo + hi) * 0.5;
+                center = cache.anchor.offset(mid.x, -mid.z);
+                height = height.max(
+                    ((hi.z - lo.z).max((hi.x - lo.x) / f64::from(aspect.max(0.05))) * 1.12) as f32,
+                );
+            }
+        }
+        if aspect < 1. {
+            height = height.max(2.2 * fit_radius / aspect.max(0.05));
+        }
+        cache.auto_top = Some(TopView {
+            center,
+            height_m: height.clamp(MIN_TOP_HEIGHT_M, MAX_TOP_HEIGHT_M),
+        });
+    }
+    cache.top_override = top_override.is_some();
+    let top = want_top.then(|| top_override.or(cache.auto_top)).flatten();
+    let perspective_key = PerspectiveKey::new(&state);
+    if let Some(top) = top {
+        if let Projection::Perspective(p) = &*camera.2 {
+            cache.saved_projection = Some(p.clone());
+        }
+        let (low, high) = cache.top_scene_y;
+        let y = high + 10.;
+        let far = (y - low + 10.).max(20.);
+        let local = local64(top.center, cache.anchor);
+        let pose = Transform::from_xyz(local.x as f32, y, local.z as f32)
+            .looking_to(Vec3::NEG_Y, Vec3::NEG_Z);
+        if *camera.1 != pose {
+            *camera.1 = pose;
+        }
+        let set = match &*camera.2 {
+            Projection::Orthographic(p) => {
+                !matches!(p.scaling_mode,ScalingMode::FixedVertical{viewport_height} if (viewport_height-top.height_m).abs()<1e-5)
+                    || (p.far - far).abs() > 1e-4
+                    || (p.near - 0.1).abs() > 1e-5
+            }
+            _ => true,
+        };
+        if set {
+            *camera.2 = Projection::Orthographic(OrthographicProjection {
+                near: 0.1,
+                far,
+                scaling_mode: ScalingMode::FixedVertical {
+                    viewport_height: top.height_m,
+                },
+                ..OrthographicProjection::default_3d()
+            });
+        }
+    } else {
+        if was_top {
+            let mut p = cache.saved_projection.take().unwrap_or_default();
+            p.aspect_ratio = aspect;
+            *camera.2 = Projection::Perspective(p);
+        }
+        let unchanged_controls = cache.perspective_key.as_ref().is_some_and(|k| {
+            k.navigation == perspective_key.navigation
+                && k.orbit == perspective_key.orbit
+                && k.distance == perspective_key.distance
+                && k.preset == perspective_key.preset
+        });
+        let restore = primary
+            && was_top
+            && !document_changed
+            && unchanged_controls
+            && cache.saved_perspective.is_some();
+        if restore {
+            *camera.1 = cache
+                .saved_perspective
+                .unwrap()
+                .rebase(cache.anchor, cache.terrain.datum);
+        } else if focus_changed
+            || if primary {
+                cache.perspective_key.as_ref() != Some(&perspective_key) || was_top
+            } else {
+                state.is_changed()
+            }
+        {
+            let yaw = state.detail_orbit.x;
+            let pitch = state.detail_orbit.y.clamp(0.08, 1.48);
+            let fit = if state.detail_focus.is_some() {
+                2.7
+            } else {
+                1.94
+            };
+            let distance = (cache.radius * fit * state.detail_distance.clamp(0.3, 4.)).max(0.6);
+            let offset = Vec3::new(
+                yaw.cos() * pitch.cos(),
+                pitch.sin(),
+                yaw.sin() * pitch.cos(),
+            ) * distance;
+            let orbit =
+                Transform::from_translation(cache.focus + offset).looking_at(cache.focus, Vec3::Y);
+            *camera.1 = if let Some(free) = state
+                .navigation
+                .transform(cache.anchor, cache.terrain.datum)
+            {
+                free
+            } else if state.detail_camera_preset != 0 {
+                eye_camera(
+                    state.detail_camera_preset,
+                    &cache.paths,
+                    &cache.objects,
+                    &cache.terrain,
+                    cache.anchor,
+                )
+                .unwrap_or(orbit)
+            } else {
+                orbit
+            };
+        }
+        if primary {
+            cache.perspective_key = Some(perspective_key);
+            cache.saved_perspective = Some(SavedPerspective {
+                transform: *camera.1,
+                anchor: cache.anchor,
+                datum: cache.terrain.datum,
+            });
+        }
     }
     let rebuild = !cache.valid
         || old_anchor != cache.anchor
@@ -1511,7 +1815,22 @@ pub(super) fn update(
         || paths_changed
         || boundary_changed;
     let anchor = cache.anchor;
-    let eye = camera.1.translation;
+    // Orthographic zoom should alter scene LOD even when actual camera
+    // altitude is fixed above all terrain. Use projected scale as virtual eye.
+    let eye = if let Some(top) = top {
+        let pos = local64(top.center, cache.anchor).as_vec3();
+        Vec3::new(
+            pos.x,
+            cache
+                .terrain
+                .elevation(top.center)
+                .unwrap_or(f64::from(cache.focus.y)) as f32
+                + top.height_m,
+            pos.z,
+        )
+    } else {
+        camera.1.translation
+    };
     let terrain = cache.terrain.clone();
     if rebuild {
         for entity in &old {
@@ -1947,26 +2266,36 @@ pub(super) fn update(
     cache.active = true;
     cache.preview = state.detail_preview_world;
     cache.age = state.detail_age;
-    if let Projection::Perspective(p) = camera.2 {
-        *projection = DetailProjection {
-            active: true,
-            camera: *camera.1,
-            fov: p.fov,
-            aspect: p.aspect_ratio,
-            near: p.near,
-            far: p.far,
-            anchor,
-            terrain,
-            plant_bounds: cache.plant_bounds.clone(),
-            paving_bounds: cache.paving_bounds.clone(),
-            cover_bounds: cache.cover_bounds.clone(),
-            asset_bounds: cache.asset_bounds.clone(),
-            concept_bounds: cache.concept_bounds.clone(),
-            concept,
-            season: state.detail_environment.season,
-            omitted: cache.omitted,
-        };
-    }
+    let (fov, near, far, actual_aspect) = match &*camera.2 {
+        Projection::Perspective(p) => (p.fov, p.near, p.far, p.aspect_ratio),
+        Projection::Orthographic(p) => {
+            (PerspectiveProjection::default().fov, p.near, p.far, aspect)
+        }
+        _ => {
+            projection.active = false;
+            return;
+        }
+    };
+    *projection = DetailProjection {
+        active: true,
+        camera: *camera.1,
+        fov,
+        top,
+        aspect: actual_aspect,
+        near,
+        far,
+        anchor,
+        terrain,
+        plant_bounds: cache.plant_bounds.clone(),
+        paving_bounds: cache.paving_bounds.clone(),
+        cover_bounds: cache.cover_bounds.clone(),
+        asset_bounds: cache.asset_bounds.clone(),
+        concept_bounds: cache.concept_bounds.clone(),
+        concept,
+        primary,
+        season: state.detail_environment.season,
+        omitted: cache.omitted,
+    };
 }
 
 /// Only enabled by the explicit PROJECT_WEATHER_QA Studio demo path. Verify
@@ -2512,6 +2841,109 @@ mod tests {
         assert!(grazing.ground(Vec2::splat(0.5)).is_none());
     }
     #[test]
+    fn orthographic_roundtrip_tin_and_aspect_at_projected_crs() {
+        let origin = Point2::new(500_000., 6_000_000.);
+        let source = TerrainSource {
+            samples: [
+                (-10., -10., 100.),
+                (10., -10., 104.),
+                (10., 10., 112.),
+                (-10., 10., 108.),
+            ]
+            .into_iter()
+            .map(|(x, y, elevation)| terrain::Sample {
+                at: origin.offset(x, y),
+                elevation,
+            })
+            .collect(),
+            breaklines: vec![],
+        };
+        let frame = TerrainFrame::from_tin(Arc::new(source.build().unwrap()));
+        let view = TopView {
+            center: origin,
+            height_m: 18.,
+        };
+        let mut p = DetailProjection {
+            top: Some(view),
+            aspect: 2.,
+            near: 0.1,
+            far: 100.,
+            terrain: frame,
+            camera: Transform::from_xyz(0., 40., 0.).looking_to(Vec3::NEG_Y, Vec3::NEG_Z),
+            ..snapshot(origin)
+        };
+        let at = origin.offset(5.25, -2.5);
+        let uv = p.project(at, 0.).unwrap();
+        assert!((uv.x - (0.5 + 5.25 / 36.)).abs() < 2e-6);
+        assert!((uv.y - (0.5 + 2.5 / 18.)).abs() < 2e-6);
+        assert!(p.ground(uv).unwrap().distance(at) < 0.0001);
+        assert!(
+            p.project(at, 6.).unwrap().distance(uv) < 2e-6,
+            "orthographic height is not perspective parallax"
+        );
+        assert!(
+            p.ground(Vec2::new(0.99, 0.5)).is_none(),
+            "no invented terrain outside TIN"
+        );
+        let a = p.ray(Vec2::new(0.25, 0.5)).unwrap();
+        let b = p.ray(Vec2::new(0.75, 0.5)).unwrap();
+        assert!(a.direction.distance(b.direction) < 1e-8);
+        assert!((a.origin.distance(b.origin) - 18.).abs() < 1e-5);
+        assert_eq!(p.top_view(), Some(view));
+        assert!(p.camera_pose().is_none());
+        p.aspect = 0.75;
+        let uv2 = p.project(at, 0.).unwrap();
+        assert!((uv2.y - uv.y).abs() < 1e-6);
+        assert!((uv2.x - (0.5 + 5.25 / 13.5)).abs() < 2e-6);
+        assert!(p.ground(uv2).unwrap().distance(at) < 0.0001);
+        p.far = 10.;
+        assert!(p.ground(Vec2::splat(0.5)).is_none());
+    }
+    #[test]
+    fn orthographic_pan_zoom_and_perspective_world_pose_restore() {
+        let anchor = Point2::new(500_000., 6_000_000.);
+        let mut v = TopView {
+            center: anchor,
+            height_m: 20.,
+        };
+        v.pan(Vec2::new(100., 50.), 1000.);
+        assert!(v.center.distance(anchor.offset(-2., 1.)) < 1e-8);
+        let uv = Vec2::new(0.75, 0.25);
+        let aspect = 1.6;
+        let world = |v: TopView| {
+            v.center.offset(
+                f64::from((uv.x - 0.5) * v.height_m * aspect),
+                f64::from((0.5 - uv.y) * v.height_m),
+            )
+        };
+        let before = world(v);
+        v.zoom(3., uv, aspect);
+        assert!(v.height_m < 20. && world(v).distance(before) < 1e-5);
+        let unchanged = v;
+        v.zoom(f32::NAN, uv, aspect);
+        v.pan(Vec2::ZERO, 0.);
+        assert_eq!(v, unchanged);
+        let orig = Transform::from_xyz(12., 18., -30.).looking_at(Vec3::ZERO, Vec3::Y);
+        let saved = SavedPerspective {
+            transform: orig,
+            anchor,
+            datum: 120.,
+        };
+        let shifted = anchor.offset(50., -40.);
+        let back = saved.rebase(shifted, 100.);
+        assert_eq!(back.rotation, orig.rotation);
+        assert!(back.translation.distance(Vec3::new(-38., 38., -70.)) < 1e-5);
+        assert_eq!(
+            SavedPerspective {
+                transform: back,
+                anchor: shifted,
+                datum: 100.
+            }
+            .rebase(anchor, 120.),
+            orig
+        );
+    }
+    #[test]
     fn concept_projection_picks_source_ids_and_prefers_actual_native_path() {
         use project::{Command, ConceptKind, ConceptPathDraft, ConceptSymbol, Crs, SurfaceDraft};
         let origin = Point2::new(500_000., 6_000_000.);
@@ -2577,8 +3009,15 @@ mod tests {
         let actual = objects(&project, true);
         assert!(actual.iter().any(|o| o.id() == symbol) && actual.iter().any(|o| o.id() == zone));
         assert!(objects(&project, false).is_empty());
-        let detail = snapshot(origin);
+        let mut detail = snapshot(origin);
         assert_eq!(detail.pick(Vec2::splat(0.5), &project, 1.), None);
+        detail.primary = true;
+        detail.concept_bounds = projection.concept_bounds.clone();
+        assert_eq!(detail.pick(Vec2::splat(0.5), &project, 1.), Some(symbol));
+        let uv = detail.project(origin.offset(3., 3.), 0.).unwrap();
+        assert_eq!(detail.pick(uv, &project, 1.), Some(path));
+        let uv = detail.project(origin.offset(3., -3.), 0.).unwrap();
+        assert_eq!(detail.pick(uv, &project, 1.), Some(zone));
     }
 
     #[test]

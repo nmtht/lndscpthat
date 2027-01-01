@@ -167,6 +167,8 @@ fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
     let mut state = visual::State::default();
     if !demo {
         state.shared_scene = true;
+        state.scene_primary = true;
+        state.detail_3d = true;
         state.session = project_session::Session::start(home, &path, doc.model.history_token());
     }
     let mut app = App::new();
