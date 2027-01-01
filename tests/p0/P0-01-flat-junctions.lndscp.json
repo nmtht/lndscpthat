@@ -1,0 +1,363 @@
+{
+  "schema_version": 13,
+  "units": "metre",
+  "crs": {
+    "kind": "local",
+    "name": "P0 · synthetic · metres"
+  },
+  "frame": {
+    "origin": {
+      "x": 0.0,
+      "y": 0.0
+    }
+  },
+  "next_id": 24,
+  "entities": {
+    "2": {
+      "shape": {
+        "kind": "polygon",
+        "vertices": [
+          {
+            "x": 0.0,
+            "y": 0.0
+          },
+          {
+            "x": 100.0,
+            "y": 0.0
+          },
+          {
+            "x": 100.0,
+            "y": 70.0
+          },
+          {
+            "x": 0.0,
+            "y": 70.0
+          }
+        ]
+      }
+    },
+    "4": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 5.0,
+            "y": 15.0
+          },
+          {
+            "x": 36.0,
+            "y": 15.0
+          }
+        ]
+      }
+    },
+    "6": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 20.0,
+            "y": 4.0
+          },
+          {
+            "x": 20.0,
+            "y": 27.0
+          }
+        ]
+      }
+    },
+    "8": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 43.0,
+            "y": 15.0
+          },
+          {
+            "x": 67.0,
+            "y": 15.0
+          }
+        ]
+      }
+    },
+    "10": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 55.0,
+            "y": 15.0
+          },
+          {
+            "x": 55.0,
+            "y": 30.0
+          }
+        ]
+      }
+    },
+    "12": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 82.0,
+            "y": 5.0
+          },
+          {
+            "x": 82.0,
+            "y": 15.0
+          },
+          {
+            "x": 94.0,
+            "y": 28.0
+          }
+        ]
+      }
+    },
+    "14": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 82.0,
+            "y": 15.0
+          },
+          {
+            "x": 71.0,
+            "y": 28.0
+          }
+        ]
+      }
+    },
+    "16": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 10.0,
+            "y": 42.0
+          },
+          {
+            "x": 30.0,
+            "y": 42.0
+          },
+          {
+            "x": 30.0,
+            "y": 60.0
+          },
+          {
+            "x": 10.0,
+            "y": 60.0
+          },
+          {
+            "x": 10.0,
+            "y": 42.0
+          }
+        ]
+      }
+    },
+    "18": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 43.0,
+            "y": 61.0
+          },
+          {
+            "x": 43.0,
+            "y": 42.0
+          },
+          {
+            "x": 47.0,
+            "y": 39.0
+          },
+          {
+            "x": 51.0,
+            "y": 42.0
+          },
+          {
+            "x": 51.0,
+            "y": 61.0
+          }
+        ]
+      }
+    },
+    "20": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 61.0,
+            "y": 62.0
+          },
+          {
+            "x": 69.0,
+            "y": 48.0
+          },
+          {
+            "x": 79.0,
+            "y": 41.0
+          },
+          {
+            "x": 92.0,
+            "y": 39.0
+          }
+        ]
+      }
+    },
+    "22": {
+      "shape": {
+        "kind": "polyline",
+        "vertices": [
+          {
+            "x": 90.0,
+            "y": 57.0
+          },
+          {
+            "x": 97.0,
+            "y": 58.0
+          }
+        ]
+      }
+    }
+  },
+  "site": null,
+  "records": [
+    [
+      1,
+      {
+        "kind": "note",
+        "text": "P0 synthetic baseline: A: плоские узлы 100 × 70. Не топосъёмка и не проект для строительства."
+      }
+    ],
+    [
+      3,
+      {
+        "kind": "surface",
+        "surface": {
+          "boundary": 2,
+          "label": "Граница A",
+          "note": 1,
+          "tint": [
+            77,
+            100,
+            76
+          ],
+          "texture_ref": null
+        }
+      }
+    ],
+    [
+      5,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 4,
+          "width_m": 4.0,
+          "label": "X - ось 1"
+        }
+      }
+    ],
+    [
+      7,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 6,
+          "width_m": 3.0,
+          "label": "X - ось 2"
+        }
+      }
+    ],
+    [
+      9,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 8,
+          "width_m": 4.0,
+          "label": "T - ось 1"
+        }
+      }
+    ],
+    [
+      11,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 10,
+          "width_m": 2.0,
+          "label": "T - ось 2"
+        }
+      }
+    ],
+    [
+      13,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 12,
+          "width_m": 3.0,
+          "label": "Y - ветвь 1"
+        }
+      }
+    ],
+    [
+      15,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 14,
+          "width_m": 2.0,
+          "label": "Y - ветвь 2"
+        }
+      }
+    ],
+    [
+      17,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 16,
+          "width_m": 2.0,
+          "label": "Кольцо"
+        }
+      }
+    ],
+    [
+      19,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 18,
+          "width_m": 3.0,
+          "label": "U - поворот"
+        }
+      }
+    ],
+    [
+      21,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 20,
+          "width_m": 2.0,
+          "label": "Изломы"
+        }
+      }
+    ],
+    [
+      23,
+      {
+        "kind": "concept_path",
+        "path": {
+          "axis": 22,
+          "width_m": 1.0,
+          "label": "Короткая Bioflow направляющая"
+        }
+      }
+    ]
+  ]
+}

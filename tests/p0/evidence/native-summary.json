@@ -1,0 +1,51 @@
+{
+  "binary_sha256": "25a3a55607acfd361a53e49f944cc2fdb9344adb8715a19c40087c1dbcded162",
+  "source_commit": "1a187c88cacbf7fa58803fca293e8ea74d2b8ccd",
+  "profile": "debug",
+  "GPU": "llvmpipe LLVM19.1.7 CPU / Mesa25.0.7",
+  "backend": "Vulkan",
+  "viewport_window_px": [
+    1440,
+    900
+  ],
+  "DPI_scale": 1,
+  "projects": [
+    {
+      "project": "P0-01-flat-junctions",
+      "save_mtime_before_epoch": 1798836858,
+      "save_mtime_after_epoch": 1798836969,
+      "save_bytes_equal": true,
+      "project_sha256": "aac2afb4b37134a112b74842662b0eaefe49d9c01d048416e338a8f4b7466194",
+      "open_reopen_plan_sha256": "e8b41ceb5bfa514460df0d48528aa1087a2446be263ee88b082b14e9c6491276",
+      "plan_capture_sha256": "e8b41ceb5bfa514460df0d48528aa1087a2446be263ee88b082b14e9c6491276",
+      "actual_3d_capture_sha256": "88b4f888db3611584142a40b00ab599ed598f6fb366382104fc20e97b44463e5",
+      "actual_3d_capture": "3d-late.png",
+      "native_model_log": "0 detailed plant records (0 modelled, 0 unresolved), 0 paving records; 0 outside terrain/omitted, actual TIN=false, 10 draped paths; no demo plants"
+    },
+    {
+      "project": "P0-02-courtyard",
+      "save_mtime_before_epoch": 1798837013,
+      "save_mtime_after_epoch": 1798837120,
+      "save_bytes_equal": true,
+      "project_sha256": "98229020aea2f036365a268c02814466edff5e5fe107c20e2c11e7e8c04b3297",
+      "open_reopen_plan_sha256": "1e98286874044f5f3fdec45846e80232ba7e5d69ec0cea40a604e2cefed48b6f",
+      "plan_capture_sha256": "1e98286874044f5f3fdec45846e80232ba7e5d69ec0cea40a604e2cefed48b6f",
+      "actual_3d_capture_sha256": "137ea098a3c8f9ad0120a3ac4d99e2d6a270d645118ffa1a9f44ff0f61d24d96",
+      "actual_3d_capture": "saved.png",
+      "native_model_log": "6 detailed plant records (6 modelled, 0 unresolved), 0 paving records; 0 outside terrain/omitted, actual TIN=false, 3 draped paths; no demo plants"
+    },
+    {
+      "project": "P0-03-terrain-park",
+      "save_mtime_before_epoch": 1798837320,
+      "save_mtime_after_epoch": 1798837504,
+      "save_bytes_equal": true,
+      "project_sha256": "4f574802da43c8c470593af244e2897307b42ead9cc8d4e7980039b72292ab15",
+      "open_reopen_plan_sha256": "2a1c98b9e48a99423f14f31352dc2b1b9a951b69daf83df125877e3c21af7501",
+      "plan_capture_sha256": "2a1c98b9e48a99423f14f31352dc2b1b9a951b69daf83df125877e3c21af7501",
+      "actual_3d_capture_sha256": "37efb7c1f9c38a289e71c8805b0c961f493ca322cc13d4ecbcbc40259bbec007",
+      "actual_3d_capture": "3d-150s.png",
+      "native_model_log": "38 detailed plant records (38 modelled, 0 unresolved), 0 paving records; 0 outside terrain/omitted, actual TIN=true, 2 draped paths; no demo plants"
+    }
+  ],
+  "limitations": "A/B native capture and save verified; C shader warm-up took bounded 150 seconds on software CPU, rendered hazy. No physical GPU/FPS, no claims about seam cause or photorealism. Native Save + independently relaunched project, exact readback."
+}

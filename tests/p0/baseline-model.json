@@ -1,0 +1,350 @@
+{
+  "engine": "L4-R 1a187c88",
+  "projects": [
+    {
+      "aliases": {
+        "boundary": 3,
+        "ring": 17,
+        "short_guide": 23,
+        "t1": 9,
+        "t2": 11,
+        "tangent": 21,
+        "u": 19,
+        "x1": 5,
+        "x2": 7,
+        "y1": 13,
+        "y2": 15
+      },
+      "entity_count": 11,
+      "flow_runs": [
+        {
+          "boundary": 3,
+          "error": "Направляющая должна быть длиннее двух шагов потока",
+          "guide": 23,
+          "obstacle": null,
+          "preset": "FlowIslands",
+          "preview_ms": 1.213257,
+          "preview_nonmutating": true,
+          "seed": 42,
+          "spacing_m": 9.0
+        },
+        {
+          "apply": "ok",
+          "boundary": 3,
+          "guide": 21,
+          "history_roundtrip": true,
+          "obstacle": null,
+          "paths": 7,
+          "preset": "FlowIslands",
+          "preview_ms": 2270.345566,
+          "preview_nonmutating": true,
+          "seed": 42,
+          "spacing_m": 9.0,
+          "zones": 14
+        }
+      ],
+      "name": "P0-01-flat-junctions.lndscp.json",
+      "path_coverage": {
+        "duplicated_coverage_m2": 18.993973235301837,
+        "individual_paths": [
+          {
+            "area_m2": 124.0,
+            "id": 5,
+            "triangle_count": 2,
+            "width_m": 4.0
+          },
+          {
+            "area_m2": 69.0,
+            "id": 7,
+            "triangle_count": 2,
+            "width_m": 3.0
+          },
+          {
+            "area_m2": 96.0,
+            "id": 9,
+            "triangle_count": 2,
+            "width_m": 4.0
+          },
+          {
+            "area_m2": 30.0,
+            "id": 11,
+            "triangle_count": 2,
+            "width_m": 2.0
+          },
+          {
+            "area_m2": 83.07541752454333,
+            "id": 13,
+            "triangle_count": 6,
+            "width_m": 3.0
+          },
+          {
+            "area_m2": 34.05877273185263,
+            "id": 15,
+            "triangle_count": 2,
+            "width_m": 2.0
+          },
+          {
+            "area_m2": 152.0,
+            "id": 17,
+            "triangle_count": 9,
+            "width_m": 2.0
+          },
+          {
+            "area_m2": 143.99999989196658,
+            "id": 19,
+            "triangle_count": 14,
+            "width_m": 3.0
+          },
+          {
+            "area_m2": 82.96803465029382,
+            "id": 21,
+            "triangle_count": 10,
+            "width_m": 2.0
+          },
+          {
+            "area_m2": 7.071067811865518,
+            "id": 23,
+            "triangle_count": 2,
+            "width_m": 1.0
+          }
+        ],
+        "sum_individual_area_m2": 822.1732926105219,
+        "union_area_m2": 803.1793193752201
+      },
+      "record_count": 12,
+      "serde_roundtrip": true
+    },
+    {
+      "aliases": {
+        "boundary": 3,
+        "entrance_ne": 11,
+        "entrance_nw": 9,
+        "guide": 7,
+        "hole_encoding": "separate no-go Surface; schema15 cannot represent polygon holes",
+        "obstacle": 5
+      },
+      "entity_count": 5,
+      "flow_runs": [
+        {
+          "apply": "ok",
+          "boundary": 3,
+          "guide": 7,
+          "history_roundtrip": true,
+          "obstacle": 5,
+          "paths": 10,
+          "preset": "FlowIslands",
+          "preview_ms": 4881.211323,
+          "preview_nonmutating": true,
+          "seed": 42,
+          "spacing_m": 9.0,
+          "zones": 31
+        },
+        {
+          "apply": "ok",
+          "boundary": 3,
+          "guide": 7,
+          "history_roundtrip": true,
+          "obstacle": 5,
+          "paths": 5,
+          "preset": "BranchingVeins",
+          "preview_ms": 3068.824507,
+          "preview_nonmutating": true,
+          "seed": 42,
+          "spacing_m": 9.0,
+          "zones": 32
+        },
+        {
+          "apply": "ok",
+          "boundary": 3,
+          "guide": 7,
+          "history_roundtrip": true,
+          "obstacle": 5,
+          "paths": 4,
+          "preset": "MeadowPods",
+          "preview_ms": 2051.435962,
+          "preview_nonmutating": true,
+          "seed": 42,
+          "spacing_m": 9.0,
+          "zones": 25
+        },
+        {
+          "apply": "ok",
+          "boundary": 3,
+          "guide": 7,
+          "history_roundtrip": true,
+          "obstacle": 5,
+          "paths": 11,
+          "preset": "FlowIslands",
+          "preview_ms": 9699.706667999999,
+          "preview_nonmutating": true,
+          "seed": 43,
+          "spacing_m": 9.0,
+          "zones": 30
+        },
+        {
+          "apply": "ok",
+          "boundary": 3,
+          "guide": 7,
+          "history_roundtrip": true,
+          "obstacle": 5,
+          "paths": 7,
+          "preset": "BranchingVeins",
+          "preview_ms": 1312.119407,
+          "preview_nonmutating": true,
+          "seed": 43,
+          "spacing_m": 9.0,
+          "zones": 33
+        },
+        {
+          "apply": "ok",
+          "boundary": 3,
+          "guide": 7,
+          "history_roundtrip": true,
+          "obstacle": 5,
+          "paths": 6,
+          "preset": "MeadowPods",
+          "preview_ms": 4007.315484,
+          "preview_nonmutating": true,
+          "seed": 43,
+          "spacing_m": 9.0,
+          "zones": 27
+        },
+        {
+          "apply": "ok",
+          "boundary": 3,
+          "guide": 7,
+          "history_roundtrip": true,
+          "obstacle": 5,
+          "paths": 10,
+          "preset": "FlowIslands",
+          "preview_ms": 3602.536775,
+          "preview_nonmutating": true,
+          "seed": 44,
+          "spacing_m": 9.0,
+          "zones": 28
+        },
+        {
+          "apply": "ok",
+          "boundary": 3,
+          "guide": 7,
+          "history_roundtrip": true,
+          "obstacle": 5,
+          "paths": 6,
+          "preset": "BranchingVeins",
+          "preview_ms": 1618.567468,
+          "preview_nonmutating": true,
+          "seed": 44,
+          "spacing_m": 9.0,
+          "zones": 30
+        },
+        {
+          "apply": "ok",
+          "boundary": 3,
+          "guide": 7,
+          "history_roundtrip": true,
+          "obstacle": 5,
+          "paths": 7,
+          "preset": "MeadowPods",
+          "preview_ms": 1817.868566,
+          "preview_nonmutating": true,
+          "seed": 44,
+          "spacing_m": 9.0,
+          "zones": 25
+        }
+      ],
+      "name": "P0-02-courtyard.lndscp.json",
+      "path_coverage": {
+        "duplicated_coverage_m2": 4.573149199560703,
+        "individual_paths": [
+          {
+            "area_m2": 347.4599857574998,
+            "id": 7,
+            "triangle_count": 18,
+            "width_m": 3.0
+          },
+          {
+            "area_m2": 95.67081129414595,
+            "id": 9,
+            "triangle_count": 6,
+            "width_m": 2.0
+          },
+          {
+            "area_m2": 88.14220046878285,
+            "id": 11,
+            "triangle_count": 6,
+            "width_m": 2.0
+          }
+        ],
+        "sum_individual_area_m2": 531.2729975204286,
+        "union_area_m2": 526.6998483208679
+      },
+      "record_count": 18,
+      "serde_roundtrip": true
+    },
+    {
+      "aliases": {
+        "boundary": 4,
+        "entrance_nw": 8,
+        "guide": 6,
+        "obstacle": 10,
+        "site_boundary_geometry": 2,
+        "terrain_samples": 441,
+        "z_formula": "100+0.035*x+0.02*y+2*sin(0.075*x)*cos(0.04*y)"
+      },
+      "entity_count": 5,
+      "flow_runs": [
+        {
+          "apply": "ok",
+          "boundary": 4,
+          "guide": 6,
+          "history_roundtrip": true,
+          "obstacle": 10,
+          "paths": 6,
+          "preset": "FlowIslands",
+          "preview_ms": 7742.490818,
+          "preview_nonmutating": true,
+          "seed": 42,
+          "spacing_m": 9.0,
+          "zones": 41
+        },
+        {
+          "apply": "ok",
+          "boundary": 4,
+          "guide": 6,
+          "history_roundtrip": true,
+          "obstacle": 10,
+          "paths": 7,
+          "preset": "BranchingVeins",
+          "preview_ms": 3098.230591,
+          "preview_nonmutating": true,
+          "seed": 43,
+          "spacing_m": 9.0,
+          "zones": 43
+        }
+      ],
+      "name": "P0-03-terrain-park.lndscp.json",
+      "path_coverage": {
+        "duplicated_coverage_m2": 2.846823174977885,
+        "individual_paths": [
+          {
+            "area_m2": 384.1460281815952,
+            "id": 6,
+            "triangle_count": 18,
+            "width_m": 3.0
+          },
+          {
+            "area_m2": 134.02631017350691,
+            "id": 8,
+            "triangle_count": 5,
+            "width_m": 2.0
+          }
+        ],
+        "sum_individual_area_m2": 518.1723383551022,
+        "union_area_m2": 515.3255151801243
+      },
+      "record_count": 81,
+      "serde_roundtrip": true
+    }
+  ],
+  "synthetic": true
+}
