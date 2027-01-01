@@ -23,7 +23,9 @@ pub use catalog::{
 };
 pub use domain::{
     AssemblyLayer, CanvasPoint, ConceptKind, ConceptSurface, ConceptSymbol, DetailedPaving,
-    DetailedPlant, PavingDraft, PavingKind, SurfaceDraft, VisionLayout, VisionLink,
+    DetailedPlant, FunctionalZone, MAX_VISION_MEDIA_BYTES, MAX_VISION_MEDIA_COUNT,
+    MAX_VISION_MEDIA_TOTAL_BYTES, MAX_ZONE_IDEAS, PavingDraft, PavingKind, SurfaceDraft,
+    VisionLayout, VisionLink, VisionMedia, VisionMediaMime, ZoneKind,
 };
 use geometry::{GeometryError, Point2, Shape, Similarity2};
 use serde::{Deserialize, Serialize};
@@ -32,7 +34,7 @@ use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 pub use workflow::Artifact;
 
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -329,7 +331,7 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=14) {
+        if !matches!(version, 1..=15) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
@@ -372,6 +374,9 @@ impl Project {
             return Err(ProjectError::InvalidMetadata);
         }
         if file.schema_version < 14 && file.design_graph.needs_v14() {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        if file.schema_version < 15 && file.needs_v15() {
             return Err(ProjectError::InvalidMetadata);
         }
         file.schema_version = SCHEMA_VERSION;

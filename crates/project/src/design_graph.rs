@@ -515,7 +515,7 @@ impl DesignGraph {
                 }
                 GeneratedToken::Zone { .. } | GeneratedToken::FlowZone { .. } => {
                     if r.concept_id.is_some()
-                        || !matches!(expected(r.object_id),Some(Artifact::Surface{surface})if Some(surface.boundary)==r.boundary_id)
+                        || !matches!(expected(r.object_id),Some(Artifact::Surface{surface})if Some(surface.boundary)==r.boundary_id && surface.functional.is_none())
                     {
                         return false;
                     }
@@ -1720,6 +1720,7 @@ impl Project {
                         colors[(mix(key) % colors.len() as u64) as usize]
                     },
                     texture_ref: None,
+                    functional: None,
                 };
                 r.expected = vec![(r.object_id, Artifact::Surface { surface })];
                 r.expected_boundary = Some(Shape::Polygon {
@@ -2812,7 +2813,42 @@ mod pattern_tests {
             item: Artifact::Surface { surface },
         })
         .unwrap();
+        let idea = p
+            .execute(Command::Append(Artifact::Note {
+                text: "Сценарий тихого сада".into(),
+            }))
+            .unwrap()
+            .id;
+        let semantic_zone = *ids.values().nth(2).unwrap();
+        assert!(
+            !p.design_graph()
+                .generated
+                .iter()
+                .find(|r| r.object_id == semantic_zone)
+                .unwrap()
+                .protected(&p)
+        );
+        p.set_functional_zone(
+            semantic_zone,
+            Some(FunctionalZone {
+                kind: ZoneKind::Recreation,
+                name: "Тихий сад".into(),
+                description: String::new(),
+                idea_ids: vec![idea],
+            }),
+        )
+        .unwrap();
         let manual_before = p.record(manual).unwrap().clone();
+        let semantic_before = p.record(semantic_zone).unwrap().clone();
+        assert_eq!(p.zones_for_idea(idea), vec![semantic_zone]);
+        assert!(
+            p.design_graph()
+                .generated
+                .iter()
+                .find(|r| r.object_id == semantic_zone)
+                .unwrap()
+                .protected(&p)
+        );
         let mut graph = p.design_graph().clone();
         graph
             .set_kind(
@@ -2827,12 +2863,13 @@ mod pattern_tests {
         let update = p.preview_design_graph(out).unwrap();
         assert!(update.diff.added > 0);
         assert!(update.diff.removed > 0);
-        assert!(update.diff.protected >= 2);
+        assert!(update.diff.protected >= 3);
         let prior = semantic(&p);
         p.apply_design_graph(&update).unwrap();
         let after = semantic(&p);
         assert_eq!(p.record(detailed), Some(&detail_before));
         assert_eq!(p.record(manual), Some(&manual_before));
+        assert_eq!(p.record(semantic_zone), Some(&semantic_before));
         assert!(p.record(zone).is_some());
         assert_eq!(p.record(source), Some(&original_source));
         p.undo().unwrap();
@@ -2845,7 +2882,7 @@ mod pattern_tests {
             saved
         );
         assert!(
-            Project::from_json(&saved.replace("\"schema_version\": 13", "\"schema_version\": 12"))
+            Project::from_json(&saved.replace("\"schema_version\": 15", "\"schema_version\": 14"))
                 .is_err()
         );
     }

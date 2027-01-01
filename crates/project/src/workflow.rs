@@ -171,10 +171,17 @@ impl ProjectFile {
                 .iter()
                 .any(|(_, a)| matches!(a, Artifact::ConceptPath { .. }))
     }
+    pub(super) fn needs_v15(&self) -> bool {
+        !self.vision.media.is_empty()
+            || self.records.iter().any(|(_, a)| matches!(a, Artifact::Surface { surface } if surface.functional.is_some()))
+            || self.design_graph.generated.iter().flat_map(|r| &r.expected).any(|(_, a)| matches!(a, Artifact::Surface { surface } if surface.functional.is_some()))
+    }
     // Preserve older wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.design_graph.needs_v14() {
+        self.schema_version = if self.needs_v15() {
             SCHEMA_VERSION
+        } else if self.design_graph.needs_v14() {
+            14
         } else if self.needs_v13() {
             13
         } else if !self.design_graph.is_empty() {
@@ -249,6 +256,106 @@ impl Project {
     pub fn vision(&self) -> &VisionLayout {
         &self.file.vision
     }
+    /// Replace semantic intent only; the source polygon, primary note,
+    /// appearance, identity and detail relations are preserved.
+    pub fn set_functional_zone(
+        &mut self,
+        surface_id: EntityId,
+        functional: Option<FunctionalZone>,
+    ) -> Result<Delta, ProjectError> {
+        let Some(Artifact::Surface { surface }) = self.record(surface_id) else {
+            return Err(ProjectError::Missing(surface_id));
+        };
+        if surface.functional == functional {
+            return Ok(self.unchanged_delta(surface_id));
+        }
+        let mut surface = surface.clone();
+        surface.functional = functional;
+        self.execute(Command::ReplaceRecord {
+            id: surface_id,
+            item: Artifact::Surface { surface },
+        })
+    }
+    /// Modify secondary functional links, leaving the existing primary note
+    /// untouched. Linking a non-semantic surface creates Custom intent.
+    pub fn set_zone_idea(
+        &mut self,
+        surface_id: EntityId,
+        note_id: EntityId,
+        linked: bool,
+    ) -> Result<Delta, ProjectError> {
+        if !matches!(self.record(note_id), Some(Artifact::Note { .. })) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        let Some(Artifact::Surface { surface }) = self.record(surface_id) else {
+            return Err(ProjectError::Missing(surface_id));
+        };
+        let mut functional = match surface.functional.clone() {
+            Some(zone) => zone,
+            None if linked => FunctionalZone {
+                kind: ZoneKind::Custom,
+                name: surface.label.clone(),
+                description: String::new(),
+                idea_ids: Vec::new(),
+            },
+            None => return Ok(self.unchanged_delta(surface_id)),
+        };
+        if linked && !functional.idea_ids.contains(&note_id) {
+            functional.idea_ids.push(note_id);
+        } else if !linked {
+            functional.idea_ids.retain(|id| *id != note_id);
+        }
+        self.set_functional_zone(surface_id, Some(functional))
+    }
+    /// One unique surface ID per idea, whether the association is the legacy
+    /// primary note, a functional secondary link, or both.
+    pub fn zones_for_idea(&self, note_id: EntityId) -> Vec<EntityId> {
+        if !matches!(self.record(note_id), Some(Artifact::Note { .. })) {
+            return Vec::new();
+        }
+        self.records()
+            .iter()
+            .filter_map(|(id, artifact)| match artifact {
+                Artifact::Surface { surface }
+                    if surface.note == Some(note_id)
+                        || surface
+                            .functional
+                            .as_ref()
+                            .is_some_and(|z| z.idea_ids.contains(&note_id)) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    pub fn set_vision_media(
+        &mut self,
+        note_id: EntityId,
+        media: Option<VisionMedia>,
+    ) -> Result<Delta, ProjectError> {
+        if !matches!(self.record(note_id), Some(Artifact::Note { .. })) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        if self.vision().media.get(&note_id) == media.as_ref() {
+            return Ok(self.unchanged_delta(note_id));
+        }
+        let mut layout = self.vision().clone();
+        if let Some(media) = media {
+            layout.media.insert(note_id, media);
+        } else {
+            layout.media.remove(&note_id);
+        }
+        self.execute(Command::SetVision(Box::new(layout)))
+    }
+    fn unchanged_delta(&self, id: EntityId) -> Delta {
+        Delta {
+            revision: self.revision(),
+            id,
+            entity: None,
+            site_changed: false,
+        }
+    }
     fn pair_ids(&self) -> Result<(EntityId, EntityId, EntityId), ProjectError> {
         let boundary = self.file.next_id;
         let record = boundary.checked_add(1).ok_or(ProjectError::IdExhausted)?;
@@ -267,6 +374,7 @@ impl Project {
             note: draft.note,
             tint: draft.tint,
             texture_ref: draft.texture_ref,
+            functional: None,
         };
         if !surface.valid_fields(&self.file) {
             return Err(ProjectError::InvalidMetadata);

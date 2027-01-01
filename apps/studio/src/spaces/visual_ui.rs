@@ -2,6 +2,9 @@
 mod catalog_ui;
 mod design_graph_ui;
 mod guided_ui;
+mod vision_ui;
+mod zone_ui;
+use super::vision_media::ThumbnailCache;
 mod project_ui;
 use super::{
     Editor, Space,
@@ -537,10 +540,14 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ("Вписать", Action::Fit, false),
         ],
         Space::Vision => vec![
-            ("Идеи", Action::VisionSources(false), true),
+            ("Идеи", Action::VisionSources(false), !s.vision.album),
             ("Исходные данные", Action::VisionSources(true), false),
             ("Заметка", Action::NewNote, false),
-            ("Лист", Action::NewSheet, false),
+            if e.native {
+                ("Альбом", Action::VisionAlbum(true), s.vision.album)
+            } else {
+                ("Лист", Action::NewSheet, false)
+            },
             (
                 "Связь",
                 Action::Tool(Tool::Connect),
@@ -756,8 +763,19 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
         s.inspector_collapsed,
     );
 }
-fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec2) {
+fn draw_vision(
+    p: &mut Painter,
+    parent: Entity,
+    e: &Editor,
+    s: &State,
+    size: Vec2,
+    cache: &ThumbnailCache,
+) {
     let model = &e.doc.model;
+    if e.native && visual::vision_ids(model).is_empty() && s.editing.is_none() {
+        vision_ui::welcome(p, parent, size);
+        return;
+    }
     let v = s.view(Space::Vision);
     p.grid(parent, size, v.pan, 48. * v.zoom);
     let cs = s.card_size();
@@ -823,6 +841,16 @@ fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec
             .id();
         let z = v.zoom;
         let title = visual::note_title(model, id);
+        let media_note = match model.record(id) {
+            Some(Artifact::Sheet { note, .. }) => *note,
+            _ => id,
+        };
+        let text_w = cs.x
+            - if cache.get(media_note).is_some() {
+                88. * z
+            } else {
+                24. * z
+            };
         p.text(
             card,
             12. * z,
@@ -839,15 +867,22 @@ fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec
         );
         // Cyrillic captions can be wider than Latin. Keep card title on a single
         // readable line; the complete title remains in the editable inspector.
-        let headline = short(&title, 24);
+        let headline = short(
+            &title,
+            if cache.get(media_note).is_some() {
+                16
+            } else {
+                24
+            },
+        );
         let title_size = (18. * z)
-            .min((cs.x - 26. * z) / (headline.chars().count().max(1) as f32 * 0.78))
+            .min((text_w - 2. * z) / (headline.chars().count().max(1) as f32 * 0.78))
             .clamp(8., 27.);
         p.text(
             card,
             12. * z,
             31. * z,
-            cs.x - 24. * z,
+            text_w,
             37. * z,
             headline,
             title_size,
@@ -871,12 +906,21 @@ fn draw_vision(p: &mut Painter, parent: Entity, e: &Editor, s: &State, size: Vec
             card,
             12. * z,
             68. * z,
-            cs.x - 24. * z,
+            text_w,
             42. * z,
             body,
             (12. * z).clamp(8., 18.),
             MUTE,
         );
+        if cache.get(media_note).is_some() {
+            vision_ui::card_thumbnail(
+                p,
+                card,
+                bounds(cs.x - 77. * z, 31. * z, 65. * z, 75. * z),
+                media_note,
+                cache,
+            );
+        }
         if !sheet {
             p.circle(
                 parent,
@@ -2031,7 +2075,15 @@ fn label(p: &mut Painter, parent: Entity, w: f32, y: f32, text: impl Into<String
 fn full(p: &mut Painter, parent: Entity, w: f32, y: f32, name: &str, a: Action) {
     p.button(parent, 14., y, w - 28., 34., name, a, false);
 }
-fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32, h: f32) {
+fn vision_inspector(
+    p: &mut Painter,
+    parent: Entity,
+    e: &Editor,
+    s: &State,
+    w: f32,
+    h: f32,
+    cache: &ThumbnailCache,
+) {
     let m = &e.doc.model;
     p.text(parent, 14., 12., w - 28., 28., "Карточка идеи", 20., LIGHT);
     if let Some(edit) = &s.editing {
@@ -2049,6 +2101,9 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             TextKind::CatalogField(..) => "Свойства карточки",
             TextKind::GraphParam(..) => "Параметр узла",
             TextKind::GuidedParam(..) => "Параметр генерации",
+            TextKind::VisionMediaPath(_) => "Путь к фото PNG/JPEG",
+            TextKind::ZoneName(_) => "Название функциональной зоны",
+            TextKind::ZoneDescription(_) => "Описание назначения",
         };
         label(p, parent, w, 43., title);
         let box_h = (h - 210.).clamp(130., 310.);
@@ -2142,10 +2197,14 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
                         "Открыть исходный DWG / слой",
                         Action::SourceFromNote(source),
                     );
-                    return;
                 }
-                label(p, parent, w, 318., "Связанные идеи");
-                let mut y = 342.;
+                let start = if m.vision().source_notes.values().any(|n| *n == id) {
+                    352.
+                } else {
+                    318.
+                };
+                label(p, parent, w, start, "Связанные идеи");
+                let mut y = start + 24.;
                 for l in m
                     .vision()
                     .links
@@ -2175,6 +2234,9 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
                         false,
                     );
                     y += 32.;
+                }
+                if e.native {
+                    vision_ui::note_extras(p, parent, e, s, w, y + 8., id, cache);
                 }
             }
             Some(Artifact::Sheet { note, title }) => {
@@ -2210,6 +2272,9 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             MUTE,
         );
         full(p, parent, w, 165., "Добавить идею", Action::NewNote);
+    }
+    if e.native {
+        return;
     }
     let y = (h - 124.).max(435.);
     if y < h - 30. {
@@ -2692,7 +2757,11 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
     if let Some(edit) = &s.editing
         && matches!(
             edit.kind,
-            TextKind::PathWidthNumber | TextKind::PathLabel(..) | TextKind::PlantText(..)
+            TextKind::PathWidthNumber
+                | TextKind::PathLabel(..)
+                | TextKind::PlantText(..)
+                | TextKind::ZoneName(_)
+                | TextKind::ZoneDescription(_)
         )
     {
         let title = match edit.kind {
@@ -2700,6 +2769,8 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             TextKind::PathLabel(..) => "Название дорожки",
             TextKind::PlantText(_, 0) => "Вид растения",
             TextKind::PlantText(_, 1) => "Сорт (необязательно)",
+            TextKind::ZoneName(_) => "Название зоны",
+            TextKind::ZoneDescription(_) => "Описание назначения",
             _ => "Спецификация",
         };
         label(p, parent, w, 52., title);
@@ -3397,6 +3468,18 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     102.,
                     format!("Свободный контур · {:.2} м²", area),
                 );
+                if e.native && space == Space::Concept && !s.zone_style {
+                    full(
+                        p,
+                        parent,
+                        w,
+                        132.,
+                        "Внешний вид / покрытие",
+                        Action::ZoneStyle(true),
+                    );
+                    zone_ui::inspector(p, parent, e, w, 177., id);
+                    return;
+                }
                 p.text(
                     parent,
                     14.,
@@ -3481,6 +3564,16 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                         "Луг",
                         Action::CreateCover(GroundCoverKind::Meadow),
                         false,
+                    );
+                }
+                if e.native && space == Space::Concept {
+                    full(
+                        p,
+                        parent,
+                        w,
+                        465.,
+                        "Назначение и идеи",
+                        Action::ZoneStyle(false),
                     );
                 }
             }
@@ -4035,6 +4128,8 @@ pub(super) fn draw(
     old: Query<Entity, With<WorkspaceRoot>>,
     mut previous: Local<Option<RenderKey>>,
     mut references: Local<ReferenceCache>,
+    mut thumbnails: Local<ThumbnailCache>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let size = window.map_or(Vec2::new(1280., 800.), |w| Vec2::new(w.width(), w.height()));
     let layout = Layout::with_inspector(size, state.inspector_collapsed);
@@ -4042,6 +4137,7 @@ pub(super) fn draw(
         state.fit(&e.doc.model, e.doc.active, layout.canvas.size());
     }
     references.update(&e.doc.model, e.load_epoch);
+    let images_changed = thumbnails.sync(&e.doc.model, e.load_epoch, &mut images);
     if e.doc.active == Space::Vision && state.source.open && !state.source.data_ready {
         state.source.fit(&e.doc.model, layout.canvas.size());
     }
@@ -4063,7 +4159,7 @@ pub(super) fn draw(
         status: e.status.clone(),
         size,
     };
-    if previous.as_ref() == Some(&key) {
+    if !images_changed && previous.as_ref() == Some(&key) {
         return;
     }
     *previous = Some(key);
@@ -4144,6 +4240,7 @@ pub(super) fn draw(
                     &state,
                     layout.inspector.width(),
                     layout.inspector.height(),
+                    &thumbnails,
                 );
             } else {
                 guided_ui::inspector(&mut p, inner, &e, &state, layout.inspector.width());
@@ -4193,7 +4290,25 @@ pub(super) fn draw(
             );
         }
     } else if e.doc.active == Space::Vision {
-        draw_vision(&mut p, canvas, &e, &state, layout.canvas.size());
+        if state.vision.album {
+            vision_ui::album(
+                &mut p,
+                canvas,
+                &e,
+                &state,
+                layout.canvas.size(),
+                &thumbnails,
+            );
+        } else {
+            draw_vision(
+                &mut p,
+                canvas,
+                &e,
+                &state,
+                layout.canvas.size(),
+                &thumbnails,
+            );
+        }
         if let Some((_, inner)) = inspector {
             vision_inspector(
                 &mut p,
@@ -4202,6 +4317,7 @@ pub(super) fn draw(
                 &state,
                 layout.inspector.width(),
                 layout.inspector.height(),
+                &thumbnails,
             );
         }
     } else {

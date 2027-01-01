@@ -58,6 +58,9 @@ pub(super) enum TextKind {
     CatalogField(EntityId, CatalogField),
     GraphParam(project::design_graph::NodeId, DesignParam),
     GuidedParam(DesignParam),
+    VisionMediaPath(EntityId),
+    ZoneName(EntityId),
+    ZoneDescription(EntityId),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -153,6 +156,8 @@ pub(super) struct State {
     pub catalog: catalog_editor::State,
     pub design: graph_editor::State,
     pub guided: guided_editor::State,
+    pub vision: super::vision_media::State,
+    pub zone_style: bool,
     pub paving_page: PavingPage,
     pub paving_layer_start: usize,
     pub source: SourceState,
@@ -205,6 +210,8 @@ impl Default for State {
             catalog: catalog_editor::State::default(),
             design: graph_editor::State::default(),
             guided: Default::default(),
+            vision: Default::default(),
+            zone_style: false,
             paving_page: PavingPage::Surface,
             paving_layer_start: 0,
             source: SourceState::default(),
@@ -269,6 +276,19 @@ pub(super) enum Action {
     Paving(PavingEdit),
     EditPavingNumber(PavingField),
     VisionSources(bool),
+    VisionAlbum(bool),
+    VisionAlbumPage(EntityId),
+    VisionPhotoBrowse(EntityId),
+    VisionPhotoPath(EntityId),
+    VisionPhotoRemove(EntityId),
+    VisionStartImport,
+    GoZone(EntityId),
+    ZoneType(project::ZoneKind),
+    ZoneEditName,
+    ZoneEditDescription,
+    ZoneIdeaToggle(EntityId),
+    ZoneClear,
+    ZoneStyle(bool),
     SourceKind(project::SourceKind),
     SourceCoordinates(CoordinatesChoice),
     SourceImport,
@@ -634,6 +654,7 @@ impl State {
         }
         self.switch(e, Space::Vision, size);
         self.source.open = false;
+        self.vision.album = false;
         self.choose(Space::Vision, Some(Selection::Record(id)));
         let p = vision_position(&e.doc.model, id);
         let v = &mut self.views[0];
@@ -794,7 +815,21 @@ impl State {
                 Some(Artifact::Sheet { title, .. }) => title.clone(),
                 _ => return,
             },
-            TextKind::SourceImport => String::new(),
+            TextKind::VisionMediaPath(_) | TextKind::SourceImport => String::new(),
+            TextKind::ZoneName(id) | TextKind::ZoneDescription(id) => {
+                match e.doc.model.record(id) {
+                    Some(Artifact::Surface { surface }) => {
+                        surface.functional.as_ref().map_or_else(String::new, |z| {
+                            if matches!(kind, TextKind::ZoneName(_)) {
+                                z.name.clone()
+                            } else {
+                                z.description.clone()
+                            }
+                        })
+                    }
+                    _ => return,
+                }
+            }
             TextKind::SourceExport(_) | TextKind::ScheduleExport => String::new(),
             TextKind::PathWidthNumber => {
                 let width = if self.tool != Tool::Path {
@@ -906,10 +941,38 @@ impl State {
             .ok_or("Поле редактирования не открыто")?;
         let value = edit.buffer.trim().to_owned();
         if value.is_empty()
-            && !matches!(edit.kind, TextKind::PlantText(_, 1))
+            && !matches!(
+                edit.kind,
+                TextKind::PlantText(_, 1) | TextKind::ZoneDescription(_)
+            )
             && !matches!(edit.kind,TextKind::CatalogField(_,f) if f.optional())
         {
             return Err("Введите текст или значение".into());
+        }
+        if let TextKind::VisionMediaPath(id) = edit.kind {
+            self.vision.import(id, value);
+            self.editing = None;
+            e.status = "Читаем фото…".into();
+            return Ok(());
+        }
+        if let TextKind::ZoneName(id) | TextKind::ZoneDescription(id) = edit.kind {
+            let Some(Artifact::Surface { surface }) = e.doc.model.record(id) else {
+                return Err("Зона не найдена".into());
+            };
+            let Some(mut info) = surface.functional.clone() else {
+                return Err("Сначала выберите назначение зоны".into());
+            };
+            if matches!(edit.kind, TextKind::ZoneName(_)) {
+                info.name = value;
+            } else {
+                info.description = value;
+            }
+            e.doc
+                .model
+                .set_functional_zone(id, Some(info))
+                .map_err(|err| operation_error("Не удалось изменить зону", err))?;
+            self.editing = None;
+            return Ok(());
         }
         if matches!(
             edit.kind,
@@ -1097,7 +1160,10 @@ impl State {
             | TextKind::PlantText(..)
             | TextKind::CatalogField(..)
             | TextKind::GraphParam(..)
-            | TextKind::GuidedParam(..) => {
+            | TextKind::GuidedParam(..)
+            | TextKind::VisionMediaPath(_)
+            | TextKind::ZoneName(_)
+            | TextKind::ZoneDescription(_) => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -2612,6 +2678,7 @@ impl State {
                 }
             }
             Action::VisionSources(on) => {
+                self.vision.album = false;
                 self.source.open = on;
                 self.source.data_ready = false;
                 self.drag = None;
@@ -2622,6 +2689,99 @@ impl State {
                     "Видение · идеи, связи и альбом"
                 }
                 .into();
+            }
+            Action::VisionAlbum(on) => {
+                self.source.open = false;
+                self.vision.album = on;
+                self.drag = None;
+                self.wire = None;
+                self.inspector_scroll = 0.;
+            }
+            Action::VisionAlbumPage(id) => {
+                if matches!(e.doc.model.record(id), Some(Artifact::Sheet { .. })) {
+                    self.vision.page = Some(id);
+                    self.choose(Space::Vision, Some(Selection::Record(id)));
+                }
+            }
+            Action::VisionStartImport => {
+                self.apply(e, Action::VisionSources(true), size)?;
+                self.apply(e, Action::SourceBrowse, size)?;
+            }
+            Action::VisionPhotoBrowse(id) => {
+                if !self.vision.busy {
+                    self.vision.browse(id);
+                    e.status = "Выберите фото PNG или JPEG".into();
+                }
+            }
+            Action::VisionPhotoPath(id) => self.open_editor(e, TextKind::VisionMediaPath(id)),
+            Action::VisionPhotoRemove(id) => {
+                e.doc
+                    .model
+                    .set_vision_media(id, None)
+                    .map_err(|err| operation_error("Не удалось удалить фото", err))?;
+                e.status = "Фото удалено из идеи".into();
+            }
+            Action::GoZone(id) => {
+                if matches!(e.doc.model.record(id), Some(Artifact::Surface { .. })) {
+                    self.switch(e, Space::Concept, size);
+                    self.choose(Space::Concept, Some(Selection::Record(id)));
+                    self.detail_3d = false;
+                    self.fit(&e.doc.model, Space::Concept, size);
+                }
+            }
+            Action::ZoneStyle(on) => {
+                self.zone_style = on;
+                self.inspector_scroll = 0.;
+            }
+            Action::ZoneType(_) | Action::ZoneClear => {
+                let id = self.choice_record(space).ok_or("Выберите область")?;
+                let Some(Artifact::Surface { surface }) = e.doc.model.record(id) else {
+                    return Err("Выберите область".into());
+                };
+                let value = if let Action::ZoneType(kind) = a {
+                    let mut zone = surface
+                        .functional
+                        .clone()
+                        .unwrap_or(project::FunctionalZone {
+                            kind,
+                            name: surface.label.clone(),
+                            description: String::new(),
+                            idea_ids: Vec::new(),
+                        });
+                    zone.kind = kind;
+                    Some(zone)
+                } else {
+                    None
+                };
+                e.doc
+                    .model
+                    .set_functional_zone(id, value)
+                    .map_err(|err| operation_error("Не удалось изменить назначение", err))?;
+            }
+            Action::ZoneEditName | Action::ZoneEditDescription => {
+                let id = self.choice_record(space).ok_or("Выберите область")?;
+                self.open_editor(
+                    e,
+                    if a == Action::ZoneEditName {
+                        TextKind::ZoneName(id)
+                    } else {
+                        TextKind::ZoneDescription(id)
+                    },
+                );
+            }
+            Action::ZoneIdeaToggle(note) => {
+                let id = self.choice_record(space).ok_or("Выберите область")?;
+                let Some(Artifact::Surface { surface }) = e.doc.model.record(id) else {
+                    return Err("Выберите область".into());
+                };
+                let linked = surface
+                    .functional
+                    .as_ref()
+                    .is_some_and(|zone| zone.idea_ids.contains(&note));
+                e.doc
+                    .model
+                    .set_zone_idea(id, note, !linked)
+                    .map_err(|err| operation_error("Не удалось связать идею", err))?;
             }
             Action::SourceKind(kind) => self.source.kind = kind,
             Action::SourceCoordinates(mode) => self.source.coordinates = mode,
@@ -3043,7 +3203,11 @@ impl State {
             }
             Action::Previous => self.cycle(e, false, size),
             Action::Next => self.cycle(e, true, size),
-            Action::NewNote => self.open_editor(e, TextKind::NewNote),
+            Action::NewNote => {
+                self.vision.album = false;
+                self.source.open = false;
+                self.open_editor(e, TextKind::NewNote);
+            }
             Action::NewSheet => {
                 let id = self
                     .note(&e.doc.model)
@@ -3058,6 +3222,12 @@ impl State {
             }
             Action::ApplyText => self.apply_text(e)?,
             Action::CancelText => {
+                if matches!(
+                    self.editing.as_ref().map(|x| x.kind),
+                    Some(TextKind::VisionMediaPath(_))
+                ) {
+                    self.vision.cancel();
+                }
                 self.editing = None;
                 e.status = "Редактирование отменено".into();
             }
@@ -3367,6 +3537,9 @@ impl State {
             return Ok(());
         }
         if space == Space::Vision {
+            if self.vision.album {
+                return Ok(());
+            }
             if let Some(id) = self.port_at(&e.doc.model, at) {
                 self.wire = Some(id);
                 self.cursor = Some(at);
@@ -4130,6 +4303,7 @@ pub(super) struct PointerState {
     source_worker: source_workspace::Worker,
     project_worker: super::project_session::Worker,
     guided_worker: guided_editor::Worker,
+    vision_worker: super::vision_media::Worker,
     scene_fly: bool,
     scene_pan: bool,
     scene_focus: bool,
@@ -4241,7 +4415,8 @@ pub(super) fn input(
     mut cursor_options: Option<Single<&mut CursorOptions, With<PrimaryWindow>>>,
 ) {
     let project_changed = pointer.project_worker.poll(&mut e, &mut state)
-        | pointer.guided_worker.poll(&mut e, &mut state);
+        | pointer.guided_worker.poll(&mut e, &mut state)
+        | pointer.vision_worker.poll(&mut e, &mut state);
     pointer.source_worker.poll(&mut e, &mut state);
     let Some(w) = window else {
         events.read().for_each(drop);

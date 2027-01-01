@@ -7,6 +7,9 @@ rust-version.workspace = true
 [dependencies]
 bevy = { workspace = true, features = ["system_clipboard"] }
 half = "2.7"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+zune-core = "=0.5.4"
+zune-jpeg = "=0.5.15"
 serde_json.workspace = true
 render-3d = { path = "../../crates/render-3d" }
 geometry = { path = "../../crates/geometry" }

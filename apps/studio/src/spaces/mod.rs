@@ -10,6 +10,7 @@ mod navigation;
 mod paving_edit;
 mod project_session;
 mod source_workspace;
+mod vision_media;
 mod visual;
 mod visual_ui;
 use bevy::{
