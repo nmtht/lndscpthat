@@ -1,4 +1,5 @@
 //! Versioned project model and reversible commands. Renderers consume revisions/deltas, not ECS state.
+pub mod asset_library;
 pub mod catalog;
 mod concept_path;
 pub mod design_graph;
@@ -16,6 +17,9 @@ pub mod source;
 pub mod survey;
 pub use source::{ReferencePath, ReferencePreview, SourceCoordinates, SourceKind, SourceLayer};
 mod workflow;
+pub use asset_library::{
+    AssetCatalogEntry, AssetCategory, AssetProfile, ConceptAsset, DetailedAsset,
+};
 pub use catalog::{
     CatalogBinding, CatalogLayer, CatalogSnapshot, CatalogSource, MaterialCatalogEntry,
     MaterialProfile, MaterialSelection, PavingCatalogEntry, PavingProfile, PavingQuantities,

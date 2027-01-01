@@ -1,13 +1,16 @@
 //! Document-owned 3D Detail viewport, using the same environmental renderer as Grove.
-use super::{Editor, navigation::Pose, visual::State};
+use super::{Editor, Space, navigation::Pose, visual::State};
 use crate::grove::{
     Environment, PlantPart, ProjectGround, ProjectLodPolicy, ProjectPlantModel, ProjectWetSurface,
 };
+mod asset_render;
+mod concept_render;
 mod dense_fixture;
 mod ground_cover;
 mod surface_materials;
 mod terrain_adapter;
 mod wet_path;
+use asset_render::{AssetObject, AssetPart};
 use bevy::{
     asset::RenderAssetUsages,
     camera::{Exposure, Hdr, RenderTarget, visibility::RenderLayers},
@@ -17,6 +20,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{PrimitiveTopology, TextureFormat},
 };
+use concept_render::{Bounds as ConceptBounds, ConceptObject};
 pub(super) use dense_fixture::dense_project;
 use geometry::{Point2, Shape};
 #[cfg(test)]
@@ -52,6 +56,9 @@ pub(super) struct DetailProjection {
     plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
     paving_bounds: Arc<BTreeMap<EntityId, DrapedFootprint>>,
     cover_bounds: Arc<BTreeMap<EntityId, Vec<Point2>>>,
+    asset_bounds: Arc<BTreeMap<EntityId, (AssetObject, DVec3)>>,
+    concept_bounds: Arc<BTreeMap<EntityId, ConceptBounds>>,
+    concept: bool,
     season: i32,
     omitted: usize,
 }
@@ -70,6 +77,9 @@ impl Default for DetailProjection {
             plant_bounds: default(),
             paving_bounds: default(),
             cover_bounds: default(),
+            asset_bounds: default(),
+            concept_bounds: default(),
+            concept: false,
             season: 175,
             omitted: 0,
         }
@@ -122,6 +132,10 @@ impl DetailProjection {
     #[allow(dead_code)]
     pub(super) fn omitted_count(&self) -> usize {
         self.omitted
+    }
+    #[allow(dead_code)]
+    pub(super) fn tin(&self) -> Option<&terrain::Tin> {
+        self.terrain.tin.as_deref()
     }
     #[allow(dead_code)]
     pub(super) fn has_terrain(&self) -> bool {
@@ -184,14 +198,69 @@ impl DetailProjection {
                 (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
                     .then_some((t, *id))
             })
+            .chain(self.asset_bounds.iter().filter_map(|(id, (asset, base))| {
+                let t = asset.hit(ray, *base)?;
+                (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
+                    .then_some((t, *id))
+            }))
+            .chain(self.concept_bounds.iter().filter_map(|(id, bounds)| {
+                // Vertical schematic symbols participate in the same near-hit
+                // comparison as real detail instances. Flat conceptual zones
+                // are below actual native paths and other authored objects.
+                let ConceptBounds::Symbol(_) = bounds else {
+                    return None;
+                };
+                let t = bounds.hit(ray)?;
+                (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
+                    .then_some((t, *id))
+            }))
             .min_by(|(a, ida), (b, idb)| a.total_cmp(b).then_with(|| ida.cmp(idb)))
             .map(|(_, id)| id)
             .or_else(|| {
                 let ground = self.ground(uv)?;
+                // Native road ribbons sit above the conceptual zone overlay.
+                // Prefer the nearest semantic axis for intersections, as in
+                // the plan view. Do not return legacy geometry-only IDs.
+                if self.concept
+                    && let Some(id) = project
+                        .concept_paths()
+                        .filter_map(|(id, path)| {
+                            let Shape::Polyline { vertices } = &project.get(path.axis)?.shape
+                            else {
+                                return None;
+                            };
+                            let distance = vertices
+                                .windows(2)
+                                .map(|seg| {
+                                    geometry::closest_on_segment(ground, seg[0], seg[1])
+                                        .distance(ground)
+                                })
+                                .min_by(f64::total_cmp)?;
+                            (distance <= path.width_m * 0.5).then_some((distance, id))
+                        })
+                        .min_by(|(a, ida), (b, idb)| a.total_cmp(b).then_with(|| ida.cmp(idb)))
+                        .map(|(_, id)| id)
+                {
+                    return Some(id);
+                }
                 self.cover_bounds
                     .iter()
                     .find(|(_, points)| polygon_contains(points, ground))
                     .map(|(id, _)| *id)
+                    .or_else(|| {
+                        self.concept_bounds
+                            .iter()
+                            .filter_map(|(id, bounds)| {
+                                let ConceptBounds::Surface(_) = bounds else {
+                                    return None;
+                                };
+                                let t = bounds.hit(ray)?;
+                                (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
+                                    .then_some((t, *id))
+                            })
+                            .min_by(|(a, ida), (b, idb)| a.total_cmp(b).then_with(|| ida.cmp(idb)))
+                            .map(|(_, id)| id)
+                    })
             })
     }
 }
@@ -417,16 +486,41 @@ enum DetailObject {
     Plant(EntityId, DetailedPlant),
     Paving(EntityId, DetailedPaving, Vec<Point2>),
     Cover(EntityId, GroundCover, Vec<Point2>),
+    Asset(EntityId, AssetObject),
+    Concept(EntityId, ConceptObject),
 }
 impl DetailObject {
     fn id(&self) -> EntityId {
         match self {
-            Self::Plant(id, _) | Self::Paving(id, _, _) | Self::Cover(id, _, _) => *id,
+            Self::Plant(id, _)
+            | Self::Paving(id, _, _)
+            | Self::Cover(id, _, _)
+            | Self::Asset(id, _)
+            | Self::Concept(id, _) => *id,
         }
+    }
+    /// A Concept-stage selection is the stable source ID, not one of its
+    /// downstream instances. Detail-stage selections still address exactly
+    /// one actual record (including independently edited descendants).
+    fn matches_selection(&self, selected: Option<EntityId>, concept: bool) -> bool {
+        let Some(id) = selected else {
+            return false;
+        };
+        self.id() == id
+            || (concept
+                && match self {
+                    Self::Plant(_, p) => p.source_concept == id,
+                    Self::Paving(_, p, _) => p.source_surface == id,
+                    Self::Cover(_, p, _) => p.source_surface == id,
+                    Self::Asset(_, a) => a.source == id,
+                    Self::Concept(..) => false,
+                })
     }
     fn points(&self) -> Vec<Point2> {
         match self {
             Self::Plant(_, p) => vec![p.position],
+            Self::Asset(_, a) => vec![a.position],
+            Self::Concept(_, object) => object.points(),
             Self::Paving(_, _, p) | Self::Cover(_, _, p) => p.clone(),
         }
     }
@@ -445,6 +539,12 @@ pub(super) struct DetailCache {
     focus: Vec3,
     radius: f32,
     library: PlantLibrary,
+    asset_library: asset_render::Library,
+    marker_material: Option<Handle<StandardMaterial>>,
+    concept_library: concept_render::Library,
+    concept_bounds: Arc<BTreeMap<EntityId, ConceptBounds>>,
+    asset_bounds: Arc<BTreeMap<EntityId, (AssetObject, DVec3)>>,
+    concept: bool,
     terrain_source: Option<TerrainSource>,
     terrain: TerrainFrame,
     paths: Vec<(EntityId, PathDesign)>,
@@ -792,7 +892,7 @@ fn spawn_paving(
     }
 }
 
-fn objects(project: &Project) -> Vec<DetailObject> {
+fn objects(project: &Project, concept: bool) -> Vec<DetailObject> {
     project
         .records()
         .iter()
@@ -812,22 +912,37 @@ fn objects(project: &Project) -> Vec<DetailObject> {
             },
             _ => None,
         })
+        .chain(
+            asset_render::objects(project, concept)
+                .into_iter()
+                .map(|(id, asset)| DetailObject::Asset(id, asset)),
+        )
+        .chain(
+            concept
+                .then(|| concept_render::objects(project))
+                .into_iter()
+                .flatten()
+                .map(|(id, object)| DetailObject::Concept(id, object)),
+        )
         .collect()
 }
 fn extents(
     objects: &[DetailObject],
     paths: &[(EntityId, PathDesign)],
     selected: Option<EntityId>,
+    concept: bool,
     anchor: Point2,
     terrain: &TerrainFrame,
 ) -> (Vec3, f32) {
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
-    let selected_exists = objects.iter().any(|o| Some(o.id()) == selected)
+    let selected_exists = objects
+        .iter()
+        .any(|o| o.matches_selection(selected, concept))
         || paths.iter().any(|(id, _)| Some(*id) == selected);
     for o in objects
         .iter()
-        .filter(|o| !selected_exists || Some(o.id()) == selected)
+        .filter(|o| !selected_exists || o.matches_selection(selected, concept))
     {
         match o {
             DetailObject::Plant(_, p) => {
@@ -837,6 +952,26 @@ fn extents(
                 let r = (p.mature_crown_m as f32) * 0.5;
                 lo = lo.min(a - Vec3::new(r, 0., r));
                 hi = hi.max(a + Vec3::new(r, p.mature_height_m as f32, r));
+            }
+            DetailObject::Asset(_, asset) => {
+                let Some(base) = asset.base(asset.position, anchor, terrain) else {
+                    continue;
+                };
+                for point in asset.corners(asset.position) {
+                    let at = Vec3::new(
+                        (point.x - anchor.x) as f32,
+                        base.y as f32,
+                        (anchor.y - point.y) as f32,
+                    );
+                    lo = lo.min(at);
+                    hi = hi.max(at + Vec3::Y * asset.dims.y as f32);
+                }
+            }
+            DetailObject::Concept(_, object) => {
+                if let Some((a, b)) = object.extent(anchor, terrain) {
+                    lo = lo.min(a);
+                    hi = hi.max(b);
+                }
             }
             DetailObject::Cover(_, _, points) => {
                 for pt in points {
@@ -1011,12 +1146,12 @@ fn outline_mesh(points: &[Vec3], width: f32) -> Mesh {
 fn spawn_marker(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    material: Handle<StandardMaterial>,
     object: &DetailObject,
     anchor: Point2,
     state: &State,
     terrain: &TerrainFrame,
-) {
+) -> bool {
     let (points, width): (Vec<Vec3>, f32) = match object {
         DetailObject::Plant(id, p) => {
             let at = preview_point(state, *id, p.position);
@@ -1031,13 +1166,59 @@ fn spawn_marker(
                 })
                 .collect::<Option<Vec<_>>>();
             let Some(points) = points else {
-                return;
+                return false;
             };
             (points, 0.065)
         }
+        DetailObject::Asset(id, asset) => {
+            let position = preview_point(state, *id, asset.position);
+            let corners = asset.corners(position);
+            let Some(foot) = DrapedFootprint::from_polygon(&corners, anchor, terrain) else {
+                return false;
+            };
+            (
+                foot.sides
+                    .iter()
+                    .map(|s| s[0].as_vec3() + Vec3::Y * 0.06)
+                    .collect(),
+                0.05,
+            )
+        }
+        DetailObject::Concept(id, object) => match object {
+            ConceptObject::Surface { points, .. } => {
+                let Some(foot) = preview_footprint(state, *id, points, anchor, terrain) else {
+                    return false;
+                };
+                (
+                    foot.sides
+                        .iter()
+                        .map(|s| s[0].as_vec3() + Vec3::Y * 0.06)
+                        .collect(),
+                    0.05,
+                )
+            }
+            ConceptObject::Symbol {
+                position, diameter, ..
+            } => {
+                let at = preview_point(state, *id, *position);
+                let r = diameter * 0.5 + 0.1;
+                let Some(points) = (0..48)
+                    .map(|i| {
+                        let a = i as f64 * std::f64::consts::TAU / 48.;
+                        terrain
+                            .position(at.offset(a.cos() * r, a.sin() * r), anchor)
+                            .map(|p| p.as_vec3() + Vec3::Y * 0.04)
+                    })
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return false;
+                };
+                (points, 0.05)
+            }
+        },
         DetailObject::Cover(_, _, points) => {
             let Some(foot) = DrapedFootprint::from_polygon(points, anchor, terrain) else {
-                return;
+                return false;
             };
             (
                 foot.sides
@@ -1049,7 +1230,7 @@ fn spawn_marker(
         }
         DetailObject::Paving(id, p, points) => {
             let Some(foot) = preview_footprint(state, *id, points, anchor, terrain) else {
-                return;
+                return false;
             };
             (
                 foot.sides
@@ -1061,24 +1242,19 @@ fn spawn_marker(
         }
     };
     if points.len() < 3 {
-        return;
+        return false;
     }
     commands.spawn((
         Name::new("Detail selection outline"),
         DetailMesh,
         DetailMarker,
         Mesh3d(meshes.add(outline_mesh(&points, width))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(1., 0.73, 0.16),
-            unlit: true,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        })),
+        MeshMaterial3d(material),
         Transform::IDENTITY,
         RenderLayers::layer(LAYER),
         bevy::light::NotShadowCaster,
     ));
+    true
 }
 pub(super) fn resize_native(
     e: Res<Editor>,
@@ -1147,6 +1323,7 @@ pub(super) fn update(
             Option<&mut DetailTree>,
             Option<&DetailPaving>,
             Option<&mut CoverChunk>,
+            Option<&AssetPart>,
             &mut Transform,
             &mut Mesh3d,
             &mut Visibility,
@@ -1167,16 +1344,38 @@ pub(super) fn update(
         return;
     }
     let entering = !cache.active;
-    let selected = state.choice_record(e.doc.active);
+    let concept = e.doc.active == Space::Concept;
+    let asset_id = |selected: Option<EntityId>| {
+        selected.map(|id| {
+            e.doc
+                .model
+                .asset_detail_for_concept(id)
+                .map_or(id, |(actual, _)| actual)
+        })
+    };
+    // Keep Concept source selection/focus IDs in the cache; the actual
+    // linked descendants are matched only for camera extent and outlines.
+    // Retain the existing single-instance MAF remap in Detail.
+    let (selected, focus_id) = if concept {
+        (state.choice_record(e.doc.active), state.detail_focus)
+    } else {
+        (
+            asset_id(state.choice_record(e.doc.active)),
+            asset_id(state.detail_focus),
+        )
+    };
+    let concept_changed = cache.concept != concept;
     let data_changed = !cache.valid
         || cache.revision != Some(e.doc.model.revision())
-        || cache.load_epoch != e.load_epoch;
+        || cache.load_epoch != e.load_epoch
+        || concept_changed;
     let mut terrain_changed = false;
     let mut paths_changed = false;
     let mut objects_changed = false;
     let mut boundary_changed = false;
     if data_changed {
-        let next = objects(&e.doc.model);
+        let next = objects(&e.doc.model, concept);
+        cache.concept = concept;
         objects_changed = next != cache.objects;
         if objects_changed {
             cache.objects = next;
@@ -1227,10 +1426,10 @@ pub(super) fn update(
         || !cache.valid
         || terrain_changed
         || (paths_changed && cache.objects.is_empty())
-        || cache.focus_id != state.detail_focus
+        || cache.focus_id != focus_id
         || cache.focus_epoch != state.detail_focus_epoch;
     let old_anchor = cache.anchor;
-    let selected_changed = cache.selected != selected;
+    let selected_changed = cache.selected != selected || concept_changed;
     let preview_changed = cache.preview != state.detail_preview_world;
     let age_changed = (cache.age - state.detail_age).abs() > 1e-6;
     if focus_changed {
@@ -1246,7 +1445,7 @@ pub(super) fn update(
                 cache
                     .objects
                     .iter()
-                    .find(|o| Some(o.id()) == state.detail_focus)
+                    .find(|o| o.matches_selection(focus_id, concept))
                     .or_else(|| cache.objects.first())
                     .and_then(|o| o.points().first().copied())
             })
@@ -1260,14 +1459,15 @@ pub(super) fn update(
         let (focus, radius) = extents(
             &cache.objects,
             &cache.paths,
-            state.detail_focus,
+            focus_id,
+            concept,
             anchor,
             &cache.terrain,
         );
         cache.anchor = anchor;
         cache.focus = focus;
         cache.radius = radius;
-        cache.focus_id = state.detail_focus;
+        cache.focus_id = focus_id;
         cache.focus_epoch = state.detail_focus_epoch;
     }
     if focus_changed || state.is_changed() {
@@ -1322,6 +1522,8 @@ pub(super) fn update(
         Arc::make_mut(&mut cache.plant_bounds).clear();
         Arc::make_mut(&mut cache.paving_bounds).clear();
         Arc::make_mut(&mut cache.cover_bounds).clear();
+        Arc::make_mut(&mut cache.asset_bounds).clear();
+        Arc::make_mut(&mut cache.concept_bounds).clear();
         // Clone authored descriptors once per document edit; no procedural
         // SiteSnapshot evaluation or unmanaged scatter in the project renderer.
         for object in cache.objects.clone() {
@@ -1373,6 +1575,44 @@ pub(super) fn update(
                         if let Some(part) = part {
                             entity.insert((*part, Visibility::Hidden));
                         }
+                    }
+                }
+                DetailObject::Asset(id, asset) => {
+                    if asset.base(asset.position, anchor, &terrain).is_none() {
+                        cache.omitted += 1;
+                        continue;
+                    }
+                    let preview = preview_point(&state, id, asset.position);
+                    if let Some(base) = asset.base(preview, anchor, &terrain) {
+                        Arc::make_mut(&mut cache.asset_bounds).insert(id, (asset.clone(), base));
+                    }
+                    cache.asset_library.spawn(
+                        &mut commands,
+                        &mut meshes,
+                        &mut materials,
+                        id,
+                        &asset,
+                        preview,
+                        anchor,
+                        &terrain,
+                    );
+                }
+                DetailObject::Concept(id, object) => {
+                    let Some(bounds) = object.bounds(anchor, &terrain) else {
+                        cache.omitted += 1;
+                        continue;
+                    };
+                    if cache.concept_library.spawn(
+                        &mut commands,
+                        &mut meshes,
+                        &mut materials,
+                        id,
+                        &object,
+                        &bounds,
+                    ) {
+                        Arc::make_mut(&mut cache.concept_bounds).insert(id, bounds);
+                    } else {
+                        cache.omitted += 1;
                     }
                 }
                 DetailObject::Cover(id, cover, points) => {
@@ -1431,7 +1671,14 @@ pub(super) fn update(
                 warn!("Unable to render authoritative terrain mesh; no flat replacement");
             }
         } else {
-            let (center, radius) = extents(&cache.objects, &cache.paths, None, anchor, &terrain);
+            let (center, radius) = extents(
+                &cache.objects,
+                &cache.paths,
+                None,
+                concept,
+                anchor,
+                &terrain,
+            );
             let size = (radius * 8.).clamp(130., 2000.);
             commands.spawn((
                 Name::new("No survey / horizontal reference datum"),
@@ -1528,7 +1775,9 @@ pub(super) fn update(
                         paving,
                     ),
                     DetailObject::Paving(..) => (plants, resolved, paving + 1),
-                    DetailObject::Cover(..) => (plants, resolved, paving),
+                    DetailObject::Cover(..)
+                    | DetailObject::Asset(..)
+                    | DetailObject::Concept(..) => (plants, resolved, paving),
                 });
         info!(
             "Project 3D: {} detailed plant records ({} modelled, {} unresolved), {} paving records; {} outside terrain/omitted, actual TIN={}, {} draped paths; no demo plants",
@@ -1547,7 +1796,8 @@ pub(super) fn update(
             );
         }
     } else if state.is_changed() || lod_policy.is_changed() {
-        for (tree, paving, cover, mut transform, mut mesh, mut visibility) in &mut transforms {
+        for (tree, paving, cover, asset, mut transform, mut mesh, mut visibility) in &mut transforms
+        {
             if let Some(mut tree) = tree {
                 let target = plant_lod(
                     *lod_policy,
@@ -1578,6 +1828,21 @@ pub(super) fn update(
                     }
                 }
                 *transform = rendered_transform(&tree, &state, &terrain, anchor);
+            } else if let Some(asset) = asset {
+                if preview_changed
+                    && (cache.preview.is_some_and(|(id, _)| id == asset.id)
+                        || state
+                            .detail_preview_world
+                            .is_some_and(|(id, _)| id == asset.id))
+                {
+                    let position = preview_point(&state, asset.id, asset.position());
+                    if let Some(next) = asset.transform(position, anchor, &terrain) {
+                        *transform = next;
+                        *visibility = Visibility::Inherited;
+                    } else {
+                        *visibility = Visibility::Hidden;
+                    }
+                }
             } else if let Some(mut cover) = cover {
                 let next = cover.target(eye, *lod_policy);
                 if next != cover.lod {
@@ -1610,23 +1875,71 @@ pub(super) fn update(
             }
         }
     }
+    if !rebuild && preview_changed {
+        // Picking uses the actual preview pose, not stale authored bounds.
+        let bounds = cache
+            .objects
+            .iter()
+            .filter_map(|o| {
+                let DetailObject::Asset(id, asset) = o else {
+                    return None;
+                };
+                asset.base(asset.position, anchor, &terrain)?;
+                let preview = preview_point(&state, *id, asset.position);
+                let base = asset.base(preview, anchor, &terrain)?;
+                Some((*id, (asset.clone(), base)))
+            })
+            .collect();
+        cache.asset_bounds = Arc::new(bounds);
+    }
     if !rebuild && (selected_changed || preview_changed || age_changed) {
         for entity in &markers {
             commands.entity(entity).despawn();
         }
     }
-    if (rebuild || selected_changed || preview_changed || age_changed)
-        && let Some(object) = cache.objects.iter().find(|o| Some(o.id()) == selected)
-    {
-        spawn_marker(
-            &mut commands,
-            &mut meshes,
-            &mut materials,
-            object,
-            anchor,
-            &state,
-            &terrain,
-        );
+    if (rebuild || selected_changed || preview_changed || age_changed) && selected.is_some() {
+        let material = cache
+            .marker_material
+            .get_or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color: Color::srgb(1., 0.73, 0.16),
+                    unlit: true,
+                    double_sided: true,
+                    cull_mode: None,
+                    ..default()
+                })
+            })
+            .clone();
+        let mut group = cache
+            .objects
+            .iter()
+            .filter(|o| o.matches_selection(selected, concept))
+            .collect::<Vec<_>>();
+        group.sort_unstable_by_key(|o| o.id());
+        // Normal linked groups get all actual selected outlines. For very
+        // large groups use the first renderable outline deterministically,
+        // rather than building hundreds of TIN-sampled rings per mouse move.
+        let oversized = group.len() > 64;
+        if oversized && selected_changed {
+            info!(
+                "Concept source {selected:?}: {} descendants; using representative selection outline (group focus includes all)",
+                group.len()
+            );
+        }
+        for object in group {
+            let visible = spawn_marker(
+                &mut commands,
+                &mut meshes,
+                material.clone(),
+                object,
+                anchor,
+                &state,
+                &terrain,
+            );
+            if oversized && visible {
+                break;
+            }
+        }
     }
     cache.revision = Some(e.doc.model.revision());
     cache.load_epoch = e.load_epoch;
@@ -1647,6 +1960,9 @@ pub(super) fn update(
             plant_bounds: cache.plant_bounds.clone(),
             paving_bounds: cache.paving_bounds.clone(),
             cover_bounds: cache.cover_bounds.clone(),
+            asset_bounds: cache.asset_bounds.clone(),
+            concept_bounds: cache.concept_bounds.clone(),
+            concept,
             season: state.detail_environment.season,
             omitted: cache.omitted,
         };
@@ -1672,6 +1988,8 @@ pub(super) fn verify_project_render(
     paths: Query<(&DetailPath, &Transform, &Mesh3d)>,
     covers: Query<(&CoverChunk, &Mesh3d, &Visibility)>,
     ground: Query<(&Transform, &Mesh3d), With<ProjectGround>>,
+    asset_parts: Query<(&AssetPart, &Transform, &Mesh3d, &Visibility)>,
+    concept_parts: Query<(&concept_render::ConceptPart, &Mesh3d)>,
     meshes: Res<Assets<Mesh>>,
     mut previous: Local<Option<(u64, u32, i32, u8)>>,
     mut verified: Local<bool>,
@@ -1741,7 +2059,82 @@ pub(super) fn verify_project_render(
             visible_snow += usize::from(matches!(part, Some(PlantPart::Snow)));
         }
     }
-    let expected = objects(&e.doc.model);
+    let expected = objects(&e.doc.model, e.doc.active == Space::Concept);
+    let mut actual_assets = BTreeMap::<EntityId, usize>::new();
+    for (part, transform, mesh, visibility) in &asset_parts {
+        let Some(DetailObject::Asset(_, expected_asset)) =
+            expected.iter().find(|o| o.id() == part.id)
+        else {
+            panic!("Unmanaged project asset {}", part.id);
+        };
+        assert_eq!(part.object(), expected_asset);
+        assert!(matches!(
+            e.doc.model.record(expected_asset.source),
+            Some(Artifact::ConceptAsset { .. })
+        ));
+        let exact = part
+            .transform(
+                expected_asset.position,
+                projection.anchor,
+                &projection.terrain,
+            )
+            .expect("rendered asset outside terrain");
+        assert!(transform.translation.distance(exact.translation) < 1e-4);
+        assert!(transform.scale.distance(exact.scale) < 1e-4);
+        assert!(transform.rotation.dot(exact.rotation).abs() > 1. - 1e-5);
+        assert_ne!(*visibility, Visibility::Hidden);
+        assert!(meshes.get(&mesh.0).is_some_and(|m| m.count_vertices() > 0));
+        *actual_assets.entry(part.id).or_default() += 1;
+    }
+    for object in &expected {
+        if let DetailObject::Asset(id, asset) = object {
+            let count = if asset
+                .base(asset.position, projection.anchor, &projection.terrain)
+                .is_some()
+            {
+                asset_render::part_count(asset)
+            } else {
+                0
+            };
+            assert_eq!(actual_assets.get(id).copied().unwrap_or_default(), count);
+        }
+    }
+    if !actual_assets.is_empty() {
+        info!(
+            "Actual project asset QA: {} unique MAF records, exact transforms and nonempty mesh parts",
+            actual_assets.len()
+        );
+    }
+
+    // Verify schematic geometry derives from actual source IDs and is present
+    // only for unresolved Concept-stage records, never unmanaged demo meshes.
+    let mut actual_concept = BTreeMap::<EntityId, std::collections::BTreeSet<u8>>::new();
+    for (part, mesh) in &concept_parts {
+        let Some(DetailObject::Concept(_, object)) = expected.iter().find(|o| o.id() == part.id)
+        else {
+            panic!("Unmanaged schematic concept mesh {}", part.id);
+        };
+        assert!(usize::from(part.slot) < concept_render::part_count(object));
+        assert!(actual_concept.entry(part.id).or_default().insert(part.slot));
+        assert!(meshes.get(&mesh.0).is_some_and(|m| m.count_vertices() > 0));
+    }
+    for o in &expected {
+        if let DetailObject::Concept(id, object) = o {
+            let count = if projection.concept_bounds.contains_key(id) {
+                concept_render::part_count(object)
+            } else {
+                0
+            };
+            assert_eq!(actual_concept.get(id).map_or(0, |slots| slots.len()), count);
+        }
+    }
+    if !actual_concept.is_empty() {
+        info!(
+            "Actual project concept QA: {} semantic source IDs rendered as schematic geometry",
+            actual_concept.len()
+        );
+    }
+
     let plants=expected.iter().filter(|o|matches!(o,DetailObject::Plant(_,p) if projection.terrain.elevation(p.position).is_some())).count();
     assert_eq!(ids.len(), plants);
     for o in &expected {
@@ -2119,6 +2512,114 @@ mod tests {
         assert!(grazing.ground(Vec2::splat(0.5)).is_none());
     }
     #[test]
+    fn concept_projection_picks_source_ids_and_prefers_actual_native_path() {
+        use project::{Command, ConceptKind, ConceptPathDraft, ConceptSymbol, Crs, SurfaceDraft};
+        let origin = Point2::new(500_000., 6_000_000.);
+        let mut project = Project::new(
+            Crs::Local {
+                name: "test".into(),
+            },
+            origin,
+        )
+        .unwrap();
+        project
+            .execute(Command::CreateConceptSurface(SurfaceDraft {
+                vertices: [(-6., -6.), (6., -6.), (6., 6.), (-6., 6.)]
+                    .map(|(x, y)| origin.offset(x, y))
+                    .to_vec(),
+                label: "Zone".into(),
+                note: None,
+                tint: [90, 120, 80],
+                texture_ref: None,
+            }))
+            .unwrap();
+        let zone = project.records().last().unwrap().0;
+        let symbol = project
+            .execute(Command::Append(Artifact::Symbol {
+                symbol: ConceptSymbol {
+                    generation: None,
+                    kind: ConceptKind::Tree,
+                    label: "Tree symbol".into(),
+                    position: origin,
+                    diameter_m: 2.,
+                    note: None,
+                },
+            }))
+            .unwrap()
+            .id;
+        project
+            .execute(Command::CreateConceptPath(ConceptPathDraft {
+                points: vec![origin.offset(-5., 3.), origin.offset(5., 3.)],
+                width_m: 1.,
+                label: "Path".into(),
+            }))
+            .unwrap();
+        let path = project.concept_paths().next().unwrap().0;
+        let mut projection = snapshot(origin);
+        projection.concept = true;
+        projection.concept_bounds = Arc::new(
+            concept_render::objects(&project)
+                .filter_map(|(id, object)| {
+                    object
+                        .bounds(origin, &projection.terrain)
+                        .map(|bounds| (id, bounds))
+                })
+                .collect(),
+        );
+        assert_eq!(
+            projection.pick(Vec2::splat(0.5), &project, 1.),
+            Some(symbol)
+        );
+        let uv = projection.project(origin.offset(3., -3.), 0.).unwrap();
+        assert_eq!(projection.pick(uv, &project, 1.), Some(zone));
+        let uv = projection.project(origin.offset(3., 3.), 0.).unwrap();
+        assert_eq!(projection.pick(uv, &project, 1.), Some(path));
+        let actual = objects(&project, true);
+        assert!(actual.iter().any(|o| o.id() == symbol) && actual.iter().any(|o| o.id() == zone));
+        assert!(objects(&project, false).is_empty());
+        let detail = snapshot(origin);
+        assert_eq!(detail.pick(Vec2::splat(0.5), &project, 1.), None);
+    }
+
+    #[test]
+    fn linked_source_matches_all_descendants_only_in_concept_and_frames_the_group() {
+        let origin = Point2::new(500_000., 6_000_000.);
+        let plant = |source_concept, x| DetailedPlant {
+            source_concept,
+            position: origin.offset(x, 0.),
+            species: "test".into(),
+            cultivar: None,
+            model_key: "test/model".into(),
+            planting_height_m: 2.,
+            planting_crown_m: 1.,
+            mature_height_m: 5.,
+            mature_crown_m: 2.,
+            growth_years: 10,
+            specification: "test".into(),
+            associated_material: None,
+        };
+        let objects = vec![
+            DetailObject::Plant(11, plant(10, -4.)),
+            DetailObject::Plant(12, plant(10, 8.)),
+            DetailObject::Plant(21, plant(20, 100.)),
+        ];
+        let linked = objects
+            .iter()
+            .filter(|o| o.matches_selection(Some(10), true))
+            .map(DetailObject::id)
+            .collect::<Vec<_>>();
+        assert_eq!(linked, vec![11, 12]);
+        assert!(!objects.iter().any(|o| o.matches_selection(Some(10), false)));
+        assert!(objects[0].matches_selection(Some(11), false));
+        assert!(!objects[1].matches_selection(Some(11), false));
+        let terrain = TerrainFrame::default();
+        let (group, radius) = extents(&objects, &[], Some(10), true, origin, &terrain);
+        let (single, single_radius) = extents(&objects, &[], Some(11), false, origin, &terrain);
+        assert!((group.x - 2.).abs() < 1e-5 && (single.x + 4.).abs() < 1e-5);
+        assert!(radius > single_radius);
+    }
+
+    #[test]
     fn ray_hits_exact_concave_paving_top_and_side() {
         let origin = Point2::new(500_000., 6_000_000.);
         let pts = [(0., 0.), (4., 0.), (4., 2.), (2., 2.), (2., 4.), (0., 4.)]
@@ -2223,7 +2724,7 @@ mod tests {
         assert_eq!(projection.pick(uv, &project, 0.5), None);
         // The project renderer enumerates authored Detail objects only.
         // An unresolved model remains one logical instance, never another tree.
-        let original = objects(&project);
+        let original = objects(&project, false);
         assert_eq!(
             original.iter().map(DetailObject::id).collect::<Vec<_>>(),
             vec![paving, plant_id]
@@ -2243,13 +2744,13 @@ mod tests {
             })
             .unwrap();
         assert!(
-            matches!(objects(&project).last(), Some(DetailObject::Plant(id,p)) if *id==plant_id && *p==moved)
+            matches!(objects(&project, false).last(), Some(DetailObject::Plant(id,p)) if *id==plant_id && *p==moved)
         );
         let reopened = Project::from_json(&project.to_json().unwrap()).unwrap();
-        assert!(objects(&reopened) == objects(&project));
+        assert!(objects(&reopened, false) == objects(&project, false));
         project.undo().unwrap();
-        assert!(objects(&project) == original);
+        assert!(objects(&project, false) == original);
         project.redo().unwrap();
-        assert!(objects(&project) == objects(&reopened));
+        assert!(objects(&project, false) == objects(&reopened, false));
     }
 }

@@ -130,6 +130,36 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
         })
     };
     // Primary actions stay at the top when the search is empty.
+    if e.native {
+        if matches!(space, Space::Concept | Space::Detail) {
+            add(
+                "Библиотека объектов",
+                "Растения, покрытия и МАФ",
+                "",
+                "library assets растения маф каталог",
+                Action::Library(super::asset_editor::Edit::Open),
+                no_draft,
+            );
+        } else {
+            add(
+                "Альбом проекта",
+                "Листы и фотографии идей",
+                "",
+                "album photo видение лист альбом",
+                Action::VisionAlbum(true),
+                true,
+            );
+            add(
+                "Импорт исходных данных",
+                "DWG · границы, здания, сети",
+                "",
+                "dwg import импорт",
+                Action::VisionStartImport,
+                true,
+            );
+        }
+    }
+
     if e.native && e.doc.active == Space::Concept {
         add(
             "Создать композицию",

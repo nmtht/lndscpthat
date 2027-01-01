@@ -1,10 +1,11 @@
 //! Native graphical workspace interaction. The project is the only persistent model;
 //! view state, selection, drags and drafts never create parallel copies of it.
 use super::{
-    Editor, Space,
+    Editor, Space, asset_editor,
     catalog_editor::{self, Edit as CatalogEdit, Field as CatalogField, Kind as CatalogKind},
     command_palette,
     concept_pattern::Pattern,
+    contour_edit::{Contour, Edit as ContourEdit, Grip, GripKind},
     detail_scene::DetailProjection,
     graph_editor::{self, Edit as DesignEdit, Param as DesignParam},
     guided_editor::{self, Edit as GuidedEdit, Pick as GuidedPick},
@@ -61,6 +62,10 @@ pub(super) enum TextKind {
     VisionMediaPath(EntityId),
     ZoneName(EntityId),
     ZoneDescription(EntityId),
+    LibrarySearch,
+    AssetField(EntityId, asset_editor::Field),
+    AssetInstanceSize(EntityId, u8),
+    ContourCoordinate(Selection, Grip, u64),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -128,6 +133,19 @@ pub(super) struct Drag {
     pub space: Space,
     pub vertex: Option<usize>,
 }
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ContourDrag {
+    pub target: Selection,
+    pub space: Space,
+    pub contour: Contour,
+    pub grip: Grip,
+    start: Vec2,
+    pub points: Vec<Point2>,
+    pub preview: Option<Shape>,
+    pub error: Option<String>,
+    pub snap: Option<Point2>,
+    edit: Option<ContourEdit>,
+}
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub(super) struct State {
     pub selections: [Option<Selection>; 3],
@@ -135,6 +153,8 @@ pub(super) struct State {
     pub tool: Tool,
     pub editing: Option<TextEdit>,
     pub drag: Option<Drag>,
+    pub contour_drag: Option<ContourDrag>,
+    pub contour_grip: Option<(Selection, Grip)>,
     pub wire: Option<EntityId>,
     pub draft: Vec<Point2>,
     pub drawing: bool,
@@ -154,6 +174,7 @@ pub(super) struct State {
     pub detail_focus_epoch: u64,
     pub detail_preview_world: Option<(EntityId, Point2)>,
     pub catalog: catalog_editor::State,
+    pub library: asset_editor::State,
     pub design: graph_editor::State,
     pub guided: guided_editor::State,
     pub vision: super::vision_media::State,
@@ -189,6 +210,8 @@ impl Default for State {
             tool: Tool::Pick,
             editing: None,
             drag: None,
+            contour_drag: None,
+            contour_grip: None,
             wire: None,
             draft: vec![],
             drawing: false,
@@ -208,6 +231,7 @@ impl Default for State {
             detail_focus_epoch: 0,
             detail_preview_world: None,
             catalog: catalog_editor::State::default(),
+            library: Default::default(),
             design: graph_editor::State::default(),
             guided: Default::default(),
             vision: Default::default(),
@@ -237,6 +261,10 @@ impl Default for State {
 pub(super) enum Action {
     Project(super::project_session::Action),
     Guided(GuidedEdit),
+    ContourCoordinates,
+    ContourInsert,
+    ContourDelete,
+    ContourBack,
     PaletteOpen,
     PaletteClose,
     PaletteChoose(usize),
@@ -337,6 +365,7 @@ pub(super) enum Action {
     DeleteConceptPath(EntityId),
     EditPlantText(u8),
     Catalog(CatalogEdit),
+    Library(asset_editor::Edit),
     DesignGraph(DesignEdit),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -436,9 +465,16 @@ impl State {
     pub fn view(&self, space: Space) -> View {
         self.views[space as usize]
     }
-    fn choose(&mut self, space: Space, s: Option<Selection>) {
+    fn clear_drag(&mut self) {
+        self.drag = None;
+        self.contour_drag = None;
+    }
+    pub(super) fn choose(&mut self, space: Space, s: Option<Selection>) {
         if self.selections[space as usize] != s {
             self.inspector_scroll = 0.;
+            self.contour_grip = None;
+            self.zone_style = false;
+            self.clear_drag();
         }
         if space == Space::Concept && self.selections[space as usize] != s {
             self.planting_open = false;
@@ -467,6 +503,7 @@ impl State {
         }
     }
     pub fn prune(&mut self, project: &Project) {
+        self.library.prune(project);
         self.design.prune(project);
         self.guided.prune(project);
         self.catalog.prune(project);
@@ -508,6 +545,13 @@ impl State {
         CARD * self.view(Space::Vision).zoom
     }
     pub fn preview_delta(&self, s: Selection, space: Space) -> Vec2 {
+        if self
+            .contour_drag
+            .as_ref()
+            .is_some_and(|d| d.target == s && d.space == space)
+        {
+            return Vec2::ZERO;
+        }
         self.drag
             .filter(|d| {
                 d.space == space
@@ -530,6 +574,13 @@ impl State {
         closing_index: Option<usize>,
         space: Space,
     ) -> Point2 {
+        if self
+            .contour_drag
+            .as_ref()
+            .is_some_and(|d| d.target == Selection::Record(id) && d.space == space)
+        {
+            return p;
+        }
         if let Some(d) = self.drag
             && d.space == space
             && d.target == Selection::Record(id)
@@ -591,6 +642,12 @@ impl State {
                         let q = convert(plant.position);
                         let r = Vec2::splat(plant.mature_crown_m as f32 / 2.);
                         list.extend([q - r, q + r]);
+                    }
+                    Artifact::ConceptAsset { asset } if space == Space::Concept => {
+                        list.extend(asset.footprint().into_iter().map(convert));
+                    }
+                    Artifact::DetailedAsset { asset } if space == Space::Detail => {
+                        list.extend(asset.footprint().into_iter().map(convert));
                     }
                     Artifact::ConceptPath { path } => {
                         let half = Vec2::splat(path.width_m as f32 / 2.);
@@ -690,6 +747,7 @@ impl State {
             return;
         }
         self.catalog.open = false;
+        self.library.close();
         self.guided.open = false;
         self.guided.resume = None;
         self.guided.cancel_job();
@@ -699,7 +757,15 @@ impl State {
             && space == Space::Detail
             && let Some(s) = self.selected(Space::Concept)
         {
-            self.choose(space, Some(s));
+            let chosen = match s {
+                Selection::Record(id) => e
+                    .doc
+                    .model
+                    .asset_detail_for_concept(id)
+                    .map_or(s, |(actual, _)| Selection::Record(actual)),
+                _ => s,
+            };
+            self.choose(space, Some(chosen));
         }
         if old == Space::Detail
             && space == Space::Concept
@@ -709,6 +775,7 @@ impl State {
                 Some(Artifact::Plant { plant }) => Some(plant.source_concept),
                 Some(Artifact::Paving { paving }) => Some(paving.source_surface),
                 Some(Artifact::GroundCover { cover }) => Some(cover.source_surface),
+                Some(Artifact::DetailedAsset { asset }) => Some(asset.source_concept),
                 _ => None,
             };
             if let Some(id) = source {
@@ -716,6 +783,7 @@ impl State {
             }
         }
         e.doc.active = space;
+        self.contour_grip = None;
         self.group_mode = false;
         self.brush_revision = None;
         self.brush_preview.clear();
@@ -725,7 +793,7 @@ impl State {
             self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
         }
         self.tool = Tool::Pick;
-        self.drag = None;
+        self.clear_drag();
         self.wire = None;
         self.draft.clear();
         self.drawing = false;
@@ -739,7 +807,7 @@ impl State {
             Space::Detail => "Детализируйте идеи отдельными объектами".into(),
         };
     }
-    fn change(&mut self, e: &mut Editor, cmd: Command) -> Result<EntityId, String> {
+    pub(super) fn change(&mut self, e: &mut Editor, cmd: Command) -> Result<EntityId, String> {
         let d = e.doc.model.execute(cmd).map_err(|x| {
             eprintln!("Project edit: {x}");
             "Не удалось изменить проект: проверьте геометрию и значения".to_owned()
@@ -800,7 +868,7 @@ impl State {
         e.status = "Настройки подложки сохранены. Оригинал и участок не изменены.".into();
         Ok(())
     }
-    fn open_editor(&mut self, e: &mut Editor, kind: TextKind) {
+    pub(super) fn open_editor(&mut self, e: &mut Editor, kind: TextKind) {
         if self.editing.is_some() {
             e.status = "Сначала примените или отмените редактирование".into();
             return;
@@ -815,6 +883,11 @@ impl State {
                 Some(Artifact::Sheet { title, .. }) => title.clone(),
                 _ => return,
             },
+            TextKind::LibrarySearch
+            | TextKind::AssetField(..)
+            | TextKind::AssetInstanceSize(..) => {
+                asset_editor::initial_text(e, self, kind).unwrap_or_default()
+            }
             TextKind::VisionMediaPath(_) | TextKind::SourceImport => String::new(),
             TextKind::ZoneName(id) | TextKind::ZoneDescription(id) => {
                 match e.doc.model.record(id) {
@@ -844,6 +917,15 @@ impl State {
                     self.path_width
                 };
                 format!("{width} м")
+            }
+            TextKind::ContourCoordinate(target, grip, _) => {
+                let Some(contour) = Contour::from_record(&e.doc.model, contour_id(target)) else {
+                    return;
+                };
+                let Some(at) = contour.grip_position(grip) else {
+                    return;
+                };
+                format!("{};{}", at.x, at.y)
             }
             TextKind::PathLabel(id) => match e.doc.model.concept_path(id) {
                 Some((_, path)) => path.label.clone(),
@@ -926,10 +1008,13 @@ impl State {
                     | TextKind::CatalogField(..)
                     | TextKind::GraphParam(..)
                     | TextKind::GuidedParam(..)
+                    | TextKind::ContourCoordinate(..)
             ),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
             "Введите размер в мм, см или м · Enter: применить".into()
+        } else if matches!(kind, TextKind::ContourCoordinate(..)) {
+            "X;Y в метрах либо @dx;dy · Enter: применить".into()
         } else {
             "Введите текст · Enter: применить · Shift+Enter: новая строка".into()
         };
@@ -940,6 +1025,10 @@ impl State {
             .clone()
             .ok_or("Поле редактирования не открыто")?;
         let value = edit.buffer.trim().to_owned();
+        if asset_editor::apply_text(e, self, edit.kind, &value)? {
+            self.editing = None;
+            return Ok(());
+        }
         if value.is_empty()
             && !matches!(
                 edit.kind,
@@ -1013,6 +1102,29 @@ impl State {
                 _ => unreachable!(),
             }
             self.editing = None;
+            return Ok(());
+        }
+        if let TextKind::ContourCoordinate(target, grip, revision) = edit.kind {
+            if revision != e.doc.model.revision() || self.contour_grip != Some((target, grip)) {
+                return Err("Контур изменился · отмените ввод и выберите ручку снова".into());
+            }
+            let contour =
+                Contour::from_record(&e.doc.model, contour_id(target)).ok_or("Контур не найден")?;
+            let base = contour.grip_position(grip).ok_or("Нет выбранной ручки")?;
+            let at = crate::cad::precision::coordinate(&value, base)?;
+            let change = match grip.kind {
+                GripKind::Vertex => ContourEdit::MoveVertex {
+                    index: grip.index,
+                    at,
+                },
+                GripKind::Edge => ContourEdit::MoveEdge {
+                    edge: grip.index,
+                    delta: Point2::new(at.x - base.x, at.y - base.y),
+                },
+            };
+            self.commit_contour(e, &contour, change)?;
+            self.editing = None;
+            e.status = "Точные координаты сохранены · одна команда".into();
             return Ok(());
         }
         if edit.kind == TextKind::PathWidthNumber {
@@ -1161,9 +1273,13 @@ impl State {
             | TextKind::CatalogField(..)
             | TextKind::GraphParam(..)
             | TextKind::GuidedParam(..)
+            | TextKind::LibrarySearch
+            | TextKind::AssetField(..)
+            | TextKind::AssetInstanceSize(..)
             | TextKind::VisionMediaPath(_)
             | TextKind::ZoneName(_)
-            | TextKind::ZoneDescription(_) => {
+            | TextKind::ZoneDescription(_)
+            | TextKind::ContourCoordinate(..) => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -1504,6 +1620,27 @@ impl State {
     }
     fn finish_draft(&mut self, e: &mut Editor) -> Result<(), String> {
         let points = self.draft.clone();
+        if self.scene_visible(e.doc.active)
+            && let Some(site) = e.doc.model.site()
+        {
+            let tin = site
+                .terrain
+                .build()
+                .map_err(|err| format!("Рельеф недоступен: {err}"))?;
+            if points.iter().any(|&p| tin.sample(p).is_none()) {
+                return Err("Контур выходит за пределы рельефа".into());
+            }
+            if self.tool == Tool::Path {
+                let tris = terrain::native_path_triangles(&terrain::PathDesign {
+                    axis: points.clone(),
+                    width: self.path_width,
+                })
+                .map_err(|err| format!("Полоса дорожки некорректна: {err}"))?;
+                if tris.iter().flatten().any(|&p| tin.sample(p).is_none()) {
+                    return Err("Полоса дорожки выходит за границу рельефа".into());
+                }
+            }
+        }
         let id = if self.tool == Tool::Path {
             if e.doc.model.site().is_some() && !e.native && self.guided.resume.is_none() {
                 let id = e
@@ -2194,7 +2331,7 @@ impl State {
                 }
                 self.tool = Tool::Pick;
                 self.group_mode = false;
-                self.drag = None;
+                self.clear_drag();
                 self.catalog.open = true;
                 self.inspector_collapsed = false;
                 self.inspector_scroll = 0.;
@@ -2401,6 +2538,32 @@ impl State {
         if delta.x.hypot(delta.y) < 0.001 {
             return Ok(());
         }
+        if let Some((position, footprint)) = match e.doc.model.record(id) {
+            Some(Artifact::ConceptAsset { asset }) => Some((asset.position, asset.footprint())),
+            Some(Artifact::DetailedAsset { asset }) => Some((asset.position, asset.footprint())),
+            _ => None,
+        } {
+            let moved = position.offset(delta.x, delta.y);
+            if let Some(site) = e.doc.model.site() {
+                let tin = site
+                    .terrain
+                    .build()
+                    .map_err(|_| "Проектный рельеф недоступен")?;
+                if tin.sample(moved).is_none()
+                    || footprint
+                        .iter()
+                        .any(|p| tin.sample(p.offset(delta.x, delta.y)).is_none())
+                {
+                    return Err("Перенос за пределы рельефа отменён".into());
+                }
+            }
+            e.doc
+                .model
+                .move_asset(id, moved)
+                .map_err(|err| operation_error("Не удалось переместить МАФ", err))?;
+            e.status = "МАФ перенесён · исходные связи сохранены".into();
+            return Ok(());
+        }
         if let Some(site) = e.doc.model.site() {
             let tin = site
                 .terrain
@@ -2463,7 +2626,7 @@ impl State {
             e.status = err;
         }
     }
-    fn apply(&mut self, e: &mut Editor, a: Action, size: Vec2) -> Result<(), String> {
+    pub(super) fn apply(&mut self, e: &mut Editor, a: Action, size: Vec2) -> Result<(), String> {
         if let Action::Project(action) = a {
             return super::project_session::dispatch(e, self, action);
         }
@@ -2491,7 +2654,7 @@ impl State {
                 if self.palette.open {
                     self.palette.close();
                 } else {
-                    self.drag = None;
+                    self.clear_drag();
                     self.design.drag = None;
                     self.detail_preview_world = None;
                     if self.drawing {
@@ -2548,7 +2711,7 @@ impl State {
             | Action::PaletteChoose(_) => unreachable!(),
             Action::ToggleInspector => {
                 self.inspector_collapsed = !self.inspector_collapsed;
-                self.drag = None;
+                self.clear_drag();
                 self.design.drag = None;
                 e.status = if self.inspector_collapsed {
                     "Рабочее поле · инспектор скрыт"
@@ -2558,20 +2721,82 @@ impl State {
                 .into();
             }
             Action::Tab(s) => self.switch(e, s, size),
-            Action::Guided(edit) => self.edit_guided(e, edit, size)?,
+            Action::Guided(edit) => {
+                self.library.close();
+                self.edit_guided(e, edit, size)?;
+            }
+            Action::Library(edit) => asset_editor::dispatch(e, self, edit, size)?,
+            Action::ContourBack => {
+                self.clear_drag();
+                self.contour_grip = None;
+                self.inspector_scroll = 0.;
+                e.status = "Свойства объекта".into();
+            }
+            Action::ContourCoordinates | Action::ContourInsert | Action::ContourDelete => {
+                if self.contour_drag.is_some() {
+                    return Err("Завершите перетаскивание".into());
+                }
+                let (target, grip) = self.contour_grip.ok_or("Выберите ручку контура")?;
+                let (selected, contour) = self
+                    .plan_contour(&e.doc.model, space)
+                    .ok_or("Выберите контур")?;
+                if selected != target {
+                    return Err("Ручка больше не выбрана".into());
+                }
+                match a {
+                    Action::ContourCoordinates => {
+                        let revision = e.doc.model.revision();
+                        self.open_editor(e, TextKind::ContourCoordinate(target, grip, revision));
+                    }
+                    Action::ContourInsert if grip.kind == GripKind::Edge => {
+                        let at = contour.edge_midpoint(grip.index).ok_or("Нет ребра")?;
+                        self.commit_contour(
+                            e,
+                            &contour,
+                            ContourEdit::InsertAfter {
+                                edge: grip.index,
+                                at,
+                            },
+                        )?;
+                        self.contour_grip = Some((
+                            target,
+                            Grip {
+                                kind: GripKind::Vertex,
+                                index: grip.index + 1,
+                            },
+                        ));
+                        e.status = "Вершина добавлена · одна команда".into();
+                    }
+                    Action::ContourDelete if grip.kind == GripKind::Vertex => {
+                        self.commit_contour(
+                            e,
+                            &contour,
+                            ContourEdit::DeleteVertex { index: grip.index },
+                        )?;
+                        self.contour_grip = None;
+                        e.status = "Вершина удалена · одна команда".into();
+                    }
+                    _ => return Err("Выберите подходящую ручку".into()),
+                }
+            }
+
             Action::Tool(t) => {
+                self.library.armed = None;
                 if self.guided.open {
                     self.guided.open = false;
                     self.guided.cancel_job();
                 }
-                if t != Tool::Pick && self.scene_visible(space) {
+                if !matches!(t, Tool::Pick | Tool::Path | Tool::Area | Tool::Mask)
+                    && self.scene_visible(space)
+                {
                     self.detail_3d = false;
                 }
                 self.tool = t;
+                self.contour_grip = None;
                 self.group_mode = false;
                 self.brush_revision = None;
                 self.brush_preview.clear();
-                self.drag = None;
+                self.clear_drag();
                 self.wire = None;
                 self.draft.clear();
                 self.drawing = false;
@@ -2649,7 +2874,8 @@ impl State {
                     true,
                     None,
                 )?;
-                self.drag = None;
+                self.clear_drag();
+                self.contour_grip = None;
                 self.wire = None;
                 self.draft.clear();
                 self.prune(&e.doc.model);
@@ -2663,6 +2889,7 @@ impl State {
                 self.confirm_reload = false;
             }
             Action::Fit => {
+                self.clear_drag();
                 if space == Space::Vision && self.source.open {
                     self.source.fit(&e.doc.model, size);
                 } else {
@@ -2681,7 +2908,7 @@ impl State {
                 self.vision.album = false;
                 self.source.open = on;
                 self.source.data_ready = false;
-                self.drag = None;
+                self.clear_drag();
                 self.wire = None;
                 e.status = if on {
                     "Исходные данные · DWG · только чтение"
@@ -2987,7 +3214,7 @@ impl State {
                 }
                 self.tool = Tool::Pick;
                 self.group_mode = !self.group_mode;
-                self.drag = None;
+                self.clear_drag();
                 if self.group_mode
                     && self.group[space as usize].is_empty()
                     && let Some(Selection::Record(id)) = self.selected(space)
@@ -3117,7 +3344,12 @@ impl State {
                 )?;
                 e.status="Площадная спецификация обновлена; декоративные травинки не являются отдельными объектами".into();
             }
-            Action::Catalog(action) => self.edit_catalog(e, action, size)?,
+            Action::Catalog(action) => {
+                if matches!(action, CatalogEdit::Open(_)) {
+                    self.library.close();
+                }
+                self.edit_catalog(e, action, size)?;
+            }
             Action::DesignGraph(action) => self.edit_design(e, action, size)?,
             Action::EditPathWidth => self.open_editor(e, TextKind::PathWidthNumber),
             Action::EditPathLabel(id) => self.open_editor(e, TextKind::PathLabel(id)),
@@ -3284,7 +3516,8 @@ impl State {
             Action::AdjustPlant(f, delta) => self.adjust_plant(e, f, delta)?,
             Action::DetailView(on) => {
                 self.detail_3d = on;
-                self.drag = None;
+                self.cursor = None;
+                self.clear_drag();
                 if on && !self.navigation.is_free() {
                     self.detail_focus = self.choice_record(space);
                     self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
@@ -3308,7 +3541,7 @@ impl State {
                 self.navigation.reset();
                 self.detail_camera_preset = 0;
                 self.detail_3d = true;
-                self.drag = None;
+                self.clear_drag();
                 self.detail_focus = None;
                 self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
                 self.detail_distance = 1.;
@@ -3415,6 +3648,28 @@ impl State {
     fn plan_at(&self, p: &Project, space: Space, at: Vec2) -> Option<Selection> {
         let world = self.world(p, space, at);
         let aperture = 10. / f64::from(self.view(space).zoom);
+        for (id, record) in p.records().iter().rev() {
+            let points = match record {
+                Artifact::ConceptAsset { asset } if space == Space::Concept => {
+                    Some(asset.footprint())
+                }
+                Artifact::DetailedAsset { asset } if space == Space::Detail => {
+                    Some(asset.footprint())
+                }
+                _ => None,
+            };
+            if let Some(points) = points
+                && (spatial::contains_polygon(&points, world)
+                    || points
+                        .iter()
+                        .zip(points.iter().cycle().skip(1))
+                        .any(|(a, b)| {
+                            geometry::closest_on_segment(world, *a, *b).distance(world) < aperture
+                        }))
+            {
+                return Some(Selection::Record(*id));
+            }
+        }
         if space == Space::Detail {
             for (id, a) in p.records().iter().rev() {
                 if let Artifact::Plant { plant } = a
@@ -3516,11 +3771,488 @@ impl State {
         }
         Some(Selection::Geometry(geometry))
     }
+    pub(super) fn plan_contour(
+        &self,
+        model: &Project,
+        space: Space,
+    ) -> Option<(Selection, Contour)> {
+        if space == Space::Vision
+            || self.tool != Tool::Pick
+            || self.group_mode
+            || self.group[space as usize].len() > 1
+            || self.catalog.open
+            || self.guided.open
+            || self.design.open
+            || self.planting_open
+        {
+            return None;
+        }
+        let target = self.selected(space)?;
+        // Detail's concept ghosts are not actual detail geometry; never edit an
+        // independent concept boundary by mistake in the Detail workspace.
+        if space == Space::Detail
+            && matches!(target, Selection::Record(id) if matches!(model.record(id), Some(Artifact::Surface { .. })))
+        {
+            return None;
+        }
+        if space == Space::Concept
+            && matches!(target, Selection::Record(id) if matches!(model.record(id), Some(Artifact::Paving { .. } | Artifact::GroundCover { .. })))
+        {
+            return None;
+        }
+        Some((target, Contour::from_record(model, contour_id(target))?))
+    }
+    pub(super) fn valid_contour_preview(&self, geometry_id: EntityId) -> Option<&Shape> {
+        self.contour_drag
+            .as_ref()
+            .filter(|d| d.contour.geometry_id == geometry_id)?
+            .preview
+            .as_ref()
+    }
+    /// Ordered screen grips, culled into small screen buckets to keep dense
+    /// generated networks responsive while remaining precise at higher zoom.
+    /// The same list is used for hit-testing and drawing.
+    fn contour_world_grips(&self, model: &Project, space: Space) -> Vec<(Grip, Point2)> {
+        let Some((target, contour)) = self.plan_contour(model, space) else {
+            return Vec::new();
+        };
+        let mut points = contour.grips();
+        if let Some(d) = &self.contour_drag
+            && d.target == target
+        {
+            points.clear();
+            points.extend(d.points.iter().enumerate().map(|(index, &at)| {
+                (
+                    Grip {
+                        kind: GripKind::Vertex,
+                        index,
+                    },
+                    at,
+                )
+            }));
+            for edge in 0..d.points.len().saturating_sub(usize::from(!contour.closed)) {
+                let a = d.points[edge];
+                let b = d.points[(edge + 1) % d.points.len()];
+                points.push((
+                    Grip {
+                        kind: GripKind::Edge,
+                        index: edge,
+                    },
+                    a.offset((b.x - a.x) * 0.5, (b.y - a.y) * 0.5),
+                ));
+            }
+        }
+        if let Some((selected, grip)) = self.contour_grip
+            && selected == target
+            && let Some(i) = points.iter().position(|(g, _)| *g == grip)
+        {
+            points.swap(0, i);
+        }
+        points
+    }
+    pub(super) fn plan_grips(&self, model: &Project, space: Space) -> Vec<(Grip, Vec2)> {
+        if self.scene_visible(space) {
+            return Vec::new();
+        }
+        cull_grips(
+            self.contour_world_grips(model, space)
+                .into_iter()
+                .map(|(grip, point)| (grip, self.local_position(model, space, point))),
+        )
+    }
+    pub(super) fn scene_grips(
+        &self,
+        model: &Project,
+        space: Space,
+        projection: &DetailProjection,
+        viewport: Rect,
+    ) -> Vec<(Grip, Vec2)> {
+        if !self.scene_visible(space) {
+            return Vec::new();
+        }
+        cull_grips(
+            self.contour_world_grips(model, space)
+                .into_iter()
+                .filter_map(|(grip, point)| {
+                    scene_point(projection, viewport, point).map(|at| (grip, at))
+                }),
+        )
+    }
+    fn start_contour_drag(&mut self, e: &mut Editor, at: Vec2) -> bool {
+        let space = e.doc.active;
+        let Some((target, contour)) = self.plan_contour(&e.doc.model, space) else {
+            return false;
+        };
+        let Some((grip, _)) = self
+            .plan_grips(&e.doc.model, space)
+            .into_iter()
+            .map(|(g, p)| (g, p.distance(at)))
+            .filter(|(_, d)| *d <= 9.)
+            .min_by(|a, b| {
+                a.1.total_cmp(&b.1)
+                    .then_with(|| match (a.0.kind, b.0.kind) {
+                        (GripKind::Vertex, GripKind::Edge) => std::cmp::Ordering::Less,
+                        (GripKind::Edge, GripKind::Vertex) => std::cmp::Ordering::Greater,
+                        _ => a.0.index.cmp(&b.0.index),
+                    })
+            })
+        else {
+            return false;
+        };
+        self.begin_contour_drag(e, at, target, contour, grip);
+        true
+    }
+    fn begin_contour_drag(
+        &mut self,
+        e: &mut Editor,
+        at: Vec2,
+        target: Selection,
+        contour: Contour,
+        grip: Grip,
+    ) {
+        let space = e.doc.active;
+        self.contour_grip = Some((target, grip));
+        self.inspector_scroll = 0.;
+        self.drag = Some(Drag {
+            target,
+            start: at,
+            delta: Vec2::ZERO,
+            space,
+            vertex: (grip.kind == GripKind::Vertex).then_some(grip.index),
+        });
+        self.contour_drag = Some(ContourDrag {
+            target,
+            space,
+            grip,
+            start: at,
+            points: contour.points().to_vec(),
+            contour,
+            preview: None,
+            error: None,
+            snap: None,
+            edit: None,
+        });
+        e.status = if grip.kind == GripKind::Vertex {
+            "Перетащите вершину · Delete удаляет · точный ввод справа"
+        } else {
+            "Клик по плюсу вставляет вершину · перетаскивание сдвигает ребро"
+        }
+        .into();
+    }
+    fn update_contour_drag(&mut self, model: &Project, at: Vec2) {
+        let Some(mut d) = self.contour_drag.take() else {
+            return;
+        };
+        let delta = at - d.start;
+        d.error = None;
+        d.preview = None;
+        d.snap = None;
+        d.edit = None;
+        d.points = d.contour.points().to_vec();
+        if delta.length() >= 3. {
+            let shift = delta / self.view(d.space).zoom;
+            if let Some(base) = d.contour.grip_position(d.grip) {
+                let mut dest = base.offset(f64::from(shift.x), -f64::from(shift.y));
+                if self.snap_on {
+                    let hidden: std::collections::BTreeSet<_> = if d.space == Space::Concept {
+                        model
+                            .records()
+                            .iter()
+                            .filter_map(|(_, r)| match r {
+                                Artifact::Paving { paving } => Some(paving.boundary),
+                                Artifact::GroundCover { cover } => Some(cover.boundary),
+                                _ => None,
+                            })
+                            .collect()
+                    } else {
+                        Default::default()
+                    };
+                    if let Some(snap) = spatial::snap(
+                        model
+                            .shapes()
+                            .filter(|(id, _)| *id != d.contour.geometry_id && !hidden.contains(id)),
+                        dest,
+                        8. / f64::from(self.view(d.space).zoom),
+                    ) {
+                        dest = snap.at;
+                        d.snap = Some(dest);
+                    }
+                }
+                let edit = match d.grip.kind {
+                    GripKind::Vertex => ContourEdit::MoveVertex {
+                        index: d.grip.index,
+                        at: dest,
+                    },
+                    GripKind::Edge => ContourEdit::MoveEdge {
+                        edge: d.grip.index,
+                        delta: Point2::new(dest.x - base.x, dest.y - base.y),
+                    },
+                };
+                d.edit = Some(edit);
+                if let Ok(points) = d.contour.candidate_points(edit) {
+                    d.points = points;
+                }
+                match d.contour.candidate(edit) {
+                    Ok(shape) => d.preview = Some(shape),
+                    Err(error) => d.error = Some(error),
+                }
+            }
+        }
+        self.contour_drag = Some(d);
+    }
+    fn start_scene_contour(
+        &mut self,
+        e: &mut Editor,
+        projection: &DetailProjection,
+        viewport: Rect,
+        local: Vec2,
+    ) -> Option<SceneDrag> {
+        let space = e.doc.active;
+        let (target, contour) = self.plan_contour(&e.doc.model, space)?;
+        let grip = self
+            .scene_grips(&e.doc.model, space, projection, viewport)
+            .into_iter()
+            .map(|(g, p)| (g, p.distance(local)))
+            .filter(|(_, d)| *d <= 9.)
+            .min_by(|a, b| {
+                a.1.total_cmp(&b.1)
+                    .then_with(|| match (a.0.kind, b.0.kind) {
+                        (GripKind::Vertex, GripKind::Edge) => std::cmp::Ordering::Less,
+                        (GripKind::Edge, GripKind::Vertex) => std::cmp::Ordering::Greater,
+                        _ => a.0.index.cmp(&b.0.index),
+                    })
+            })?
+            .0;
+        let start = projection.ground(detail_uv(viewport, local)?)?;
+        // Do not drag a screen-overlapping grip on the far side of a ridge:
+        // the frozen ray must actually meet the selected grip's neighbourhood.
+        if start.distance(contour.grip_position(grip)?)
+            > ground_aperture(projection, viewport, local) * 1.5
+        {
+            return None;
+        }
+        let drag = SceneDrag {
+            projection: projection.clone(),
+            viewport,
+            id: contour.record_id,
+            start,
+            screen: local,
+            revision: e.doc.model.revision(),
+        };
+        self.begin_contour_drag(e, local, target, contour, grip);
+        Some(drag)
+    }
+    fn update_scene_contour(
+        &mut self,
+        model: &Project,
+        drag: &SceneDrag,
+        local: Vec2,
+        viewport: Rect,
+    ) {
+        let Some(mut d) = self.contour_drag.take() else {
+            return;
+        };
+        d.error = None;
+        d.preview = None;
+        d.snap = None;
+        d.edit = None;
+        d.points = d.contour.points().to_vec();
+        if local.distance(drag.screen) >= 3. {
+            let delta = drag.delta(local, viewport, model.revision());
+            if let (Some(delta), Some(base)) = (delta, d.contour.grip_position(d.grip)) {
+                let mut dest = base.offset(delta.x, delta.y);
+                if self.snap_on {
+                    let hidden: std::collections::BTreeSet<_> = if d.space == Space::Concept {
+                        model
+                            .records()
+                            .iter()
+                            .filter_map(|(_, r)| match r {
+                                Artifact::Paving { paving } => Some(paving.boundary),
+                                Artifact::GroundCover { cover } => Some(cover.boundary),
+                                _ => None,
+                            })
+                            .collect()
+                    } else {
+                        Default::default()
+                    };
+                    // World aperture derived from the actual ray footprint, with
+                    // a screen distance guard against grazing-angle jumps.
+                    let aperture = ground_aperture(&drag.projection, viewport, local);
+                    if let Some(snap) = spatial::snap(
+                        model
+                            .shapes()
+                            .filter(|(id, _)| *id != d.contour.geometry_id && !hidden.contains(id)),
+                        dest,
+                        aperture,
+                    ) && let (Some(a), Some(b)) = (
+                        scene_point(&drag.projection, viewport, dest),
+                        scene_point(&drag.projection, viewport, snap.at),
+                    ) && a.distance(b) <= 9.
+                    {
+                        dest = snap.at;
+                        d.snap = Some(dest);
+                    }
+                }
+                let edit = match d.grip.kind {
+                    GripKind::Vertex => ContourEdit::MoveVertex {
+                        index: d.grip.index,
+                        at: dest,
+                    },
+                    GripKind::Edge => ContourEdit::MoveEdge {
+                        edge: d.grip.index,
+                        delta: Point2::new(dest.x - base.x, dest.y - base.y),
+                    },
+                };
+                d.edit = Some(edit);
+                if let Ok(points) = d.contour.candidate_points(edit) {
+                    d.points = points;
+                }
+                match d.contour.candidate(edit).and_then(|shape| {
+                    if let Some(tin) = drag.projection.tin() {
+                        d.contour.validate_tin(&shape, tin)?;
+                    }
+                    Ok(shape)
+                }) {
+                    Ok(shape) => d.preview = Some(shape),
+                    Err(error) => d.error = Some(error),
+                }
+            } else {
+                d.error = Some("Указатель вне видимого рельефа или сцена изменилась".into());
+            }
+        }
+        self.contour_drag = Some(d);
+    }
+    pub(super) fn scene_draft_point(
+        &self,
+        model: &Project,
+        projection: &DetailProjection,
+        viewport: Rect,
+        local: Vec2,
+    ) -> Option<(Point2, bool)> {
+        let world = projection.ground(detail_uv(viewport, local)?)?;
+        if self.snap_on {
+            let hidden: std::collections::BTreeSet<_> = model
+                .records()
+                .iter()
+                .filter_map(|(_, r)| match r {
+                    Artifact::Paving { paving } => Some(paving.boundary),
+                    Artifact::GroundCover { cover } => Some(cover.boundary),
+                    _ => None,
+                })
+                .collect();
+            if let Some(snap) = spatial::snap(
+                model.shapes().filter(|(id, _)| !hidden.contains(id)),
+                world,
+                ground_aperture(projection, viewport, local),
+            ) && scene_point(projection, viewport, snap.at)
+                .is_some_and(|at| at.distance(local) <= 9.)
+            {
+                return Some((snap.at, true));
+            }
+        }
+        Some((world, false))
+    }
+    fn press_scene_draft(
+        &mut self,
+        e: &mut Editor,
+        projection: &DetailProjection,
+        viewport: Rect,
+        local: Vec2,
+    ) -> Result<(), String> {
+        let (point, _) = self
+            .scene_draft_point(&e.doc.model, projection, viewport, local)
+            .ok_or("Нет точки на видимом рельефе")?;
+        if self.draft.len() >= 4096 {
+            return Err("Слишком много вершин".into());
+        }
+        if self
+            .draft
+            .last()
+            .is_some_and(|last| last.distance(point) < geometry::TOLERANCE_M)
+        {
+            return Err("Выберите отличающуюся точку".into());
+        }
+        self.draft.push(point);
+        self.cursor = Some(local);
+        e.status = format!(
+            "{} вершин · Enter: закончить · Esc: отменить · камера свободна",
+            self.draft.len()
+        );
+        Ok(())
+    }
+    fn commit_contour(
+        &mut self,
+        e: &mut Editor,
+        contour: &Contour,
+        edit: ContourEdit,
+    ) -> Result<(), String> {
+        if self.scene_visible(e.doc.active)
+            && let Some(site) = e.doc.model.site()
+        {
+            let tin = site
+                .terrain
+                .build()
+                .map_err(|err| format!("Рельеф недоступен: {err}"))?;
+            contour.commit_on_tin(&mut e.doc.model, edit, &tin)?;
+        } else {
+            contour.commit(&mut e.doc.model, edit)?;
+        }
+        self.confirm_reload = false;
+        self.design.prune(&e.doc.model);
+        self.guided.prune(&e.doc.model);
+        self.proposal = None;
+        Ok(())
+    }
+    fn release_contour(&mut self, e: &mut Editor, at: Vec2) -> Result<(), String> {
+        self.update_contour_drag(&e.doc.model, at);
+        self.finish_contour_drag(e)
+    }
+    fn finish_contour_drag(&mut self, e: &mut Editor) -> Result<(), String> {
+        let d = self
+            .contour_drag
+            .take()
+            .ok_or("Нет перетаскивания контура")?;
+        self.drag = None;
+        if let Some(error) = d.error {
+            return Err(error);
+        }
+        if let Some(edit) = d.edit {
+            self.commit_contour(e, &d.contour, edit)?;
+            e.status = "Контур изменён · одна отменяемая команда".into();
+        } else if d.grip.kind == GripKind::Edge {
+            let at = d.contour.edge_midpoint(d.grip.index).ok_or("Нет ребра")?;
+            self.commit_contour(
+                e,
+                &d.contour,
+                ContourEdit::InsertAfter {
+                    edge: d.grip.index,
+                    at,
+                },
+            )?;
+            self.contour_grip = Some((
+                d.target,
+                Grip {
+                    kind: GripKind::Vertex,
+                    index: d.grip.index + 1,
+                },
+            ));
+            e.status = "Вершина добавлена · одна отменяемая команда".into();
+        } else {
+            e.status = "Выбрана вершина · точные координаты справа".into();
+        }
+        Ok(())
+    }
     pub fn press(&mut self, e: &mut Editor, at: Vec2) -> Result<(), String> {
         if self.editing.is_some() {
             return Err("Сначала примените или отмените редактирование".into());
         }
         let space = e.doc.active;
+        if self.library.armed.is_some() && space != Space::Vision {
+            let world = self.world(&e.doc.model, space, at);
+            if asset_editor::place(e, self, world, Vec2::ZERO)? {
+                return Ok(());
+            }
+        }
         if space == Space::Concept && self.guided.open {
             if self.guided.pick.is_some() {
                 if let Some(id) = self.pick_guided(&e.doc.model, at) {
@@ -3615,32 +4347,10 @@ impl State {
             if self.group_mode {
                 return self.toggle_group(e, at);
             }
-            if let Some(Selection::Record(id)) = self.selected(space)
-                && let Some((_, path)) = e.doc.model.concept_path(id)
-                && let Some(Shape::Polyline { vertices }) =
-                    e.doc.model.get(path.axis).map(|e| &e.shape)
-                && let Some((index, _)) = vertices
-                    .iter()
-                    .enumerate()
-                    .map(|(index, pt)| {
-                        (
-                            index,
-                            self.local_position(&e.doc.model, space, *pt).distance(at),
-                        )
-                    })
-                    .filter(|(_, d)| *d <= 9.)
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-            {
-                self.drag = Some(Drag {
-                    target: Selection::Record(id),
-                    start: at,
-                    delta: Vec2::ZERO,
-                    space,
-                    vertex: Some(index),
-                });
-                e.status = "Перемещайте вершину оси".into();
+            if self.start_contour_drag(e, at) {
                 return Ok(());
             }
+            self.contour_grip = None;
             let selected = self.plan_at(&e.doc.model, space, at);
             if selected.is_none_or(|target| !self.group[space as usize].contains(&target)) {
                 self.group[space as usize].clear();
@@ -3665,6 +4375,10 @@ impl State {
     pub fn motion(&mut self, e: &Editor, at: Vec2) {
         if let Some(d) = &mut self.drag {
             d.delta = at - d.start;
+        }
+        if self.contour_drag.is_some() {
+            self.update_contour_drag(&e.doc.model, at);
+            return;
         }
         if self.wire.is_some() || matches!(self.tool, Tool::Area | Tool::Mask | Tool::Path) {
             self.cursor = Some(at);
@@ -3706,6 +4420,30 @@ impl State {
         }
         let dx = f64::from(shift.x);
         let dy = -f64::from(shift.y);
+        if let Selection::Record(id) = d.target
+            && matches!(
+                e.doc.model.record(id),
+                Some(Artifact::ConceptAsset { .. } | Artifact::DetailedAsset { .. })
+            )
+        {
+            return self.move_detail_world(e, id, Point2::new(dx, dy));
+        }
+        if d.vertex.is_none() {
+            let id = match d.target {
+                Selection::Record(id) | Selection::Geometry(id) => id,
+            };
+            if let Some(contour) = Contour::from_record(&e.doc.model, id) {
+                self.commit_contour(
+                    e,
+                    &contour,
+                    ContourEdit::Translate {
+                        delta: Point2::new(dx, dy),
+                    },
+                )?;
+                e.status = "Контур перенесён · одна отменяемая команда".into();
+                return Ok(());
+            }
+        }
         if let Some(index) = d.vertex
             && let Selection::Record(id) = d.target
             && let Some((_, path)) = e.doc.model.concept_path(id)
@@ -3843,6 +4581,9 @@ impl State {
         Ok(())
     }
     pub fn release(&mut self, e: &mut Editor, at: Vec2) -> Result<(), String> {
+        if self.contour_drag.is_some() {
+            return self.release_contour(e, at);
+        }
         if let Some(from) = self.wire
             && self.tool != Tool::Connect
         {
@@ -4006,6 +4747,21 @@ impl State {
             return;
         }
         if key == KeyCode::Escape {
+            if self.library.armed.take().is_some() {
+                e.status = "Размещение отменено".into();
+                return;
+            }
+            if self.contour_drag.is_some() {
+                self.clear_drag();
+                e.status = "Изменение контура отменено".into();
+                return;
+            }
+            if self.contour_grip.take().is_some()
+                && self.plan_contour(&e.doc.model, e.doc.active).is_some()
+            {
+                e.status = "Свойства объекта".into();
+                return;
+            }
             if self.guided.open {
                 if self.guided.pick.take().is_some() {
                     return;
@@ -4109,6 +4865,14 @@ impl State {
                 KeyCode::KeyP if e.doc.active == Space::Concept => Some(Action::Tool(Tool::Path)),
                 KeyCode::KeyM if e.doc.active == Space::Concept => Some(Action::Tool(Tool::Mask)),
                 KeyCode::KeyS if e.doc.active == Space::Concept => Some(Action::Snap),
+                KeyCode::Delete | KeyCode::Backspace
+                    if self
+                        .contour_grip
+                        .is_some_and(|(_, grip)| grip.kind == GripKind::Vertex)
+                        && self.plan_contour(&e.doc.model, e.doc.active).is_some() =>
+                {
+                    Some(Action::ContourDelete)
+                }
                 KeyCode::Enter if self.tool == Tool::Brush => Some(Action::BrushApply),
                 KeyCode::Tab if e.doc.active == Space::Vision => Some(if shift {
                     Action::Previous
@@ -4128,7 +4892,7 @@ impl State {
                         || self.tool != Tool::Pick
                         || self.group_mode
                         || !self.group[e.doc.active as usize].is_empty();
-                    self.drag = None;
+                    self.clear_drag();
                     self.wire = None;
                     self.draft.clear();
                     self.drawing = false;
@@ -4152,6 +4916,12 @@ impl State {
         if let Some(a) = action {
             self.action(e, a, size);
         }
+    }
+}
+
+fn contour_id(selection: Selection) -> EntityId {
+    match selection {
+        Selection::Geometry(id) | Selection::Record(id) => id,
     }
 }
 
@@ -4207,6 +4977,43 @@ pub(super) fn scene_rect(state: &State, size: Vec2) -> Rect {
 fn detail_uv(rect: Rect, p: Vec2) -> Option<Vec2> {
     rect.contains(p).then(|| (p - rect.min) / rect.size())
 }
+fn cull_grips(points: impl Iterator<Item = (Grip, Vec2)>) -> Vec<(Grip, Vec2)> {
+    let mut occupied = std::collections::BTreeSet::new();
+    points
+        .filter(|(_, at)| {
+            at.is_finite()
+                && occupied.insert(((at.x / 14.).floor() as i32, (at.y / 14.).floor() as i32))
+        })
+        .collect()
+}
+pub(super) fn scene_point(
+    projection: &DetailProjection,
+    viewport: Rect,
+    point: Point2,
+) -> Option<Vec2> {
+    let uv = projection.project(point, 0.)?;
+    let at = viewport.min + uv * viewport.size();
+    viewport.contains(at).then_some(at)
+}
+fn ground_aperture(projection: &DetailProjection, viewport: Rect, at: Vec2) -> f64 {
+    let Some(base) = detail_uv(viewport, at).and_then(|uv| projection.ground(uv)) else {
+        return 0.;
+    };
+    [
+        Vec2::X * 8.,
+        Vec2::Y * 8.,
+        Vec2::NEG_X * 8.,
+        Vec2::NEG_Y * 8.,
+    ]
+    .into_iter()
+    .filter_map(|delta| {
+        detail_uv(viewport, at + delta)
+            .and_then(|uv| projection.ground(uv))
+            .map(|p| p.distance(base))
+    })
+    .fold(0.01_f64, f64::max)
+    .min(5.)
+}
 #[derive(Clone)]
 struct SceneDrag {
     projection: DetailProjection,
@@ -4233,6 +5040,7 @@ impl SceneDrag {
 struct InspectorContext {
     space: Space,
     selected: Option<Selection>,
+    contour_grip: Option<(Selection, Grip)>,
     tool: Tool,
     editing: Option<TextKind>,
     graph: (
@@ -4257,12 +5065,19 @@ struct InspectorContext {
     planting: bool,
     guided: (bool, guided_editor::Mode, Option<GuidedPick>),
     detail_3d: bool,
+    library: (
+        bool,
+        asset_editor::Category,
+        Option<asset_editor::Choice>,
+        bool,
+    ),
 }
 impl InspectorContext {
     fn of(s: &State, e: &Editor) -> Self {
         Self {
             space: e.doc.active,
             selected: s.selected(e.doc.active),
+            contour_grip: s.contour_grip,
             tool: s.tool,
             editing: s.editing.as_ref().map(|v| v.kind),
             graph: (
@@ -4287,6 +5102,12 @@ impl InspectorContext {
             planting: s.planting_open,
             guided: (s.guided.open, s.guided.mode(), s.guided.pick),
             detail_3d: s.detail_3d,
+            library: (
+                s.library.open,
+                s.library.category,
+                s.library.selected,
+                s.library.edit_card,
+            ),
         }
     }
 }
@@ -4363,7 +5184,7 @@ fn sync_layout(s: &mut State, pointer: &mut PointerState, size: Vec2) -> (Layout
         pointer.canvas_press = false;
         pointer.scene_drag = None;
         stop_camera_input(pointer);
-        s.drag = None;
+        s.clear_drag();
         s.design.drag = None;
         s.detail_preview_world = None;
         if s.drawing {
@@ -4531,6 +5352,7 @@ pub(super) fn input(
                         continue;
                     }
                     if pointer.scene_drag.take().is_some() {
+                        state.clear_drag();
                         state.detail_preview_world = None;
                         pointer.canvas_press = false;
                     }
@@ -4597,6 +5419,10 @@ pub(super) fn input(
                 }
                 if state.scene_visible(e.doc.active) {
                     if let Some(drag) = &pointer.scene_drag {
+                        if state.contour_drag.is_some() {
+                            state.update_scene_contour(&e.doc.model, drag, local, viewport);
+                            continue;
+                        }
                         state.detail_preview_world = drag
                             .delta(local, viewport, e.doc.model.revision())
                             .map(|d| (drag.id, d));
@@ -4605,6 +5431,11 @@ pub(super) fn input(
                     {
                         state.engage_camera(&projection);
                         state.navigation.pan(ev.position - prev);
+                    }
+                    if e.doc.active == Space::Concept
+                        && matches!(state.tool, Tool::Path | Tool::Area | Tool::Mask)
+                    {
+                        state.cursor = viewport.contains(local).then_some(local);
                     }
                     continue;
                 }
@@ -4701,7 +5532,10 @@ pub(super) fn input(
                     continue;
                 }
                 if matches!(ev.button, MouseButton::Right | MouseButton::Middle) {
-                    if pointer.scene_drag.is_none() && state.editing.is_none() {
+                    if pointer.scene_drag.is_none()
+                        && state.editing.is_none()
+                        && state.contour_drag.is_none()
+                    {
                         pointer.pan = ev.state.is_pressed()
                             && if e.doc.active == Space::Detail && state.detail_3d {
                                 viewport.contains(local)
@@ -4730,6 +5564,7 @@ pub(super) fn input(
                     {
                         pointer.canvas_press = false;
                         pointer.scene_drag = None;
+                        state.clear_drag();
                         pointer.scene_focus = false;
                         stop_camera_input(&mut pointer);
                         state.detail_preview_world = None;
@@ -4771,8 +5606,39 @@ pub(super) fn input(
                         pointer.scene_drag = None;
                         state.detail_preview_world = None;
                         if let Some(uv) = detail_uv(viewport, local) {
+                            if e.doc.active == Space::Concept
+                                && matches!(state.tool, Tool::Path | Tool::Area | Tool::Mask)
+                            {
+                                if let Err(error) =
+                                    state.press_scene_draft(&mut e, &projection, viewport, local)
+                                {
+                                    e.status = error;
+                                }
+                                continue;
+                            }
+                            if let Some(drag) =
+                                state.start_scene_contour(&mut e, &projection, viewport, local)
+                            {
+                                stop_camera_input(&mut pointer);
+                                pointer.scene_drag = Some(drag);
+                                pointer.canvas_press = true;
+                                continue;
+                            }
                             pointer.canvas_press = true;
                             let at = projection.ground(uv);
+                            if state.library.armed.is_some() {
+                                pointer.canvas_press = false;
+                                if let Some(world) = at {
+                                    if let Err(err) =
+                                        asset_editor::place(&mut e, &mut state, world, size)
+                                    {
+                                        e.status = err;
+                                    }
+                                } else {
+                                    e.status = "Выберите точку на поверхности участка".into();
+                                }
+                                continue;
+                            }
                             let object = projection.pick(uv, &e.doc.model, state.detail_age);
                             let id = if e.doc.active == Space::Concept {
                                 object
@@ -4786,6 +5652,15 @@ pub(super) fn input(
                                         Some(Artifact::GroundCover { cover }) => {
                                             Some(cover.source_surface)
                                         }
+                                        Some(Artifact::ConceptAsset { .. }) => Some(id),
+                                        Some(Artifact::DetailedAsset { asset }) => {
+                                            Some(asset.source_concept)
+                                        }
+                                        Some(
+                                            Artifact::Surface { .. }
+                                            | Artifact::Symbol { .. }
+                                            | Artifact::ConceptPath { .. },
+                                        ) => Some(id),
                                         _ => None,
                                     })
                                     .or_else(|| at.and_then(|p| picked_path(&e.doc.model, p)))
@@ -4796,14 +5671,18 @@ pub(super) fn input(
                                 let space = e.doc.active;
                                 state.choose(space, Some(Selection::Record(id)));
                                 state.group[space as usize].clear();
-                                if space == Space::Concept
+                                if (space == Space::Concept
+                                    && (!matches!(
+                                        e.doc.model.record(id),
+                                        Some(Artifact::ConceptAsset { .. })
+                                    ) || e.doc.model.asset_detail_for_concept(id).is_some()))
                                     || matches!(
                                         e.doc.model.record(id),
                                         Some(Artifact::ConceptPath { .. })
                                     )
                                 {
                                     pointer.canvas_press = false;
-                                    e.status="Объект общей сцены выбран · свойства справа · точный контур на плане".into();
+                                    e.status="Объект общей сцены выбран · белые ручки контура · свойства справа".into();
                                     continue;
                                 }
                                 if matches!(
@@ -4811,7 +5690,7 @@ pub(super) fn input(
                                     Some(Artifact::GroundCover { .. })
                                 ) {
                                     pointer.canvas_press = false;
-                                    e.status="Почвопокровная область выбрана · свойства справа, контур на плане".into();
+                                    e.status="Почвопокровная область выбрана · белые ручки контура · свойства справа".into();
                                     continue;
                                 }
                                 if let Some(start) = projection.ground(uv) {
@@ -4877,6 +5756,15 @@ pub(super) fn input(
                     if state.scene_visible(e.doc.active) {
                         pointer.canvas_press = false;
                         state.detail_preview_world = None;
+                        if state.contour_drag.is_some()
+                            && let Some(drag) = pointer.scene_drag.take()
+                        {
+                            state.update_scene_contour(&e.doc.model, &drag, local, viewport);
+                            if let Err(error) = state.finish_contour_drag(&mut e) {
+                                e.status = error;
+                            }
+                            continue;
+                        }
                         if let Some(drag) = pointer.scene_drag.take()
                             && let Some(delta) = drag.delta(local, viewport, e.doc.model.revision())
                             && let Err(err) = state.move_detail_world(&mut e, drag.id, delta)
@@ -4922,14 +5810,14 @@ pub(super) fn input(
                             pointer.pan = false;
                             pointer.canvas_press = false;
                             pointer.scene_drag = None;
-                            state.drag = None;
+                            state.clear_drag();
                             state.design.drag = None;
                             state.detail_preview_world = None;
                         }
                     }
                     continue;
                 }
-                if state.editing.is_some() {
+                if state.editing.is_some() || state.contour_drag.is_some() {
                     continue;
                 }
                 if let Some(cursor) = pointer.cursor.or_else(|| w.cursor_position())
@@ -5012,7 +5900,7 @@ pub(super) fn input(
                 pointer.canvas_press = false;
                 pointer.scene_drag = None;
                 state.detail_preview_world = None;
-                state.drag = None;
+                state.clear_drag();
                 state.design.drag = None;
                 state.wire = None;
                 if state.drawing {
@@ -6668,6 +7556,77 @@ mod tests {
         s.tool = Tool::Path;
         sync_inspector(&mut s, &e, &mut p);
         assert_eq!(s.inspector_scroll, 0.);
+    }
+    #[test]
+    fn scene_draft_tools_do_not_switch_to_plan_and_keep_native_points() {
+        let size = Vec2::new(900., 660.);
+        let (mut e, mut s) = (editor(), State::default());
+        s.shared_scene = true;
+        s.apply(&mut e, Action::Tab(Space::Concept), size).unwrap();
+        s.apply(&mut e, Action::DetailView(true), size).unwrap();
+        s.apply(&mut e, Action::Tool(Tool::Path), size).unwrap();
+        assert!(s.scene_visible(Space::Concept));
+        s.draft = vec![Point2::new(1., 2.), Point2::new(9., 2.)];
+        s.apply(&mut e, Action::DetailView(false), size).unwrap();
+        assert_eq!(s.draft.len(), 2);
+        s.apply(&mut e, Action::DetailView(true), size).unwrap();
+        assert_eq!(s.draft.len(), 2);
+        let token = e.doc.model.history_token();
+        s.apply(&mut e, Action::Finish, size).unwrap();
+        assert!(s.scene_visible(Space::Concept));
+        assert_ne!(e.doc.model.history_token(), token);
+        let id = s.choice_record(Space::Concept).unwrap();
+        assert_eq!(
+            e.doc.model.path_design(id).unwrap().axis,
+            vec![Point2::new(1., 2.), Point2::new(9., 2.)]
+        );
+        assert!(s.plan_contour(&e.doc.model, Space::Concept).is_some());
+    }
+    #[test]
+    fn native_contour_midpoint_insert_delete_and_precise_edit() {
+        let size = Vec2::new(900., 660.);
+        let (mut e, mut s) = (editor(), State::default());
+        s.apply(&mut e, Action::Tab(Space::Concept), size).unwrap();
+        let id = e
+            .doc
+            .model
+            .add_concept_path(project::ConceptPathDraft {
+                points: vec![Point2::new(0., 0.), Point2::new(10., 0.)],
+                width_m: 2.,
+                label: "Дорожка".into(),
+            })
+            .unwrap()
+            .id;
+        s.choose(Space::Concept, Some(Selection::Record(id)));
+        let click = s.local_position(&e.doc.model, Space::Concept, Point2::new(5., 0.));
+        let history = e.doc.model.history_token();
+        s.press(&mut e, click).unwrap();
+        assert_eq!(e.doc.model.history_token(), history);
+        s.release(&mut e, click).unwrap();
+        assert_eq!(
+            e.doc.model.path_design(id).unwrap().axis,
+            vec![
+                Point2::new(0., 0.),
+                Point2::new(5., 0.),
+                Point2::new(10., 0.)
+            ]
+        );
+        s.apply(&mut e, Action::ContourCoordinates, size).unwrap();
+        s.editing.as_mut().unwrap().buffer = "@0;2".into();
+        s.apply(&mut e, Action::ApplyText, size).unwrap();
+        assert_eq!(
+            e.doc.model.path_design(id).unwrap().axis[1],
+            Point2::new(5., 2.)
+        );
+        s.apply(&mut e, Action::ContourDelete, size).unwrap();
+        assert_eq!(e.doc.model.path_design(id).unwrap().axis.len(), 2);
+        s.apply(&mut e, Action::Undo, size).unwrap();
+        assert_eq!(
+            e.doc.model.path_design(id).unwrap().axis[1],
+            Point2::new(5., 2.)
+        );
+        s.apply(&mut e, Action::Redo, size).unwrap();
+        assert_eq!(e.doc.model.path_design(id).unwrap().axis.len(), 2);
     }
     #[test]
     fn native_closed_path_seam_vertex_move_preserves_closure() {

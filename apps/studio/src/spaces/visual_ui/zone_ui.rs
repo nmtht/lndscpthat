@@ -16,6 +16,20 @@ pub(super) fn kind_label(kind: ZoneKind) -> &'static str {
     }
 }
 
+/// Semantic plan colors are an overlay; never overwrite the authored tint or construction.
+pub(super) fn kind_color(kind: ZoneKind) -> Color {
+    let (r, g, b) = match kind {
+        ZoneKind::Activity => (0.79, 0.44, 0.25),
+        ZoneKind::Recreation => (0.35, 0.55, 0.73),
+        ZoneKind::Circulation => (0.68, 0.65, 0.53),
+        ZoneKind::Planting => (0.30, 0.57, 0.34),
+        ZoneKind::Service => (0.62, 0.43, 0.55),
+        ZoneKind::Mixed => (0.65, 0.54, 0.36),
+        ZoneKind::Custom => (0.45, 0.49, 0.55),
+    };
+    Color::srgba(r, g, b, 0.78)
+}
+
 /// Append to the selected Concept surface inspector; returns the end y for
 /// subsequent construction/tint controls in its existing scroll container.
 pub(super) fn inspector(

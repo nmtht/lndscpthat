@@ -213,6 +213,7 @@ impl GeneratedRecord {
                 Artifact::Paving{paving}=>paving.source_surface==self.object_id,
                 Artifact::GroundCover{cover}=>cover.source_surface==self.object_id,
                 Artifact::Symbol{symbol}=>symbol.generation.as_ref().is_some_and(|g|g.mask==self.object_id),
+                Artifact::ConceptAsset{asset}=>asset.zone==Some(self.object_id),
                 _=>false,
             }) || p.design_graph().nodes.iter().any(|n|matches!(&n.kind,GraphNodeKind::Contour{surface:Some(id)}if *id==self.object_id)),
             GeneratedToken::Path{..} | GeneratedToken::FlowPath{..}=>p.design_graph().nodes.iter().any(|n|matches!(&n.kind,GraphNodeKind::Axis{path:Some(id)}if *id==self.object_id||Some(*id)==self.boundary_id)),

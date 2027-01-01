@@ -18,6 +18,9 @@ pub enum Artifact {
     MaterialCatalog { entry: MaterialCatalogEntry },
     PavingCatalog { entry: PavingCatalogEntry },
     CatalogBinding { binding: CatalogBinding },
+    AssetCatalog { entry: AssetCatalogEntry },
+    ConceptAsset { asset: ConceptAsset },
+    DetailedAsset { asset: DetailedAsset },
 }
 
 impl Artifact {
@@ -44,6 +47,9 @@ impl Artifact {
             Self::MaterialCatalog { entry } => entry.revision > 0 && entry.profile.valid(),
             Self::PavingCatalog { entry } => entry.revision > 0 && entry.profile.valid_in(file),
             Self::CatalogBinding { binding } => binding.valid(file),
+            Self::AssetCatalog { entry } => entry.valid(),
+            Self::ConceptAsset { asset } => asset.valid(file),
+            Self::DetailedAsset { asset } => asset.valid(file),
         }
     }
     pub(super) fn requires_v6(&self) -> bool {
@@ -51,6 +57,12 @@ impl Artifact {
             self,
             Self::Symbol { .. } | Self::Plant { .. } | Self::Surface { .. } | Self::Paving { .. }
         )
+    }
+    fn requires_v15(&self) -> bool {
+        matches!(
+            self,
+            Self::AssetCatalog { .. } | Self::ConceptAsset { .. } | Self::DetailedAsset { .. }
+        ) || matches!(self, Self::Surface { surface } if surface.functional.is_some())
     }
     /// A geometry edit may not invalidate the kind of boundary referenced by a semantic surface.
     pub(super) fn accepts_geometry(&self, id: EntityId, shape: Option<&Shape>) -> bool {
@@ -110,6 +122,12 @@ impl Artifact {
             }
             (Self::PavingCatalog { entry: a }, Self::PavingCatalog { entry: b }) => {
                 a.revision.checked_add(1) == Some(b.revision)
+            }
+            (Self::AssetCatalog { entry: a }, Self::AssetCatalog { entry: b }) => {
+                a.revision.checked_add(1) == Some(b.revision)
+            }
+            (Self::DetailedAsset { asset: a }, Self::DetailedAsset { asset: b }) => {
+                a.source_concept == b.source_concept
             }
             (Self::CatalogBinding { binding: a }, Self::CatalogBinding { binding: b }) => {
                 a.object_id == b.object_id
@@ -173,8 +191,13 @@ impl ProjectFile {
     }
     pub(super) fn needs_v15(&self) -> bool {
         !self.vision.media.is_empty()
-            || self.records.iter().any(|(_, a)| matches!(a, Artifact::Surface { surface } if surface.functional.is_some()))
-            || self.design_graph.generated.iter().flat_map(|r| &r.expected).any(|(_, a)| matches!(a, Artifact::Surface { surface } if surface.functional.is_some()))
+            || self.records.iter().any(|(_, a)| a.requires_v15())
+            || self
+                .design_graph
+                .generated
+                .iter()
+                .flat_map(|r| &r.expected)
+                .any(|(_, a)| a.requires_v15())
     }
     // Preserve older wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
@@ -234,6 +257,10 @@ impl ProjectFile {
             .iter()
             .any(|(_, a)| matches!(a,Artifact::ConceptPath{path} if !path_axes.insert(path.axis)))
         {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        let mut detailed_assets = std::collections::BTreeSet::new();
+        if self.records.iter().any(|(_, a)| matches!(a, Artifact::DetailedAsset { asset } if !detailed_assets.insert(asset.source_concept))) {
             return Err(ProjectError::InvalidMetadata);
         }
         let mut bound = std::collections::BTreeSet::new();
@@ -463,6 +490,8 @@ impl Project {
         if matches!(&item, Artifact::PlantCatalog{entry} if entry.revision != 1)
             || matches!(&item, Artifact::MaterialCatalog{entry} if entry.revision != 1)
             || matches!(&item, Artifact::PavingCatalog{entry} if entry.revision != 1)
+            || matches!(&item, Artifact::AssetCatalog{entry} if entry.revision != 1)
+            || matches!(&item, Artifact::DetailedAsset{asset: candidate} if self.records().iter().any(|(_, a)| matches!(a, Artifact::DetailedAsset{asset} if asset.source_concept == candidate.source_concept)))
             || matches!(&item, Artifact::CatalogBinding{binding} if self.catalog_binding(binding.object_id).is_some())
         {
             return Err(ProjectError::InvalidMetadata);
@@ -505,6 +534,69 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn asset_low_level_identity_and_duplicate_import_guards() {
+        let mut p = Project::new(
+            Crs::Local {
+                name: "Assets".into(),
+            },
+            Point2::default(),
+        )
+        .unwrap();
+        let old = p.to_json().unwrap();
+        assert!(
+            p.execute(Command::Append(Artifact::AssetCatalog {
+                entry: AssetCatalogEntry {
+                    revision: 2,
+                    profile: AssetProfile::bench()
+                }
+            }))
+            .is_err()
+        );
+        assert_eq!(p.to_json().unwrap(), old);
+        let cat = p.create_asset_catalog(AssetProfile::bench()).unwrap().id;
+        let a = p
+            .place_concept_asset(cat, Point2::new(1., 2.), 0., None, None)
+            .unwrap()
+            .id;
+        let b = p
+            .place_concept_asset(cat, Point2::new(3., 4.), 0., None, None)
+            .unwrap()
+            .id;
+        let detail = p.detail_asset(a).unwrap().id;
+        let saved = p.to_json().unwrap();
+        let mut other_source = p.detailed_asset(detail).unwrap().clone();
+        other_source.source_concept = b;
+        assert!(
+            p.execute(Command::ReplaceRecord {
+                id: detail,
+                item: Artifact::DetailedAsset {
+                    asset: other_source
+                }
+            })
+            .is_err()
+        );
+        assert_eq!(p.to_json().unwrap(), saved);
+        let mut wire: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let duplicate = wire["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r[0] == detail)
+            .unwrap()[1]
+            .clone();
+        let id = wire["next_id"].as_u64().unwrap();
+        wire["next_id"] = (id + 1).into();
+        wire["records"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!([id, duplicate]));
+        assert!(Project::from_json(&wire.to_string()).is_err());
+        assert_eq!(
+            Project::from_json(&saved).unwrap().to_json().unwrap(),
+            saved
+        );
+    }
     #[test]
     fn shared_ids_links_and_history() {
         let mut p = Project::new(

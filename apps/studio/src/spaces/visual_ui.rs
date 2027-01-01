@@ -1,4 +1,5 @@
 //! Native graphical workspace presentation. Each workspace renders its own scene and inspector.
+mod asset_library_ui;
 mod catalog_ui;
 mod design_graph_ui;
 mod guided_ui;
@@ -9,6 +10,7 @@ mod project_ui;
 use super::{
     Editor, Space,
     concept_pattern::{self, Pattern},
+    contour_edit::{Grip, GripKind},
     detail_scene::DetailImage,
     paving_edit::{self, Edit as PavingEdit, Field as PavingField, Page as PavingPage},
     source_workspace::{self, CoordinatesChoice},
@@ -643,6 +645,20 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ),
         ],
     };
+    if e.native
+        && matches!(e.doc.active, Space::Concept | Space::Detail)
+        && !s.guided.open
+        && !s.design.open
+    {
+        tools.insert(
+            1,
+            (
+                "Библиотека",
+                Action::Library(super::asset_editor::Edit::Open),
+                s.library.open,
+            ),
+        );
+    }
     if !s.shared_scene && e.doc.active == Space::Concept {
         tools.retain(|(_, a, _)| !matches!(a, Action::DetailView(_) | Action::Guided(_)));
     }
@@ -1711,6 +1727,7 @@ fn draw_plan(
         let chosen = s.is_selected(space, target);
         let color = if chosen { AMBER } else { TEAL };
         let project = |q| s.local_position(model, space, s.preview_world(q, target, space));
+        let shape = s.valid_contour_preview(id).unwrap_or(shape);
         match shape {
             Shape::Point { at } => {
                 let q = project(*at);
@@ -1723,6 +1740,11 @@ fn draw_plan(
                         Some(Artifact::Surface { surface }) => {
                             if space == Space::Detail {
                                 Color::srgba(0.38, 0.52, 0.39, 0.12)
+                            } else if e.native
+                                && !s.zone_style
+                                && let Some(zone) = &surface.functional
+                            {
+                                zone_ui::kind_color(zone.kind)
                             } else if flow_zones.contains(&r) {
                                 rgb(surface.tint, 1.)
                             } else {
@@ -1758,6 +1780,42 @@ fn draw_plan(
                     }
                 }
                 p.outline(parent, &points, true, if chosen { 3. } else { 1.8 }, color);
+                if e.native
+                    && space == Space::Concept
+                    && !s.zone_style
+                    && let Selection::Record(r) = target
+                    && let Some(Artifact::Surface { surface }) = model.record(r)
+                    && let Some(zone) = &surface.functional
+                    && let Some(area) = shape.area()
+                    && (chosen || area * f64::from(v.zoom).powi(2) > 14000.)
+                    && let Ok(triangles) = geometry::triangulate(vertices)
+                    && let Some(tri) = triangles.as_chunks::<3>().0.iter().max_by(|a, b| {
+                        let area = |t: &[usize; 3]| {
+                            geometry::polygon_area(&[
+                                vertices[t[0]],
+                                vertices[t[1]],
+                                vertices[t[2]],
+                            ])
+                            .abs()
+                        };
+                        area(a).total_cmp(&area(b))
+                    })
+                {
+                    // A largest valid triangle centroid lies inside concave contours.
+                    let a = points[tri[0]];
+                    let b = points[tri[1]];
+                    let c = points[tri[2]];
+                    let center = (a + b + c) / 3.;
+                    let name = short(&zone.name, 22);
+                    let width = (name.chars().count() as f32 * 7.0 + 20.).clamp(80., 180.);
+                    let tag = p.panel(
+                        parent,
+                        bounds(center.x - width * 0.5, center.y - 13., width, 26.),
+                        Color::srgba(0.06, 0.06, 0.06, 0.78),
+                        true,
+                    );
+                    p.text(tag, 7., 4., width - 14., 22., name, 12., LIGHT);
+                }
             }
             _ => {
                 if let Ok(points) = shape.contour(0.05) {
@@ -1768,7 +1826,10 @@ fn draw_plan(
         }
     }
     for (id, path) in model.concept_paths() {
-        let Some(Shape::Polyline { vertices }) = model.get(path.axis).map(|e| &e.shape) else {
+        let Some(Shape::Polyline { vertices }) = s
+            .valid_contour_preview(path.axis)
+            .or_else(|| model.get(path.axis).map(|e| &e.shape))
+        else {
             continue;
         };
         let chosen = s.is_selected(space, Selection::Record(id));
@@ -1819,11 +1880,60 @@ fn draw_plan(
                 );
             }
         }
-        if chosen {
-            for pt in points {
-                if Rect::from_corners(Vec2::ZERO, size).contains(pt) {
-                    p.circle(parent, pt, 5., PANEL, LIGHT, 2.);
-                }
+    }
+    for (id, record) in model.records() {
+        let (footprint, position, name) = match record {
+            Artifact::ConceptAsset { asset } if space == Space::Concept => (
+                asset.footprint(),
+                asset.position,
+                model
+                    .asset_catalog(asset.catalog_id)
+                    .map_or("МАФ", |e| e.profile.name.as_str()),
+            ),
+            Artifact::DetailedAsset { asset } if space == Space::Detail => (
+                asset.footprint(),
+                asset.position,
+                asset.snapshot.name.as_str(),
+            ),
+            _ => continue,
+        };
+        let target = Selection::Record(*id);
+        let pts = footprint
+            .iter()
+            .map(|&q| s.local_position(model, space, s.preview_world(q, target, space)))
+            .collect::<Vec<_>>();
+        if pts.len() == 4 {
+            p.fill_polygon(parent, &pts, size, Color::srgba(0.60, 0.62, 0.67, 0.48));
+            p.outline(
+                parent,
+                &pts,
+                true,
+                if s.is_selected(space, target) {
+                    2.5
+                } else {
+                    1.5
+                },
+                if s.is_selected(space, target) {
+                    AMBER
+                } else {
+                    LIGHT
+                },
+            );
+            let c = s.local_position(model, space, s.preview_world(position, target, space));
+            p.circle(parent, c, 2., LIGHT, LIGHT, 0.);
+            if pts[0].distance(pts[1]).max(pts[0].distance(pts[3])) > 50.
+                || s.is_selected(space, target)
+            {
+                p.text(
+                    parent,
+                    c.x + 5.,
+                    c.y + 5.,
+                    120.,
+                    24.,
+                    short(name, 16),
+                    12.,
+                    LIGHT,
+                );
             }
         }
     }
@@ -2048,6 +2158,67 @@ fn draw_plan(
             p.circle(parent, q, 3., AMBER, LIGHT, 1.);
         }
     }
+    if s.library.armed.is_some()
+        && let Some(cursor) = s.cursor
+    {
+        p.circle(parent, cursor, 11., Color::NONE, LIGHT, 1.5);
+        p.line(
+            parent,
+            cursor - Vec2::X * 16.,
+            cursor + Vec2::X * 16.,
+            1.,
+            LIGHT,
+        );
+        p.line(
+            parent,
+            cursor - Vec2::Y * 16.,
+            cursor + Vec2::Y * 16.,
+            1.,
+            LIGHT,
+        );
+    }
+    let invalid = Color::srgb(0.96, 0.27, 0.28);
+    if let Some(d) = &s.contour_drag {
+        if d.error.is_some() {
+            let points = d
+                .points
+                .iter()
+                .map(|pt| s.local_position(model, space, *pt))
+                .collect::<Vec<_>>();
+            p.outline(parent, &points, d.contour.closed, 2.8, invalid);
+        }
+        if let Some(world) = d.snap {
+            let at = s.local_position(model, space, world);
+            p.circle(parent, at, 9., Color::srgba(0., 0., 0., 0.), LIGHT, 1.6);
+            p.line(parent, at - Vec2::X * 12., at + Vec2::X * 12., 1., LIGHT);
+            p.line(parent, at - Vec2::Y * 12., at + Vec2::Y * 12., 1., LIGHT);
+        }
+    }
+    if let Some((target, _)) = s.plan_contour(model, space) {
+        for (grip, at) in s.plan_grips(model, space) {
+            if !Rect::from_corners(Vec2::ZERO, size).contains(at) {
+                continue;
+            }
+            let chosen = s.contour_grip == Some((target, grip));
+            let color = if s.contour_drag.as_ref().is_some_and(|d| d.error.is_some()) {
+                invalid
+            } else {
+                LIGHT
+            };
+            let fill = if chosen { color } else { PANEL };
+            match grip.kind {
+                GripKind::Vertex => {
+                    p.circle(parent, at, if chosen { 7. } else { 5. }, fill, color, 1.8);
+                }
+                GripKind::Edge => {
+                    let ink = if chosen { PANEL } else { color };
+                    p.circle(parent, at, 6.2, fill, color, 1.4);
+                    p.line(parent, at - Vec2::X * 3.5, at + Vec2::X * 3.5, 1.6, ink);
+                    p.line(parent, at - Vec2::Y * 3.5, at + Vec2::Y * 3.5, 1.6, ink);
+                }
+            }
+        }
+    }
     let scale = if v.zoom >= 12. { 5. } else { 10. };
     let x = 18.;
     let y = size.y - 24.;
@@ -2096,6 +2267,7 @@ fn vision_inspector(
             TextKind::SourceAlignment(..) => "Совмещение DWG",
             TextKind::ScheduleExport => "Путь ведомости",
             TextKind::PathWidthNumber => "Ширина дорожки",
+            TextKind::ContourCoordinate(..) => "Координаты контура",
             TextKind::PathLabel(..) => "Название дорожки",
             TextKind::PlantText(..) => "Свойства растения",
             TextKind::CatalogField(..) => "Свойства карточки",
@@ -2104,6 +2276,9 @@ fn vision_inspector(
             TextKind::VisionMediaPath(_) => "Путь к фото PNG/JPEG",
             TextKind::ZoneName(_) => "Название функциональной зоны",
             TextKind::ZoneDescription(_) => "Описание назначения",
+            TextKind::LibrarySearch => "Поиск в библиотеке",
+            TextKind::AssetField(_, field) => field.label(),
+            TextKind::AssetInstanceSize(_, _) => "Размер экземпляра (м, см, мм)",
         };
         label(p, parent, w, 43., title);
         let box_h = (h - 210.).clamp(130., 310.);
@@ -2669,6 +2844,10 @@ fn paving_inspector(
 fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32, _h: f32) {
     let space = e.doc.active;
     let m = &e.doc.model;
+    if s.library.open {
+        asset_library_ui::panel(p, parent, e, s, w);
+        return;
+    }
     if s.catalog.open {
         catalog_ui::panel(p, parent, e, s, w);
         return;
@@ -2679,13 +2858,32 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
         10.,
         78.,
         30.,
-        "Каталог",
-        Action::Catalog(super::catalog_editor::Edit::Open(catalog_ui::default_kind(
-            e, s,
-        ))),
+        if e.native {
+            "Библиотека"
+        } else {
+            "Каталог"
+        },
+        if e.native {
+            Action::Library(super::asset_editor::Edit::Open)
+        } else {
+            Action::Catalog(super::catalog_editor::Edit::Open(catalog_ui::default_kind(
+                e, s,
+            )))
+        },
         false,
     );
     let selected = s.choice_record(space).and_then(|id| m.record(id));
+    if let Some(id) = s.choice_record(space)
+        && matches!(
+            selected,
+            Some(Artifact::ConceptAsset { .. } | Artifact::DetailedAsset { .. })
+        )
+    {
+        p.text(parent, 14., 12., w - 112., 30., "МАФ", 20., LIGHT);
+        asset_library_ui::instance(p, parent, e, s, w, 50., id);
+        return;
+    }
+
     let heading = if space == Space::Concept && s.tool != Tool::Pick {
         match s.tool {
             Tool::Tree => "Деревья",
@@ -2706,6 +2904,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             Some(Artifact::Plant { .. }) => "Растение",
             Some(Artifact::Paving { .. }) => "Покрытие",
             Some(Artifact::GroundCover { .. }) => "Почвопокровные",
+            Some(Artifact::ConceptAsset { .. } | Artifact::DetailedAsset { .. }) => "МАФ",
             _ => {
                 if space == Space::Concept {
                     "Замысел"
@@ -2762,10 +2961,12 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                 | TextKind::PlantText(..)
                 | TextKind::ZoneName(_)
                 | TextKind::ZoneDescription(_)
+                | TextKind::ContourCoordinate(..)
         )
     {
         let title = match edit.kind {
             TextKind::PathWidthNumber => "Ширина (м, см, мм)",
+            TextKind::ContourCoordinate(..) => "X;Y, м · @dx;dy",
             TextKind::PathLabel(..) => "Название дорожки",
             TextKind::PlantText(_, 0) => "Вид растения",
             TextKind::PlantText(_, 1) => "Сорт (необязательно)",
@@ -2787,6 +2988,82 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
         );
         full(p, parent, w, 200., "Применить", Action::ApplyText);
         full(p, parent, w, 242., "Отмена", Action::CancelText);
+        return;
+    }
+    if let Some((target, grip)) = s.contour_grip
+        && let Some((current, contour)) = s.plan_contour(m, space)
+        && target == current
+        && let Some(at) = contour.grip_position(grip)
+    {
+        label(
+            p,
+            parent,
+            w,
+            52.,
+            format!(
+                "{} №{}",
+                if grip.kind == GripKind::Vertex {
+                    "Вершина"
+                } else {
+                    "Ребро"
+                },
+                grip.index + 1
+            ),
+        );
+        label(p, parent, w, 82., format!("X {:.3} м", at.x));
+        label(p, parent, w, 104., format!("Y {:.3} м", at.y));
+        full(
+            p,
+            parent,
+            w,
+            136.,
+            "Координаты…",
+            Action::ContourCoordinates,
+        );
+        if grip.kind == GripKind::Vertex {
+            full(
+                p,
+                parent,
+                w,
+                178.,
+                "Удалить вершину · Del",
+                Action::ContourDelete,
+            );
+        } else {
+            full(
+                p,
+                parent,
+                w,
+                178.,
+                "Вставить вершину",
+                Action::ContourInsert,
+            );
+        }
+        full(
+            p,
+            parent,
+            w,
+            220.,
+            if s.snap_on {
+                "Привязки: вкл."
+            } else {
+                "Привязки: выкл."
+            },
+            Action::Snap,
+        );
+        full(
+            p,
+            parent,
+            w,
+            262.,
+            "← Свойства объекта",
+            Action::ContourBack,
+        );
+        let error = s
+            .contour_drag
+            .as_ref()
+            .and_then(|drag| drag.error.as_deref());
+        p.text(parent, 14., 314., w - 28., 120., error.unwrap_or("Тяните вершину или ребро. Клик по плюсу вставляет вершину. Esc отменяет перенос. X;Y — точные координаты, @dx;dy — смещение (м)."), 13., if error.is_some() { Color::srgb(0.96, 0.27, 0.28) } else { MUTE });
         return;
     }
     if space == Space::Concept && s.tool == Tool::Brush {
@@ -3422,7 +3699,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     Action::PathWidth(0.5),
                     false,
                 );
-                p.text(parent,14.,276.,w-28.,90.,"Перетащите ось целиком или отдельную белую вершину. Ручные изменения защищаются от пересчёта графа.",14.,MUTE);
+                p.text(parent,14.,276.,w-28.,90.,"Тяните белые вершины или рёбра. Клик по плюсу добавляет вершину. Ручные изменения защищены от пересчёта графа.",14.,MUTE);
                 p.text(
                     parent,
                     14.,
@@ -3453,7 +3730,10 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     48.,
                     w - 28.,
                     45.,
-                    ru_symbol(&surface.label).to_owned(),
+                    surface.functional.as_ref().map_or_else(
+                        || ru_symbol(&surface.label).to_owned(),
+                        |zone| zone.name.clone(),
+                    ),
                     22.,
                     LIGHT,
                 );
@@ -3888,7 +4168,11 @@ fn draw_detail_preview(
             5.,
             hint_w - 16.,
             22.,
-            if s.navigation.is_free() {
+            if matches!(s.tool, Tool::Path | Tool::Area | Tool::Mask) {
+                "ЛКМ: точка · Enter: готово · Esc: отмена · ПКМ/WASD: камера"
+            } else if s.contour_grip.is_some() {
+                "Тяните ручку · + вставить · ПКМ/WASD: камера · Esc: отмена"
+            } else if s.navigation.is_free() {
                 "Свободная камера · ПКМ обзор · WASD/QE · СКМ панорама · F фокус"
             } else {
                 "ПКМ обзор · WASD/QE движение · СКМ панорама · F фокус"
@@ -4115,6 +4399,159 @@ fn draw_command_palette(p: &mut Painter, root: Entity, e: &Editor, s: &State, si
     );
 }
 
+// The screen-projected native contour overlay is isolated from the expensive
+// workspace UI rebuild. Moving the camera updates just these few glyphs.
+#[derive(Clone, PartialEq)]
+pub(super) struct SceneOverlayKey {
+    frame: Rect,
+    grips: Vec<(Grip, Vec2)>,
+    selected: Option<Grip>,
+    segments: Vec<(Vec2, Vec2)>,
+    dots: Vec<Vec2>,
+    snap: Option<Vec2>,
+    invalid: bool,
+}
+fn scene_overlay_key(
+    e: &Editor,
+    s: &State,
+    projection: &super::detail_scene::DetailProjection,
+    layout: Layout,
+) -> Option<SceneOverlayKey> {
+    if !s.scene_visible(e.doc.active) || s.session.blocks_scene() || s.palette.open {
+        return None;
+    }
+    let viewport = visual::scene_rect(s, layout.canvas.size());
+    let frame = Rect::from_corners(
+        layout.canvas.min + viewport.min,
+        layout.canvas.min + viewport.max,
+    );
+    let to_screen = |pt| visual::scene_point(projection, viewport, pt).map(|at| at - viewport.min);
+    let mut key = SceneOverlayKey {
+        frame,
+        grips: s
+            .scene_grips(&e.doc.model, e.doc.active, projection, viewport)
+            .into_iter()
+            .map(|(g, pt)| (g, pt - viewport.min))
+            .collect(),
+        selected: s.contour_grip.map(|(_, g)| g),
+        segments: vec![],
+        dots: vec![],
+        snap: None,
+        invalid: false,
+    };
+    let mut points = Vec::new();
+    let mut closed = false;
+    if let Some(d) = &s.contour_drag {
+        points = d.points.clone();
+        closed = d.contour.closed;
+        key.invalid = d.error.is_some();
+        key.snap = d.snap.and_then(to_screen);
+    } else if !s.draft.is_empty() && matches!(s.tool, Tool::Path | Tool::Area | Tool::Mask) {
+        points = s.draft.clone();
+        key.dots = points.iter().copied().filter_map(to_screen).collect();
+        if let Some(cursor) = s.cursor.filter(|p| viewport.contains(*p))
+            && let Some((world, snapped)) =
+                s.scene_draft_point(&e.doc.model, projection, viewport, cursor)
+        {
+            points.push(world);
+            if snapped {
+                key.snap = to_screen(world);
+            }
+        }
+        closed = matches!(s.tool, Tool::Area | Tool::Mask) && points.len() > 2;
+        key.invalid = if closed {
+            Shape::Polygon {
+                vertices: points.clone(),
+            }
+            .validate()
+            .is_err()
+        } else {
+            false
+        };
+    }
+    for pair in points.windows(2) {
+        if let (Some(a), Some(b)) = (to_screen(pair[0]), to_screen(pair[1])) {
+            key.segments.push((a, b));
+        }
+    }
+    if closed
+        && points.len() >= 3
+        && let (Some(a), Some(b)) = (to_screen(*points.last().unwrap()), to_screen(points[0]))
+    {
+        key.segments.push((a, b));
+    }
+    if key.grips.is_empty() && key.segments.is_empty() && key.dots.is_empty() {
+        return None;
+    }
+    Some(key)
+}
+fn sync_scene_overlay(
+    commands: &mut Commands,
+    cache: &mut Option<(Entity, SceneOverlayKey)>,
+    next: Option<SceneOverlayKey>,
+    camera: Entity,
+    font: &StudioFont,
+) {
+    if cache.as_ref().map(|(_, key)| key) == next.as_ref() {
+        return;
+    }
+    if let Some((old, _)) = cache.take() {
+        commands.entity(old).despawn();
+    }
+    let Some(key) = next else {
+        return;
+    };
+    let root = commands
+        .spawn((
+            UiTargetCamera(camera),
+            GlobalZIndex(5),
+            Node {
+                overflow: Overflow::clip(),
+                ..rect(
+                    key.frame.min.x,
+                    key.frame.min.y,
+                    key.frame.width(),
+                    key.frame.height(),
+                )
+            },
+        ))
+        .id();
+    let color = if key.invalid {
+        Color::srgb(0.96, 0.27, 0.28)
+    } else {
+        LIGHT
+    };
+    let mut p = Painter {
+        cmd: commands,
+        font: font.0.clone(),
+        medium: font.1.clone(),
+        semibold: font.2.clone(),
+        measured_parent: None,
+        measured_bottom: 0.,
+    };
+    for &(a, b) in &key.segments {
+        p.line(root, a, b, 4.5, Color::srgba(0., 0., 0., 0.75));
+        p.line(root, a, b, 2.3, color);
+    }
+    for &at in &key.dots {
+        p.circle(root, at, 4.5, color, PANEL, 1.5);
+    }
+    if let Some(at) = key.snap {
+        p.circle(root, at, 10., Color::srgba(0., 0., 0., 0.), color, 2.);
+    }
+    for &(grip, at) in &key.grips {
+        let chosen = key.selected == Some(grip);
+        let fill = if chosen { color } else { PANEL };
+        let ink = if chosen { PANEL } else { color };
+        p.circle(root, at, if chosen { 7.4 } else { 6. }, fill, color, 1.8);
+        if grip.kind == GripKind::Edge {
+            p.line(root, at - Vec2::X * 3.5, at + Vec2::X * 3.5, 1.6, ink);
+            p.line(root, at - Vec2::Y * 3.5, at + Vec2::Y * 3.5, 1.6, ink);
+        }
+    }
+    *cache = Some((root, key));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     mut commands: Commands,
@@ -4130,9 +4567,12 @@ pub(super) fn draw(
     mut references: Local<ReferenceCache>,
     mut thumbnails: Local<ThumbnailCache>,
     mut images: ResMut<Assets<Image>>,
+    mut scene_overlay: Local<Option<(Entity, SceneOverlayKey)>>,
 ) {
     let size = window.map_or(Vec2::new(1280., 800.), |w| Vec2::new(w.width(), w.height()));
     let layout = Layout::with_inspector(size, state.inspector_collapsed);
+    let overlay = scene_overlay_key(&e, &state, &projection, layout);
+    sync_scene_overlay(&mut commands, &mut scene_overlay, overlay, *camera, &font);
     if !state.views[e.doc.active as usize].initialized {
         state.fit(&e.doc.model, e.doc.active, layout.canvas.size());
     }
@@ -4148,6 +4588,9 @@ pub(super) fn draw(
     render_state.detail_orbit = Vec2::ZERO;
     render_state.detail_distance = 0.;
     render_state.detail_preview_world = None;
+    if state.scene_visible(e.doc.active) {
+        render_state.cursor = None;
+    }
     render_state.detail_focus_epoch = 0;
     let key = RenderKey {
         state: render_state,
@@ -4342,14 +4785,33 @@ pub(super) fn draw(
             );
         }
         if let Some((_, inner)) = inspector {
-            plan_inspector(
-                &mut p,
-                inner,
-                &e,
-                &state,
-                layout.inspector.width(),
-                layout.inspector.height(),
-            );
+            if state.editing.as_ref().is_some_and(|v| {
+                matches!(
+                    v.kind,
+                    TextKind::LibrarySearch
+                        | TextKind::AssetField(..)
+                        | TextKind::AssetInstanceSize(..)
+                )
+            }) {
+                vision_inspector(
+                    &mut p,
+                    inner,
+                    &e,
+                    &state,
+                    layout.inspector.width(),
+                    layout.inspector.height(),
+                    &thumbnails,
+                );
+            } else {
+                plan_inspector(
+                    &mut p,
+                    inner,
+                    &e,
+                    &state,
+                    layout.inspector.width(),
+                    layout.inspector.height(),
+                );
+            }
         }
     }
     if let Some((outer, inner)) = inspector {
