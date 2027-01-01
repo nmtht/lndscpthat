@@ -134,7 +134,7 @@ impl PlantProfile {
         plant.specification.clone_from(&self.specification);
     }
 
-    fn detail(&self, source_concept: EntityId, position: Point2) -> DetailedPlant {
+    pub(super) fn detail(&self, source_concept: EntityId, position: Point2) -> DetailedPlant {
         DetailedPlant {
             source_concept,
             position,
@@ -359,7 +359,7 @@ impl PavingProfile {
         paving.specification.clone_from(&self.specification);
     }
 
-    fn draft(&self, source_surface: EntityId) -> PavingDraft {
+    pub(super) fn draft(&self, source_surface: EntityId) -> PavingDraft {
         PavingDraft {
             source_surface,
             kind: self.kind,

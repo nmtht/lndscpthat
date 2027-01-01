@@ -5,6 +5,7 @@ use super::{
     catalog_editor::{self, Edit as CatalogEdit, Field as CatalogField, Kind as CatalogKind},
     concept_pattern::Pattern,
     detail_scene::DetailProjection,
+    graph_editor::{self, Edit as DesignEdit, Param as DesignParam},
     paving_edit::{self, Edit as PavingEdit, Field as PavingField, Page as PavingPage},
     source_workspace::{self, CoordinatesChoice, SourceState},
 };
@@ -51,6 +52,7 @@ pub(super) enum TextKind {
     PathWidthNumber,
     PlantText(EntityId, u8),
     CatalogField(EntityId, CatalogField),
+    GraphParam(project::design_graph::NodeId, DesignParam),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -127,6 +129,7 @@ pub(super) struct State {
     pub detail_focus_epoch: u64,
     pub detail_preview_world: Option<(EntityId, Point2)>,
     pub catalog: catalog_editor::State,
+    pub design: graph_editor::State,
     pub paving_page: PavingPage,
     pub paving_layer_start: usize,
     pub source: SourceState,
@@ -170,6 +173,7 @@ impl Default for State {
             detail_focus_epoch: 0,
             detail_preview_world: None,
             catalog: catalog_editor::State::default(),
+            design: graph_editor::State::default(),
             paving_page: PavingPage::Surface,
             paving_layer_start: 0,
             source: SourceState::default(),
@@ -270,6 +274,7 @@ pub(super) enum Action {
     EditPathWidth,
     EditPlantText(u8),
     Catalog(CatalogEdit),
+    DesignGraph(DesignEdit),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlantField {
@@ -396,6 +401,7 @@ impl State {
         }
     }
     pub fn prune(&mut self, project: &Project) {
+        self.design.prune(project);
         self.catalog.prune(project);
         for group in &mut self.group {
             group.retain(|s| match s {
@@ -580,6 +586,8 @@ impl State {
             return;
         }
         self.catalog.open = false;
+        self.design.open = false;
+        self.design.drag = None;
         if old == Space::Concept
             && space == Space::Detail
             && let Some(s) = self.selected(Space::Concept)
@@ -630,6 +638,7 @@ impl State {
             "Не удалось изменить проект: проверьте геометрию и значения".to_owned()
         })?;
         self.confirm_reload = false;
+        self.design.prune(&e.doc.model);
         Ok(d.id)
     }
     pub(super) fn install_source(
@@ -715,6 +724,18 @@ impl State {
                 };
                 format!("{width} м")
             }
+            TextKind::GraphParam(id, param) => match e
+                .doc
+                .model
+                .design_graph()
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .and_then(|n| graph_editor::param_value(&n.kind, param))
+            {
+                Some(v) => v,
+                None => return,
+            },
             TextKind::CatalogField(id, field) => match e
                 .doc
                 .model
@@ -771,6 +792,7 @@ impl State {
                     | TextKind::PathWidthNumber
                     | TextKind::PlantText(..)
                     | TextKind::CatalogField(..)
+                    | TextKind::GraphParam(..)
             ),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
@@ -861,6 +883,21 @@ impl State {
             e.status = "Точная ширина сохранена".into();
             return Ok(());
         }
+        if let TextKind::GraphParam(id, param) = edit.kind {
+            let mut g = e.doc.model.design_graph().clone();
+            let kind = g
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .ok_or("Узел не найден")?
+                .kind
+                .clone();
+            g.set_kind(id, graph_editor::set_param(&kind, param, &value)?)?;
+            self.commit_design(e, g)?;
+            self.editing = None;
+            e.status = "Параметр графа записан; выполните новый предпросмотр".into();
+            return Ok(());
+        }
         if let TextKind::CatalogField(id, field) = edit.kind {
             let a = e.doc.model.record(id).ok_or("Карточка не найдена")?;
             let next = catalog_editor::set_field(a, field, &value)?;
@@ -936,7 +973,8 @@ impl State {
             | TextKind::ScheduleExport
             | TextKind::PathWidthNumber
             | TextKind::PlantText(..)
-            | TextKind::CatalogField(..) => {
+            | TextKind::CatalogField(..)
+            | TextKind::GraphParam(..) => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -1200,6 +1238,337 @@ impl State {
         }
         self.change(e, Command::Batch(commands))?;
         e.status = "Параметры выбранных растений обновлены".into();
+        Ok(())
+    }
+    fn commit_design(
+        &mut self,
+        e: &mut Editor,
+        g: project::design_graph::DesignGraph,
+    ) -> Result<(), String> {
+        e.doc
+            .model
+            .set_design_graph(g)
+            .map_err(|x| operation_error("Граф не изменён", x))?;
+        self.design.prune(&e.doc.model);
+        self.design.preview = None;
+        self.confirm_reload = false;
+        Ok(())
+    }
+    fn edit_design(
+        &mut self,
+        e: &mut Editor,
+        action: DesignEdit,
+        size: Vec2,
+    ) -> Result<(), String> {
+        use project::design_graph::GraphPort;
+        match action {
+            DesignEdit::Toggle => {
+                if self.design.open {
+                    self.design.open = false;
+                    self.design.drag = None;
+                    self.design.pending = None;
+                } else {
+                    if self.drawing || !self.brush_preview.is_empty() {
+                        return Err("Сначала завершите или отмените эскиз".into());
+                    }
+                    self.switch(e, Space::Concept, size);
+                    self.tool = Tool::Pick;
+                    self.group_mode = false;
+                    self.catalog.open = false;
+                    self.design.prune(&e.doc.model);
+                    self.design.open = true;
+                    self.design.plan = false;
+                    self.design.fit(e.doc.model.design_graph(), size);
+                    e.status = "Граф проекта · выход → вход, перетаскивайте карточки".into();
+                }
+            }
+            DesignEdit::Plan(plan) => {
+                self.design.plan = plan;
+                self.design.drag = None;
+                self.tool = Tool::Pick;
+                if plan {
+                    self.fit(&e.doc.model, Space::Concept, size);
+                }
+            }
+            DesignEdit::Fit => {
+                if self.design.plan {
+                    self.fit(&e.doc.model, Space::Concept, size);
+                } else {
+                    self.design.fit(e.doc.model.design_graph(), size);
+                }
+            }
+            DesignEdit::AddPalette(on) => {
+                self.design.adding = on;
+                if on {
+                    self.design.preview = None;
+                    self.design.pending = None;
+                }
+                self.design.picker = None;
+                self.design.plan = false;
+            }
+            DesignEdit::Add(t) => {
+                let mut g = e.doc.model.design_graph().clone();
+                let selected = match self.selected(Space::Concept) {
+                    Some(Selection::Record(id) | Selection::Geometry(id)) => Some(id),
+                    None => None,
+                };
+                let id =
+                    g.add_node(t.kind(selected, &e.doc.model), self.design.add_position(&g))?;
+                self.commit_design(e, g)?;
+                self.design.select(e.doc.model.design_graph(), id);
+                self.design.plan = false;
+                self.design.fit(e.doc.model.design_graph(), size);
+                e.status = format!(
+                    "Добавлен узел «{}» · соедините типизированные порты",
+                    t.label()
+                );
+            }
+            DesignEdit::Select(id) => self.design.select(e.doc.model.design_graph(), id),
+            DesignEdit::Output(id) => {
+                let n = e
+                    .doc
+                    .model
+                    .design_graph()
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .ok_or("Узел не найден")?;
+                self.design.pending = if self.design.pending == Some(id) {
+                    None
+                } else {
+                    Some(id)
+                };
+                e.status = if self.design.pending.is_some() {
+                    format!(
+                        "Выход: {} · нажмите совместимый вход",
+                        graph_editor::port_label(n.kind.output())
+                    )
+                } else {
+                    "Выбор выхода отменён".into()
+                };
+            }
+            DesignEdit::Input(target, slot) => {
+                let source = self
+                    .design
+                    .pending
+                    .ok_or("Сначала нажмите выход другого узла")?;
+                let mut g = e.doc.model.design_graph().clone();
+                g.connect(target, slot, source)
+                    .map_err(|x| format!("Связь отклонена: {x}"))?;
+                self.commit_design(e, g)?;
+                self.design.pending = None;
+                self.design.select(e.doc.model.design_graph(), target);
+                e.status =
+                    "Порты соединены; прежняя связь на этом входе заменена одним действием".into();
+            }
+            DesignEdit::Disconnect(target, slot) => {
+                let mut g = e.doc.model.design_graph().clone();
+                g.disconnect(target, slot)?;
+                self.commit_design(e, g)?;
+                self.design.pending = None;
+                e.status = "Связь разорвана; объекты проекта без изменений".into();
+            }
+            DesignEdit::Delete => {
+                let id = self.design.selected.ok_or("Выберите узел")?;
+                let mut g = e.doc.model.design_graph().clone();
+                g.remove_node(id)?;
+                self.commit_design(e, g)?;
+                e.status = "Узел удалён · размещённые объекты не изменены".into();
+            }
+            DesignEdit::Duplicate => {
+                let id = self.design.selected.ok_or("Выберите узел")?;
+                let mut g = e.doc.model.design_graph().clone();
+                let n = g
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .ok_or("Узел не найден")?
+                    .clone();
+                let new = g.add_node(n.kind, [n.position[0] + 34., n.position[1] + 45.])?;
+                self.commit_design(e, g)?;
+                self.design.select(e.doc.model.design_graph(), new);
+                self.design.fit(e.doc.model.design_graph(), size);
+                e.status = "Скопированы параметры узла; связи не скопированы".into();
+            }
+            DesignEdit::Parameter(param) => {
+                let id = self.design.selected.ok_or("Выберите узел")?;
+                self.open_editor(e, TextKind::GraphParam(id, param));
+            }
+            DesignEdit::Pick(choice) => {
+                let id = self.design.selected.ok_or("Выберите узел")?;
+                let n = e
+                    .doc
+                    .model
+                    .design_graph()
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .ok_or("Узел не найден")?;
+                if graph_editor::node_choice(&n.kind) != Some(choice) {
+                    return Err("Выбран неверный тип источника".into());
+                }
+                self.design.picker = Some(choice);
+                self.design.list_start = 0;
+            }
+            DesignEdit::Choose(object) => {
+                let id = self.design.selected.ok_or("Выберите узел")?;
+                let mut g = e.doc.model.design_graph().clone();
+                let n = g
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .ok_or("Узел не найден")?;
+                let kind = graph_editor::set_choice(&n.kind, object, &e.doc.model)?;
+                g.set_kind(id, kind)?;
+                self.commit_design(e, g)?;
+                self.design.picker = None;
+                e.status = "Реальный источник привязан по ID; данные не скопированы".into();
+            }
+            DesignEdit::ListStep(delta) => {
+                let count = self
+                    .design
+                    .picker
+                    .map_or(0, |c| graph_editor::choice_entries(&e.doc.model, c).len());
+                self.design.list_start = self
+                    .design
+                    .list_start
+                    .saturating_add_signed(delta as isize)
+                    .min(count.saturating_sub(4));
+            }
+            DesignEdit::BackChoice => self.design.picker = None,
+            DesignEdit::Preview => {
+                let output = self
+                    .design
+                    .selected
+                    .filter(|id| {
+                        e.doc.model.design_graph().nodes.iter().any(|n| {
+                            n.id == *id
+                                && matches!(n.kind.output(), GraphPort::Plants | GraphPort::Paving)
+                        })
+                    })
+                    .or(self.design.output)
+                    .ok_or("Выберите выход «Посадка» или «Мощение»")?;
+                self.design.preview = None;
+                let preview = e
+                    .doc
+                    .model
+                    .preview_design_graph(output)
+                    .map_err(|x| format!("Предпросмотр отклонён: {x}"))?;
+                self.design.output = Some(output);
+                self.design.selected = Some(output);
+                e.status = format!(
+                    "Предпросмотр · +{} ~{} −{} ={} · защищено {}",
+                    preview.diff.added,
+                    preview.diff.updated,
+                    preview.diff.removed,
+                    preview.diff.retained,
+                    preview.diff.protected
+                );
+                self.design.preview = Some(preview);
+            }
+            DesignEdit::Apply => {
+                let preview = self
+                    .design
+                    .preview
+                    .clone()
+                    .ok_or("Сначала рассчитайте и проверьте предпросмотр")?;
+                if preview.revision != e.doc.model.revision() {
+                    self.design.preview = None;
+                    return Err("Проект изменился; повторите предпросмотр".into());
+                }
+                let diff = preview.diff;
+                if diff.added + diff.updated + diff.removed == 0 {
+                    e.status = "Нет изменений для применения".into();
+                    return Ok(());
+                }
+                e.doc
+                    .model
+                    .apply_design_graph(&preview)
+                    .map_err(|x| operation_error("Граф не применён", x))?;
+                self.prune(&e.doc.model);
+                self.design.preview = None;
+                self.design.plan = true;
+                self.confirm_reload = false;
+                self.fit(&e.doc.model, Space::Concept, size);
+                e.status = format!(
+                    "Граф применён одной операцией · +{} ~{} −{} · защищено {}",
+                    diff.added, diff.updated, diff.removed, diff.protected
+                );
+            }
+            DesignEdit::ClearPreview => {
+                self.design.preview = None;
+                e.status = "Предпросмотр очищен · проект не изменён".into();
+            }
+            DesignEdit::Lock(object, locked) => {
+                let record = e
+                    .doc
+                    .model
+                    .design_graph()
+                    .generated
+                    .iter()
+                    .find(|r| r.object_id == object && r.active)
+                    .ok_or("Нет активного сгенерированного объекта")?;
+                let output = record.key.output;
+                e.doc
+                    .model
+                    .set_generated_lock(output, object, locked)
+                    .map_err(|x| operation_error("Защита не изменена", x))?;
+                self.prune(&e.doc.model);
+                self.confirm_reload = false;
+                e.status = if locked {
+                    "Объект защищён от обновлений графа"
+                } else {
+                    "Явная защита снята; ручные изменения по-прежнему защищены"
+                }
+                .into();
+            }
+            DesignEdit::Detach(object) => {
+                let record = e
+                    .doc
+                    .model
+                    .design_graph()
+                    .generated
+                    .iter()
+                    .find(|r| r.object_id == object && r.active)
+                    .ok_or("Нет активного результата")?;
+                let output = record.key.output;
+                e.doc
+                    .model
+                    .detach_generated(output, object)
+                    .map_err(|x| operation_error("Объект не отвязан", x))?;
+                self.prune(&e.doc.model);
+                self.confirm_reload = false;
+                e.status =
+                    "Объект отвязан от графа; замысел, экземпляр, геометрия и паспорт сохранены"
+                        .into();
+            }
+            DesignEdit::LockStep(delta) => {
+                let n = e
+                    .doc
+                    .model
+                    .design_graph()
+                    .generated
+                    .iter()
+                    .filter(|r| Some(r.key.output) == self.design.output && r.active)
+                    .count();
+                self.design.lock_start = self
+                    .design
+                    .lock_start
+                    .saturating_add_signed(delta as isize)
+                    .min(n.saturating_sub(3));
+            }
+        }
+        Ok(())
+    }
+    fn release_design_drag(&mut self, e: &mut Editor, at: Vec2) -> Result<(), String> {
+        self.design.motion(at);
+        if let Some((id, pos)) = self.design.finish_drag() {
+            let mut g = e.doc.model.design_graph().clone();
+            g.move_node(id, pos)?;
+            self.commit_design(e, g)?;
+            self.design.selected = Some(id);
+            e.status = "Положение узла сохранено одним действием".into();
+        }
         Ok(())
     }
     fn edit_catalog(
@@ -1521,6 +1890,7 @@ impl State {
                     return Err("Есть несохранённые изменения. Нажмите «Открыть» повторно или сначала сохраните.".into());
                 }
                 e.status = e.key(KeyCode::KeyO, true, None)?;
+                self.design = graph_editor::State::default();
                 self.source.job_epoch = self.source.job_epoch.wrapping_add(1);
                 self.source.job_active = false;
                 self.source.request = None;
@@ -1935,6 +2305,7 @@ impl State {
                 e.status="Площадная спецификация обновлена; декоративные травинки не являются отдельными объектами".into();
             }
             Action::Catalog(action) => self.edit_catalog(e, action, size)?,
+            Action::DesignGraph(action) => self.edit_design(e, action, size)?,
             Action::EditPathWidth => self.open_editor(e, TextKind::PathWidthNumber),
             Action::EditPlantText(field) => {
                 let id = self
@@ -2605,6 +2976,29 @@ impl State {
             }
             return;
         }
+        if self.design.open
+            && e.doc.active == Space::Concept
+            && !ctrl
+            && !matches!(key, KeyCode::F1 | KeyCode::F2 | KeyCode::F3)
+        {
+            let action = match key {
+                KeyCode::Delete if !self.design.plan => Some(DesignEdit::Delete),
+                KeyCode::KeyN if !self.design.plan => Some(DesignEdit::AddPalette(true)),
+                KeyCode::KeyF => Some(DesignEdit::Fit),
+                KeyCode::Escape => {
+                    self.design.pending = None;
+                    self.design.drag = None;
+                    self.design.picker = None;
+                    self.design.adding = false;
+                    None
+                }
+                _ => None,
+            };
+            if let Some(action) = action {
+                self.action(e, Action::DesignGraph(action), size);
+            }
+            return;
+        }
         let action = if ctrl {
             match key {
                 KeyCode::KeyS => Some(Action::Save),
@@ -2824,6 +3218,17 @@ pub(super) fn input(
             WindowEvent::CursorMoved(ev) => {
                 let prev = pointer.cursor.replace(ev.position);
                 let local = ev.position - layout.canvas.min;
+                if e.doc.active == Space::Concept && state.design.open && !state.design.plan {
+                    if pointer.pan
+                        && let Some(prev) = prev
+                    {
+                        state.design.pan_by(ev.position - prev);
+                    }
+                    if pointer.canvas_press {
+                        state.design.motion(local);
+                    }
+                    continue;
+                }
                 if e.doc.active == Space::Vision && state.source.open {
                     if (pointer.pan || pointer.canvas_press)
                         && let Some(prev) = prev
@@ -2889,6 +3294,14 @@ pub(super) fn input(
                         pointer.scene_drag = None;
                         state.detail_preview_world = None;
                         state.action(&mut e, *a, size);
+                        continue;
+                    }
+                    if e.doc.active == Space::Concept && state.design.open && !state.design.plan {
+                        pointer.canvas_press =
+                            layout.canvas.contains(cursor) && state.editing.is_none();
+                        if pointer.canvas_press {
+                            state.design.press(e.doc.model.design_graph(), local);
+                        }
                         continue;
                     }
                     if e.doc.active == Space::Vision && state.source.open {
@@ -2960,6 +3373,14 @@ pub(super) fn input(
                         e.status = err;
                     }
                 } else if pointer.canvas_press {
+                    if e.doc.active == Space::Concept && state.design.open && !state.design.plan {
+                        pointer.canvas_press = false;
+                        if let Err(error) = state.release_design_drag(&mut e, local) {
+                            e.status = error;
+                        }
+                        continue;
+                    }
+
                     if e.doc.active == Space::Vision && state.source.open {
                         pointer.canvas_press = false;
                         continue;
@@ -2991,6 +3412,10 @@ pub(super) fn input(
                     } else {
                         ev.y
                     };
+                    if e.doc.active == Space::Concept && state.design.open && !state.design.plan {
+                        state.design.zoom_at(cursor - layout.canvas.min, amount);
+                        continue;
+                    }
                     if e.doc.active == Space::Vision && state.source.open {
                         state.source.zoom_at(cursor - layout.canvas.min, amount);
                         continue;
@@ -3266,6 +3691,336 @@ pub(super) fn seed_site(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(),
 /// Reproducible vertical scenario through the same visual actions and pointer gestures as the window.
 /// Scripted native action path for CI; the same right-panel catalogue and project commands
 /// used by pointer interaction create authoritative records and four real screen captures.
+/// Actual native-design-graph action sequence; seed fixture is saved before any graph.
+pub(super) fn seed_design_graph(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
+    use graph_editor::{Choice, NodeType};
+    use project::design_graph::{GeneratedKey, GraphTerrain, NodeId};
+    let act =
+        |s: &mut State, e: &mut Editor, a: DesignEdit| s.apply(e, Action::DesignGraph(a), size);
+    let add = |s: &mut State, e: &mut Editor, t: NodeType| -> Result<NodeId, String> {
+        act(s, e, DesignEdit::Add(t))?;
+        s.design.selected.ok_or("Нет созданного узла".into())
+    };
+    let bind = |s: &mut State,
+                e: &mut Editor,
+                node: NodeId,
+                c: Choice,
+                id: EntityId|
+     -> Result<(), String> {
+        act(s, e, DesignEdit::Select(node))?;
+        act(s, e, DesignEdit::Pick(c))?;
+        act(s, e, DesignEdit::Choose(id))
+    };
+    let link = |s: &mut State,
+                e: &mut Editor,
+                src: NodeId,
+                dst: NodeId,
+                slot: usize|
+     -> Result<(), String> {
+        act(s, e, DesignEdit::Output(src))?;
+        act(s, e, DesignEdit::Input(dst, slot))
+    };
+    let param = |s: &mut State,
+                 e: &mut Editor,
+                 id: NodeId,
+                 p: DesignParam,
+                 value: &str|
+     -> Result<(), String> {
+        act(s, e, DesignEdit::Select(id))?;
+        act(s, e, DesignEdit::Parameter(p))?;
+        s.editing.as_mut().ok_or("Нет поля графа")?.buffer = value.into();
+        s.apply(e, Action::ApplyText, size)
+    };
+    s.apply(e, Action::Tab(Space::Concept), size)?;
+    let make_surface = |s: &mut State,
+                        e: &mut Editor,
+                        label: &str,
+                        x: f64,
+                        y: f64,
+                        w: f64,
+                        h: f64|
+     -> Result<EntityId, String> {
+        s.change(
+            e,
+            Command::CreateConceptSurface(SurfaceDraft {
+                vertices: vec![
+                    Point2::new(x, y),
+                    Point2::new(x + w, y),
+                    Point2::new(x + w, y + h),
+                    Point2::new(x, y + h),
+                ],
+                label: label.into(),
+                note: None,
+                tint: [165, 150, 115],
+                texture_ref: None,
+            }),
+        )?;
+        e.doc
+            .model
+            .records()
+            .iter()
+            .rev()
+            .find_map(|(id, a)| matches!(a, Artifact::Surface { .. }).then_some(*id))
+            .ok_or("Нет контура".into())
+    };
+    let mask = make_surface(s, e, "Поле посадки · 400 м²", 0., 0., 20., 20.)?;
+    let paving_source = make_surface(s, e, "Терраса · 100 м²", 24., 0., 10., 10.)?;
+    let mut birch = project::catalog::PlantCatalogEntry::default();
+    birch.profile.name = "Пример · берёза".into();
+    let birch_id = s.change(e, Command::Append(Artifact::PlantCatalog { entry: birch }))?;
+    let mut shrub = project::catalog::PlantCatalogEntry::default();
+    shrub.profile.name = "Пример · куст".into();
+    shrub.profile.species = "Куст условный".into();
+    shrub.profile.model_key = project::planting::PlantType::Shrub.model().into();
+    shrub.profile.planting_height_m = 0.5;
+    shrub.profile.planting_crown_m = 0.5;
+    shrub.profile.mature_height_m = 1.8;
+    shrub.profile.mature_crown_m = 2.;
+    shrub.profile.growth_years = 5;
+    let shrub_id = s.change(e, Command::Append(Artifact::PlantCatalog { entry: shrub }))?;
+    let mut construction = project::catalog::PavingCatalogEntry::default();
+    construction.profile.name = "Пример · терраса".into();
+    let paving_catalog = s.change(
+        e,
+        Command::Append(Artifact::PavingCatalog {
+            entry: construction,
+        }),
+    )?;
+    let manual_symbol = s.change(
+        e,
+        Command::Append(Artifact::Symbol {
+            symbol: ConceptSymbol {
+                generation: None,
+                kind: ConceptKind::Tree,
+                label: "Ручной экземпляр".into(),
+                position: Point2::new(10., 10.),
+                diameter_m: 5.,
+                note: None,
+            },
+        }),
+    )?;
+    let manual = e
+        .doc
+        .model
+        .detail_from_catalog(manual_symbol, birch_id)
+        .map_err(|x| x.to_string())?
+        .id;
+    let manual_before = e.doc.model.record(manual).cloned();
+    let mask_before = e.doc.model.record(mask).cloned();
+    let paving_source_before = e.doc.model.record(paving_source).cloned();
+    let seed = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(e.path.with_extension("seed.json"))
+        .and_then(|mut f| f.write_all(seed.as_bytes()))
+        .map_err(|x| x.to_string())?;
+    act(s, e, DesignEdit::Toggle)?;
+    let contour = add(s, e, NodeType::Contour)?;
+    bind(s, e, contour, Choice::Contour, mask)?;
+    let field = add(s, e, NodeType::Field)?;
+    let a = add(s, e, NodeType::PlantCatalog)?;
+    bind(s, e, a, Choice::PlantCatalog, birch_id)?;
+    let b = add(s, e, NodeType::PlantCatalog)?;
+    bind(s, e, b, Choice::PlantCatalog, shrub_id)?;
+    let mix = add(s, e, NodeType::Mix)?;
+    let out = add(s, e, NodeType::Planting)?;
+    link(s, e, contour, field, 0)?;
+    link(s, e, a, mix, 0)?;
+    link(s, e, b, mix, 1)?;
+    // Wrong type and self-cycle must not alter topology or history.
+    let before_err = e.doc.model.design_graph().clone();
+    let revision = e.doc.model.revision();
+    act(s, e, DesignEdit::Output(contour))?;
+    if act(s, e, DesignEdit::Input(out, 1)).is_ok() {
+        return Err("Принят неверный тип".into());
+    }
+    s.design.pending = None;
+    act(s, e, DesignEdit::Output(mix))?;
+    if act(s, e, DesignEdit::Input(mix, 0)).is_ok() {
+        return Err("Принят цикл".into());
+    }
+    s.design.pending = None;
+    if e.doc.model.design_graph() != &before_err || e.doc.model.revision() != revision {
+        return Err("Отказ изменил граф".into());
+    }
+    link(s, e, field, out, 0)?;
+    link(s, e, mix, out, 1)?;
+    param(s, e, field, DesignParam::Spacing, "4")?;
+    param(s, e, field, DesignParam::Density, "1")?;
+    param(s, e, mix, DesignParam::Weight, "0.65")?;
+    // Node body drag is the same native gesture, persisted independently.
+    let n = e
+        .doc
+        .model
+        .design_graph()
+        .node(mix)
+        .ok_or("Нет узла Mix")?
+        .clone();
+    let at = graph_editor::node_rect(&s.design, &n).center();
+    s.design.press(e.doc.model.design_graph(), at);
+    s.release_design_drag(e, at + Vec2::new(32., 24.))?;
+    if e.doc.model.design_graph().node(mix).unwrap().position == n.position {
+        return Err("Не сохранено положение узла".into());
+    }
+    act(s, e, DesignEdit::Select(out))?;
+    let count = e.doc.model.records().len();
+    act(s, e, DesignEdit::Preview)?;
+    let first = s.design.preview.as_ref().ok_or("Нет предложения")?;
+    if first.terrain != GraphTerrain::FlatDatum
+        || first.diff.added == 0
+        || e.doc.model.records().len() != count
+    {
+        return Err("Предпросмотр изменил проект или нет посадок".into());
+    }
+    act(s, e, DesignEdit::Apply)?;
+    let first_ids = e
+        .doc
+        .model
+        .design_graph()
+        .generated
+        .iter()
+        .filter(|r| r.active && r.key.output == out)
+        .map(|r| (r.key, r.object_id))
+        .collect::<std::collections::BTreeMap<GeneratedKey, EntityId>>();
+    let edited = *first_ids.values().next().ok_or("Нет результата посадки")?;
+    let Some(Artifact::Plant { plant }) = e.doc.model.record(edited) else {
+        return Err("Нет реального растения".into());
+    };
+    let mut plant = plant.clone();
+    plant.specification = "Отредактировано вручную · сохранить".into();
+    s.change(
+        e,
+        Command::ReplaceRecord {
+            id: edited,
+            item: Artifact::Plant { plant },
+        },
+    )?;
+    let edited_before = e.doc.model.record(edited).cloned();
+    // Change seed and density; protect manual adjustment, keep unchanged cell IDs.
+    param(s, e, field, DesignParam::Seed, "73")?;
+    param(s, e, field, DesignParam::Density, "0.65")?;
+    act(s, e, DesignEdit::Select(out))?;
+    act(s, e, DesignEdit::Preview)?;
+    let update = s.design.preview.as_ref().ok_or("Нет обновления")?;
+    if update.diff.protected == 0 {
+        return Err("Ручной объект не защищён".into());
+    }
+    let before = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    act(s, e, DesignEdit::Apply)?;
+    let after = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    if e.doc.model.record(edited).cloned() != edited_before
+        || e.doc.model.record(manual).cloned() != manual_before
+        || e.doc.model.record(mask).cloned() != mask_before
+    {
+        return Err("Ручная работа или контур изменились".into());
+    }
+    for r in e
+        .doc
+        .model
+        .design_graph()
+        .generated
+        .iter()
+        .filter(|r| r.active && r.key.output == out)
+    {
+        if let Some(old) = first_ids.get(&r.key)
+            && *old != r.object_id
+        {
+            return Err("Потеряна стабильная идентичность ячейки".into());
+        }
+    }
+    let semantic = |v: &str| -> Result<serde_json::Value, String> {
+        let mut v: serde_json::Value = serde_json::from_str(v).map_err(|x| x.to_string())?;
+        v.as_object_mut().ok_or("Нет проекта")?.remove("next_id");
+        Ok(v)
+    };
+    s.apply(e, Action::Undo, size)?;
+    if semantic(&e.doc.model.to_json().map_err(|x| x.to_string())?)? != semantic(&before)? {
+        return Err("Отмена графа не атомарна".into());
+    }
+    s.apply(e, Action::Redo, size)?;
+    if semantic(&e.doc.model.to_json().map_err(|x| x.to_string())?)? != semantic(&after)? {
+        return Err("Повтор графа не атомарен".into());
+    }
+    let region = add(s, e, NodeType::Contour)?;
+    bind(s, e, region, Choice::Contour, paving_source)?;
+    let recipe = add(s, e, NodeType::PavingCatalog)?;
+    bind(s, e, recipe, Choice::PavingCatalog, paving_catalog)?;
+    let paving = add(s, e, NodeType::PavingLayout)?;
+    link(s, e, region, paving, 0)?;
+    link(s, e, recipe, paving, 1)?;
+    act(s, e, DesignEdit::Select(paving))?;
+    act(s, e, DesignEdit::Preview)?;
+    let p = s
+        .design
+        .preview
+        .as_ref()
+        .and_then(|v| v.paving.as_ref())
+        .ok_or("Нет предложения мощения")?;
+    if (p.area_m2 - 100.).abs() > 1e-8 || (p.volume_m3 - 24.).abs() > 1e-8 {
+        return Err("Неверная площадь или объём".into());
+    }
+    act(s, e, DesignEdit::Apply)?;
+    if e.doc.model.record(paving_source).cloned() != paving_source_before {
+        return Err("Концепция мощения изменена".into());
+    }
+    s.apply(e, Action::Save, size)?;
+    let saved = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    e.key(KeyCode::KeyO, true, None)?;
+    if e.doc.model.to_json().map_err(|x| x.to_string())? != saved {
+        return Err("Граф изменился при открытии".into());
+    }
+    s.saved_revision = e.doc.model.revision();
+    Ok(())
+}
+pub(super) fn design_capture_phase(
+    e: &mut Editor,
+    s: &mut State,
+    phase: usize,
+    size: Vec2,
+) -> Result<(), String> {
+    use project::design_graph::GraphPort;
+    let find = |port| {
+        e.doc
+            .model
+            .design_graph()
+            .nodes
+            .iter()
+            .find(|n| n.kind.output() == port)
+            .map(|n| n.id)
+            .ok_or("Нет выхода")
+    };
+    let plant = find(GraphPort::Plants)?;
+    let paving = find(GraphPort::Paving)?;
+    let act =
+        |s: &mut State, e: &mut Editor, a: DesignEdit| s.apply(e, Action::DesignGraph(a), size);
+    if phase < 3 {
+        e.doc.active = Space::Concept;
+        s.design.open = true;
+        s.design.plan = false;
+        s.design.fit(e.doc.model.design_graph(), size);
+        act(
+            s,
+            e,
+            DesignEdit::Select(if phase == 2 { paving } else { plant }),
+        )?;
+        act(s, e, DesignEdit::Preview)?;
+        if phase == 1 {
+            act(s, e, DesignEdit::Plan(true))?;
+        }
+    } else {
+        s.design.open = false;
+        e.doc.active = Space::Detail;
+        s.choose(Space::Detail, None);
+        s.fit(&e.doc.model, Space::Detail, size);
+        if phase == 4 {
+            s.apply(e, Action::DetailOverview, size)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn seed_catalog(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
     let catalog =
         |s: &mut State, e: &mut Editor, a: CatalogEdit| s.apply(e, Action::Catalog(a), size);
@@ -3565,6 +4320,61 @@ mod tests {
             load_epoch: 0,
             native: false,
         }
+    }
+    #[test]
+    fn design_graph_native_actions_reject_types_drag_disconnect_and_undo() {
+        use graph_editor::NodeType;
+        let size = Vec2::new(900., 660.);
+        let (mut e, mut s) = (editor(), State::default());
+        let action =
+            |s: &mut State, e: &mut Editor, a: DesignEdit| s.apply(e, Action::DesignGraph(a), size);
+        s.apply(&mut e, Action::Tab(Space::Concept), size).unwrap();
+        action(&mut s, &mut e, DesignEdit::Toggle).unwrap();
+        action(&mut s, &mut e, DesignEdit::Add(NodeType::Contour)).unwrap();
+        let contour = s.design.selected.unwrap();
+        action(&mut s, &mut e, DesignEdit::Add(NodeType::Field)).unwrap();
+        let field = s.design.selected.unwrap();
+        action(&mut s, &mut e, DesignEdit::Output(contour)).unwrap();
+        action(&mut s, &mut e, DesignEdit::Input(field, 0)).unwrap();
+        action(&mut s, &mut e, DesignEdit::Add(NodeType::Mix)).unwrap();
+        let mix = s.design.selected.unwrap();
+        let revision = e.doc.model.revision();
+        let before = e.doc.model.design_graph().clone();
+        action(&mut s, &mut e, DesignEdit::Output(mix)).unwrap();
+        assert!(action(&mut s, &mut e, DesignEdit::Input(mix, 0)).is_err());
+        assert_eq!(e.doc.model.design_graph(), &before);
+        assert_eq!(e.doc.model.revision(), revision);
+        s.design.pending = None;
+        action(&mut s, &mut e, DesignEdit::Output(contour)).unwrap();
+        assert!(action(&mut s, &mut e, DesignEdit::Input(mix, 1)).is_err());
+        assert_eq!(e.doc.model.design_graph(), &before);
+        s.design.pending = None;
+        let node = e.doc.model.design_graph().node(mix).unwrap().clone();
+        let at = graph_editor::node_rect(&s.design, &node).center();
+        s.design.press(e.doc.model.design_graph(), at);
+        s.release_design_drag(&mut e, at + Vec2::new(40., 20.))
+            .unwrap();
+        assert_ne!(
+            e.doc.model.design_graph().node(mix).unwrap().position,
+            node.position
+        );
+        s.apply(&mut e, Action::Undo, size).unwrap();
+        assert_eq!(
+            e.doc.model.design_graph().node(mix).unwrap().position,
+            node.position
+        );
+        action(&mut s, &mut e, DesignEdit::Disconnect(field, 0)).unwrap();
+        assert_eq!(
+            e.doc.model.design_graph().node(field).unwrap().inputs[0],
+            None
+        );
+        s.apply(&mut e, Action::Undo, size).unwrap();
+        assert_eq!(
+            e.doc.model.design_graph().node(field).unwrap().inputs[0],
+            Some(contour)
+        );
+        assert!(e.doc.model.records().is_empty());
+        assert!(e.doc.model.design_graph().generated.is_empty());
     }
     #[test]
     fn catalog_native_actions_apply_frozen_revision_and_undo_atomically() {

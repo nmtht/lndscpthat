@@ -160,8 +160,10 @@ impl ProjectFile {
     }
     // Preserve the v4-v10 wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.needs_v11() {
+        self.schema_version = if !self.design_graph.is_empty() {
             SCHEMA_VERSION
+        } else if self.needs_v11() {
+            11
         } else if self.needs_v10() {
             10
         } else if self.needs_v9() {

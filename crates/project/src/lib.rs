@@ -1,5 +1,6 @@
 //! Versioned project model and reversible commands. Renderers consume revisions/deltas, not ECS state.
 pub mod catalog;
+pub mod design_graph;
 mod domain;
 pub mod dwg;
 pub mod dxf;
@@ -26,7 +27,7 @@ use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 pub use workflow::Artifact;
 
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -70,6 +71,8 @@ pub struct ProjectFile {
     records: Vec<(EntityId, Artifact)>,
     #[serde(default, skip_serializing_if = "VisionLayout::is_empty")]
     vision: VisionLayout,
+    #[serde(default, skip_serializing_if = "design_graph::DesignGraph::is_empty")]
+    design_graph: design_graph::DesignGraph,
 }
 fn unique_entities<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -151,6 +154,10 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq)]
 enum Edit {
     Batch(Vec<Edit>),
+    DesignGraph {
+        before: Box<design_graph::GraphPatch>,
+        after: Box<design_graph::GraphPatch>,
+    },
     Frame {
         before: LocalFrame,
         after: LocalFrame,
@@ -207,6 +214,7 @@ impl Project {
             site: None,
             records: vec![],
             vision: VisionLayout::default(),
+            design_graph: design_graph::DesignGraph::default(),
         };
         Self::from_file(file)
     }
@@ -227,6 +235,9 @@ impl Project {
             return Err(ProjectError::InvalidMetadata);
         }
         file.validate_records()?;
+        if !file.design_graph.valid_in(&file) {
+            return Err(ProjectError::InvalidMetadata);
+        }
         file.sync_schema();
         for e in file.entities.values() {
             e.shape.validate()?;
@@ -289,7 +300,7 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=11) {
+        if !matches!(version, 1..=12) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
@@ -325,6 +336,9 @@ impl Project {
         if file.schema_version < 11 && file.needs_v11() {
             return Err(ProjectError::InvalidMetadata);
         }
+        if file.schema_version < 12 && !file.design_graph.is_empty() {
+            return Err(ProjectError::InvalidMetadata);
+        }
         file.schema_version = SCHEMA_VERSION;
         Self::from_file(file)
     }
@@ -358,6 +372,15 @@ impl Project {
                 }
                 self.file.sync_schema();
                 last
+            }
+            Edit::DesignGraph { before, after } => {
+                (if forward { after } else { before }).apply(&mut self.file);
+                Delta {
+                    revision: rev,
+                    id: 0,
+                    entity: None,
+                    site_changed: false,
+                }
             }
             Edit::Frame { before, after } => {
                 self.file.frame = if forward { *after } else { *before };

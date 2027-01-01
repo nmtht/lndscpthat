@@ -3,6 +3,7 @@ mod catalog_editor;
 mod concept_pattern;
 mod detail_scene;
 mod document;
+mod graph_editor;
 mod paving_edit;
 mod source_workspace;
 mod visual;
@@ -40,6 +41,7 @@ pub enum DemoMode {
     Dwg,
     Site,
     Catalog,
+    DesignGraph,
     Dense,
     DenseStress,
 }
@@ -58,6 +60,24 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     {
         eprintln!(
             "Диагностика каталога: выберите новый путь; существующие файлы не перезаписываются."
+        );
+        return AppExit::error();
+    }
+    if mode == DemoMode::DesignGraph
+        && (path.exists()
+            || [
+                "seed.json",
+                "graph.png",
+                "preview.png",
+                "paving-graph.png",
+                "detail.png",
+                "detail3d.png",
+            ]
+            .iter()
+            .any(|suffix| path.with_extension(suffix).exists()))
+    {
+        eprintln!(
+            "Диагностика графа: выберите новый путь; существующие файлы не перезаписываются."
         );
         return AppExit::error();
     }
@@ -118,7 +138,7 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     crate::grove::install_project_environment(&mut app, detail_scene::LAYER, demo);
     if matches!(
         mode,
-        DemoMode::Site | DemoMode::Dense | DemoMode::DenseStress
+        DemoMode::Site | DemoMode::Dense | DemoMode::DenseStress | DemoMode::DesignGraph
     ) || (mode == DemoMode::Visual && std::env::var("PROJECT_WEATHER_QA").as_deref() == Ok("1"))
     {
         app.add_systems(
@@ -160,7 +180,13 @@ fn demo_tick(
         return;
     };
     if !cap.seeded {
-        let result = if *mode == DemoMode::Catalog {
+        let result = if *mode == DemoMode::DesignGraph {
+            visual::seed_design_graph(
+                &mut editor,
+                &mut state,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            )
+        } else if *mode == DemoMode::Catalog {
             visual::seed_catalog(
                 &mut editor,
                 &mut state,
@@ -238,6 +264,8 @@ fn demo_tick(
     let dense = matches!(*mode, DemoMode::Dense | DemoMode::DenseStress);
     let phases = if dense {
         6
+    } else if *mode == DemoMode::DesignGraph {
+        5
     } else if *mode == DemoMode::Catalog {
         4
     } else if qa_weather {
@@ -270,6 +298,14 @@ fn demo_tick(
             (KeyCode::F3, "detail3d-winter"),
             (KeyCode::F3, "detail3d-rain"),
             (KeyCode::F3, "detail-return"),
+        ][cap.phase]
+    } else if *mode == DemoMode::DesignGraph {
+        [
+            (KeyCode::F2, "graph"),
+            (KeyCode::F2, "preview"),
+            (KeyCode::F2, "paving-graph"),
+            (KeyCode::F3, "detail"),
+            (KeyCode::F3, "detail3d"),
         ][cap.phase]
     } else if *mode == DemoMode::Catalog {
         [
@@ -321,7 +357,18 @@ fn demo_tick(
             editor.doc.active,
             visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
         );
-        if *mode == DemoMode::Catalog {
+        if *mode == DemoMode::DesignGraph {
+            if let Err(error) = visual::design_capture_phase(
+                &mut editor,
+                &mut state,
+                cap.phase,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            ) {
+                eprintln!("Ошибка графа: {error}");
+                exit.write(AppExit::error());
+                return;
+            }
+        } else if *mode == DemoMode::Catalog {
             if let Err(error) = visual::catalog_capture_phase(
                 &mut editor,
                 &mut state,
@@ -366,7 +413,8 @@ fn demo_tick(
         }
         state.detail_3d = (*mode == DemoMode::Visual && matches!(cap.phase, 3 | 4 | 6 | 7))
             || (*mode == DemoMode::Site && cap.phase == 3)
-            || (dense && matches!(cap.phase, 2..=4));
+            || (dense && matches!(cap.phase, 2..=4))
+            || (*mode == DemoMode::DesignGraph && cap.phase == 4);
         if dense {
             state.detail_focus = None;
             state.detail_focus_epoch = state.detail_focus_epoch.wrapping_add(1);

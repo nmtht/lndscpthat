@@ -1,5 +1,6 @@
 //! Native graphical workspace presentation. Each workspace renders its own scene and inspector.
 mod catalog_ui;
+mod design_graph_ui;
 use super::{
     Editor, Space,
     concept_pattern::{self, Pattern},
@@ -381,6 +382,43 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ("←", Action::Previous, false),
             ("→", Action::Next, false),
         ],
+        Space::Concept if s.design.open => vec![
+            (
+                "Граф",
+                Action::DesignGraph(super::graph_editor::Edit::Plan(false)),
+                !s.design.plan,
+            ),
+            (
+                "План",
+                Action::DesignGraph(super::graph_editor::Edit::Plan(true)),
+                s.design.plan,
+            ),
+            (
+                "Узлы",
+                Action::DesignGraph(super::graph_editor::Edit::AddPalette(true)),
+                s.design.adding,
+            ),
+            (
+                "Вписать",
+                Action::DesignGraph(super::graph_editor::Edit::Fit),
+                false,
+            ),
+            (
+                "Предпросмотр",
+                Action::DesignGraph(super::graph_editor::Edit::Preview),
+                s.design.preview.is_some(),
+            ),
+            (
+                "Применить",
+                Action::DesignGraph(super::graph_editor::Edit::Apply),
+                false,
+            ),
+            (
+                "Закрыть граф",
+                Action::DesignGraph(super::graph_editor::Edit::Toggle),
+                false,
+            ),
+        ],
         Space::Concept => vec![
             ("Выбор", Action::Tool(Tool::Pick), s.tool == Tool::Pick),
             ("Дерево", Action::Tool(Tool::Tree), s.tool == Tool::Tree),
@@ -395,6 +433,11 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ("Маска", Action::Tool(Tool::Mask), s.tool == Tool::Mask),
             ("Готово", Action::Finish, false),
             ("Вписать", Action::Fit, false),
+            (
+                "Граф",
+                Action::DesignGraph(super::graph_editor::Edit::Toggle),
+                false,
+            ),
         ],
         Space::Detail => vec![
             ("Выбор", Action::Tool(Tool::Pick), !s.detail_3d),
@@ -435,6 +478,7 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             match e.doc.active {
                 Space::Vision if s.source.open => "ИСТОЧНИКИ / DWG",
                 Space::Vision => "ИДЕИ / СВЯЗИ / АЛЬБОМ",
+                Space::Concept if s.design.open => "ГРАФ / ПРАВИЛА",
                 Space::Concept => "ЭСКИЗ / КОМПОЗИЦИЯ",
                 Space::Detail => "ОБЪЕКТЫ / СПЕЦИФИКАЦИЯ",
             },
@@ -1630,6 +1674,7 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             TextKind::PathWidthNumber => "Ширина дорожки",
             TextKind::PlantText(..) => "Свойства растения",
             TextKind::CatalogField(..) => "Свойства карточки",
+            TextKind::GraphParam(..) => "Параметр узла",
         };
         label(p, parent, w, 43., title);
         let box_h = (h - 210.).clamp(130., 310.);
@@ -3450,7 +3495,29 @@ pub(super) fn draw(
     header(&mut p, root, &e, &state, size);
     let canvas = p.panel(root, layout.canvas, BG, true);
     let inspector = p.panel(root, layout.inspector, PANEL, true);
-    if e.doc.active == Space::Vision && state.source.open {
+    if e.doc.active == Space::Concept && state.design.open {
+        if state.design.plan {
+            draw_plan(
+                &mut p,
+                canvas,
+                &e,
+                &state,
+                layout.canvas.size(),
+                &references,
+            );
+            design_graph_ui::draw_preview(&mut p, canvas, &e, &state, layout.canvas.size());
+        } else {
+            design_graph_ui::draw_graph(&mut p, canvas, &e, &state, layout.canvas.size());
+        }
+        design_graph_ui::inspector(
+            &mut p,
+            inspector,
+            &e,
+            &state,
+            layout.inspector.width(),
+            layout.inspector.height(),
+        );
+    } else if e.doc.active == Space::Vision && state.source.open {
         draw_sources(
             &mut p,
             canvas,
