@@ -59,6 +59,8 @@ Rust, native desktop, local-first. Основная геометрия CPU/f64, 
 
 [CAD Lab / Sprint 2](docs/SPRINT_02.md): `cargo run --locked -p studio -- --cad project.lndscp.json`.
 
+[Каталоги и спецификации (L3)](docs/L3_CATALOGS.md): карточки растений и материалов, проектные конструкции, версии, применение и реальные количественные ведомости.
+
 [Диагностика аппаратного GPU (Medium 1080p)](docs/GPU_BENCHMARK.md): отдельный тест реальной Detail-сцены, без изменения проекта.
 
 Прежний [Render Lab](benchmarks/README.md) доступен через параметры бенчмарка.

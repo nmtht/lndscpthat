@@ -2,6 +2,7 @@
 //! view state, selection, drags and drafts never create parallel copies of it.
 use super::{
     Editor, Space,
+    catalog_editor::{self, Edit as CatalogEdit, Field as CatalogField, Kind as CatalogKind},
     concept_pattern::Pattern,
     detail_scene::DetailProjection,
     paving_edit::{self, Edit as PavingEdit, Field as PavingField, Page as PavingPage},
@@ -49,6 +50,7 @@ pub(super) enum TextKind {
     ScheduleExport,
     PathWidthNumber,
     PlantText(EntityId, u8),
+    CatalogField(EntityId, CatalogField),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -124,6 +126,7 @@ pub(super) struct State {
     pub detail_focus: Option<EntityId>,
     pub detail_focus_epoch: u64,
     pub detail_preview_world: Option<(EntityId, Point2)>,
+    pub catalog: catalog_editor::State,
     pub paving_page: PavingPage,
     pub paving_layer_start: usize,
     pub source: SourceState,
@@ -166,6 +169,7 @@ impl Default for State {
             detail_focus: None,
             detail_focus_epoch: 0,
             detail_preview_world: None,
+            catalog: catalog_editor::State::default(),
             paving_page: PavingPage::Surface,
             paving_layer_start: 0,
             source: SourceState::default(),
@@ -265,6 +269,7 @@ pub(super) enum Action {
     CoverVisible,
     EditPathWidth,
     EditPlantText(u8),
+    Catalog(CatalogEdit),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlantField {
@@ -391,6 +396,7 @@ impl State {
         }
     }
     pub fn prune(&mut self, project: &Project) {
+        self.catalog.prune(project);
         for group in &mut self.group {
             group.retain(|s| match s {
                 Selection::Record(id) => project.record(*id).is_some(),
@@ -573,6 +579,7 @@ impl State {
         if old == space {
             return;
         }
+        self.catalog.open = false;
         if old == Space::Concept
             && space == Space::Detail
             && let Some(s) = self.selected(Space::Concept)
@@ -708,6 +715,15 @@ impl State {
                 };
                 format!("{width} м")
             }
+            TextKind::CatalogField(id, field) => match e
+                .doc
+                .model
+                .record(id)
+                .and_then(|a| catalog_editor::value(a, field))
+            {
+                Some(v) => v,
+                None => return,
+            },
             TextKind::PlantText(id, field) => match e.doc.model.record(id) {
                 Some(Artifact::Plant { plant }) => match field {
                     0 => plant.species.clone(),
@@ -754,6 +770,7 @@ impl State {
                     | TextKind::SourceAlignment(..)
                     | TextKind::PathWidthNumber
                     | TextKind::PlantText(..)
+                    | TextKind::CatalogField(..)
             ),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
@@ -768,7 +785,10 @@ impl State {
             .clone()
             .ok_or("Поле редактирования не открыто")?;
         let value = edit.buffer.trim().to_owned();
-        if value.is_empty() && !matches!(edit.kind, TextKind::PlantText(_, 1)) {
+        if value.is_empty()
+            && !matches!(edit.kind, TextKind::PlantText(_, 1))
+            && !matches!(edit.kind,TextKind::CatalogField(_,f) if f.optional())
+        {
             return Err("Введите текст или значение".into());
         }
         if matches!(
@@ -781,6 +801,7 @@ impl State {
                         if self.source.job_active {
                             return Err("Дождитесь завершения операции или отмените её".into());
                         }
+                        self.catalog = catalog_editor::State::default();
                         self.source.job_epoch = self.source.job_epoch.wrapping_add(1);
                         self.source.job_active = true;
                         self.source.request = Some(source_workspace::Request::Import {
@@ -838,6 +859,14 @@ impl State {
             self.editing = None;
             self.confirm_reload = false;
             e.status = "Точная ширина сохранена".into();
+            return Ok(());
+        }
+        if let TextKind::CatalogField(id, field) = edit.kind {
+            let a = e.doc.model.record(id).ok_or("Карточка не найдена")?;
+            let next = catalog_editor::set_field(a, field, &value)?;
+            self.change(e, Command::ReplaceRecord { id, item: next })?;
+            self.editing = None;
+            e.status = "Версия карточки сохранена; размещённые объекты не изменены".into();
             return Ok(());
         }
         if let TextKind::PlantText(id, field) = edit.kind {
@@ -906,7 +935,8 @@ impl State {
             | TextKind::SourceAlignment(..)
             | TextKind::ScheduleExport
             | TextKind::PathWidthNumber
-            | TextKind::PlantText(..) => {
+            | TextKind::PlantText(..)
+            | TextKind::CatalogField(..) => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -1170,6 +1200,189 @@ impl State {
         }
         self.change(e, Command::Batch(commands))?;
         e.status = "Параметры выбранных растений обновлены".into();
+        Ok(())
+    }
+    fn edit_catalog(
+        &mut self,
+        e: &mut Editor,
+        action: CatalogEdit,
+        size: Vec2,
+    ) -> Result<(), String> {
+        match action {
+            CatalogEdit::Open(kind) | CatalogEdit::Tab(kind) => {
+                if self.drawing || !self.brush_preview.is_empty() {
+                    return Err("Сначала завершите или отмените эскиз".into());
+                }
+                self.tool = Tool::Pick;
+                self.group_mode = false;
+                self.drag = None;
+                self.catalog.open = true;
+                self.catalog.kind = kind;
+                self.catalog.selected = None;
+                self.catalog.snapshot_object = None;
+                self.catalog.material_pick = None;
+                self.catalog.page = 0;
+                self.catalog.start = 0;
+                self.catalog.layer_start = 0;
+                e.status =
+                    "Каталог текущего проекта · карточки не считаются размещёнными объектами"
+                        .into();
+            }
+            CatalogEdit::Close => {
+                self.catalog.open = false;
+                self.catalog.material_pick = None;
+            }
+            CatalogEdit::Back => {
+                self.catalog.material_pick = None;
+                self.catalog.selected = None;
+                self.catalog.snapshot_object = None;
+                self.catalog.page = 0;
+            }
+            CatalogEdit::Select(id) => {
+                if !e
+                    .doc
+                    .model
+                    .record(id)
+                    .is_some_and(|a| self.catalog.kind.matches(a))
+                {
+                    return Err("Карточка не найдена".into());
+                }
+                self.catalog.selected = Some(id);
+                self.catalog.snapshot_object = None;
+                self.catalog.page = 0;
+                self.catalog.layer_start = 0;
+            }
+            CatalogEdit::ShowSnapshot(id) => {
+                let binding = e
+                    .doc
+                    .model
+                    .catalog_binding(id)
+                    .ok_or("Снимок отсутствует")?;
+                self.catalog.kind = match &binding.snapshot {
+                    project::catalog::CatalogSnapshot::Plant { .. } => CatalogKind::Plant,
+                    project::catalog::CatalogSnapshot::Paving { .. } => CatalogKind::Paving,
+                };
+                self.catalog.open = true;
+                self.catalog.snapshot_object = Some(id);
+                self.catalog.selected = None;
+            }
+            CatalogEdit::PickMaterial(target) => {
+                let id = self.catalog.selected.ok_or("Выберите конструкцию")?;
+                if !matches!(e.doc.model.record(id), Some(Artifact::PavingCatalog { .. })) {
+                    return Err("Выберите конструкцию".into());
+                }
+                self.catalog.material_pick = Some(target);
+                self.catalog.material_start = 0;
+            }
+            CatalogEdit::PickBack => self.catalog.material_pick = None,
+            CatalogEdit::PickStep(delta) => {
+                let len = catalog_editor::entries(&e.doc.model, CatalogKind::Material).len();
+                self.catalog.material_start = self
+                    .catalog
+                    .material_start
+                    .saturating_add_signed(delta as isize)
+                    .min(len.saturating_sub(4));
+            }
+            CatalogEdit::PickExisting(material) => {
+                let id = self.catalog.selected.ok_or("Выберите конструкцию")?;
+                let target = self.catalog.material_pick.ok_or("Выбор материала закрыт")?;
+                let a = e.doc.model.record(id).ok_or("Конструкция не найдена")?;
+                let next = catalog_editor::assign_material(a, target, &e.doc.model, material)?;
+                self.change(e, Command::ReplaceRecord { id, item: next })?;
+                self.catalog.material_pick = None;
+                e.status = "Материал зафиксирован в новой версии конструкции".into();
+            }
+            CatalogEdit::Page(page) => {
+                self.catalog.page = page;
+                self.catalog.layer_start = 0;
+            }
+            CatalogEdit::ListStep(delta) => {
+                let len = catalog_editor::entries(&e.doc.model, self.catalog.kind).len();
+                self.catalog.start = (self.catalog.start as i32 + delta).max(0) as usize;
+                self.catalog.start = self.catalog.start.min(len.saturating_sub(4));
+            }
+            CatalogEdit::LayerStep(delta) => {
+                let Some(Artifact::PavingCatalog { entry }) =
+                    self.catalog.selected.and_then(|id| e.doc.model.record(id))
+                else {
+                    return Err("Выберите конструкцию".into());
+                };
+                self.catalog.layer_start = ((self.catalog.layer_start as i32 + delta).max(0)
+                    as usize)
+                    .min(entry.profile.layers.len().saturating_sub(2));
+            }
+            CatalogEdit::New | CatalogEdit::FromObject => {
+                let item = if action == CatalogEdit::New {
+                    catalog_editor::new_entry(self.catalog.kind)
+                } else {
+                    let id = self
+                        .choice_record(Space::Detail)
+                        .ok_or("Выберите детальный объект")?;
+                    catalog_editor::copy_from_object(&e.doc.model, id)?
+                };
+                self.catalog.kind = if matches!(&item, Artifact::PlantCatalog { .. }) {
+                    CatalogKind::Plant
+                } else if matches!(&item, Artifact::MaterialCatalog { .. }) {
+                    CatalogKind::Material
+                } else {
+                    CatalogKind::Paving
+                };
+                let id = self.change(e, Command::Append(item))?;
+                self.catalog.selected = Some(id);
+                self.catalog.page = 0;
+                self.catalog.layer_start = 0;
+                e.status =
+                    "Создана карточка · пример/ввод пользователя, источник не подтверждён".into();
+            }
+            CatalogEdit::Field(field) => {
+                let id = self.catalog.selected.ok_or("Выберите карточку")?;
+                self.open_editor(e, TextKind::CatalogField(id, field));
+            }
+            CatalogEdit::Apply => {
+                let catalog = self.catalog.selected.ok_or("Выберите карточку")?;
+                let target = self
+                    .choice_record(e.doc.active)
+                    .ok_or("Выберите замысел или детальный объект на плане")?;
+                let (concept, actual) = match e.doc.model.record(target) {
+                    Some(Artifact::Symbol { .. } | Artifact::Surface { .. }) => (target, None),
+                    Some(Artifact::Plant { plant }) => (plant.source_concept, Some(target)),
+                    Some(Artifact::Paving { paving }) => (paving.source_surface, Some(target)),
+                    _ => return Err("Карточка применима к замыслу или детальному объекту".into()),
+                };
+                let delta = if let Some(id) = actual {
+                    e.doc.model.apply_catalog(id, catalog)
+                } else {
+                    e.doc.model.detail_from_catalog(concept, catalog)
+                }
+                .map_err(|x| {
+                    operation_error("Карточка не применена: проверьте тип и значения", x)
+                })?;
+                self.switch(e, Space::Detail, size);
+                self.catalog.open = false;
+                self.choose(Space::Detail, Some(Selection::Record(delta.id)));
+                self.detail_focus = Some(delta.id);
+                self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
+                self.choose(Space::Concept, Some(Selection::Record(concept)));
+                self.group[Space::Detail as usize].clear();
+                self.confirm_reload = false;
+                e.status =
+                    "Карточка применена одним действием; замысел и геометрия сохранены".into();
+            }
+            other => {
+                let id = self.catalog.selected.ok_or("Выберите карточку")?;
+                let a = e.doc.model.record(id).ok_or("Карточка не найдена")?;
+                let next = catalog_editor::mutate(a, other)?;
+                self.change(e, Command::ReplaceRecord { id, item: next })?;
+                if let Some(Artifact::PavingCatalog { entry }) = e.doc.model.record(id) {
+                    self.catalog.layer_start = self
+                        .catalog
+                        .layer_start
+                        .min(entry.profile.layers.len().saturating_sub(2));
+                }
+                e.status =
+                    "Новая версия карточки сохранена; размещённые объекты не менялись".into();
+            }
+        }
         Ok(())
     }
     fn edit_paving(
@@ -1721,6 +1934,7 @@ impl State {
                 )?;
                 e.status="Площадная спецификация обновлена; декоративные травинки не являются отдельными объектами".into();
             }
+            Action::Catalog(action) => self.edit_catalog(e, action, size)?,
             Action::EditPathWidth => self.open_editor(e, TextKind::PathWidthNumber),
             Action::EditPlantText(field) => {
                 let id = self
@@ -1890,7 +2104,10 @@ impl State {
                     .choice_record(Space::Detail)
                     .and_then(|id| e.doc.model.record(id))
                     .and_then(|a| match a {
-                        Artifact::Paving { paving } => Some(paving.layers.len()),
+                        Artifact::Paving { paving } => Some(
+                            paving.layers.len()
+                                + usize::from(self.paving_page == PavingPage::Quantities),
+                        ),
                         _ => None,
                     })
                     .unwrap_or_default();
@@ -3047,6 +3264,204 @@ pub(super) fn seed_site(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(),
     Ok(())
 }
 /// Reproducible vertical scenario through the same visual actions and pointer gestures as the window.
+/// Scripted native action path for CI; the same right-panel catalogue and project commands
+/// used by pointer interaction create authoritative records and four real screen captures.
+pub(super) fn seed_catalog(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
+    let catalog =
+        |s: &mut State, e: &mut Editor, a: CatalogEdit| s.apply(e, Action::Catalog(a), size);
+    let field =
+        |s: &mut State, e: &mut Editor, f: CatalogField, value: &str| -> Result<(), String> {
+            catalog(s, e, CatalogEdit::Field(f))?;
+            s.editing.as_mut().ok_or("Поле не открыто")?.buffer = value.into();
+            s.apply(e, Action::ApplyText, size)
+        };
+    s.apply(e, Action::Tab(Space::Concept), size)?;
+    let source = s.change(
+        e,
+        Command::Append(Artifact::Symbol {
+            symbol: ConceptSymbol {
+                generation: None,
+                kind: ConceptKind::Tree,
+                label: "Условное дерево".into(),
+                position: Point2::new(-5., 5.),
+                diameter_m: 5.,
+                note: None,
+            },
+        }),
+    )?;
+    s.choose(Space::Concept, Some(Selection::Record(source)));
+    let original = e.doc.model.record(source).cloned();
+    catalog(s, e, CatalogEdit::Open(CatalogKind::Plant))?;
+    catalog(s, e, CatalogEdit::New)?;
+    let plant_card = s.catalog.selected.ok_or("Нет карточки")?;
+    for (f, v) in [
+        (CatalogField::Name, "Проектная берёза"),
+        (CatalogField::Cultivar, "Пример сорта"),
+        (CatalogField::RootBall, "50"),
+        (CatalogField::Container, "60"),
+        (CatalogField::Spacing, "4.5"),
+        (CatalogField::Source, "Синтетический ввод QA | 2027-01-01"),
+    ] {
+        field(s, e, f, v)?;
+    }
+    catalog(s, e, CatalogEdit::Apply)?;
+    let plant = s.choice_record(Space::Detail).ok_or("Нет экземпляра")?;
+    let frozen = e
+        .doc
+        .model
+        .catalog_binding(plant)
+        .ok_or("Нет паспорта")?
+        .clone();
+    catalog(s, e, CatalogEdit::ShowSnapshot(plant))?;
+    catalog(s, e, CatalogEdit::Select(plant_card))?;
+    field(s, e, CatalogField::Cultivar, "Новый пример сорта")?;
+    if e.doc.model.catalog_binding(plant) != Some(&frozen) {
+        return Err("Редактирование карточки изменило паспорт".into());
+    }
+    catalog(s, e, CatalogEdit::Apply)?;
+    s.apply(e, Action::Undo, size)?;
+    if e.doc.model.catalog_binding(plant) != Some(&frozen) {
+        return Err("Отмена не вернула паспорт".into());
+    }
+    s.apply(e, Action::Redo, size)?;
+    if e.doc.model.record(source).cloned() != original {
+        return Err("Замысел растения изменился".into());
+    }
+    s.apply(e, Action::Tab(Space::Concept), size)?;
+    let surface = s.change(
+        e,
+        Command::CreateConceptSurface(SurfaceDraft {
+            vertices: vec![
+                Point2::new(0., 0.),
+                Point2::new(10., 0.),
+                Point2::new(10., 10.),
+                Point2::new(0., 10.),
+            ],
+            label: "Эскиз покрытия · 100 м²".into(),
+            note: None,
+            tint: [165, 150, 115],
+            texture_ref: None,
+        }),
+    )?;
+    // Creation of a paired geometry+record returns the record identity.
+    let surface = if matches!(e.doc.model.record(surface), Some(Artifact::Surface { .. })) {
+        surface
+    } else {
+        e.doc
+            .model
+            .records()
+            .iter()
+            .rev()
+            .find_map(|(id, a)| matches!(a, Artifact::Surface { .. }).then_some(*id))
+            .ok_or("Нет контура")?
+    };
+    s.choose(Space::Concept, Some(Selection::Record(surface)));
+    catalog(s, e, CatalogEdit::Open(CatalogKind::Material))?;
+    catalog(s, e, CatalogEdit::New)?;
+    let material = s.catalog.selected.ok_or("Нет карточки материала")?;
+    field(s, e, CatalogField::Name, "Камень · проектный образец")?;
+    field(
+        s,
+        e,
+        CatalogField::Specification,
+        "Иллюстративный материал, без паспорта поставщика",
+    )?;
+    catalog(s, e, CatalogEdit::Tab(CatalogKind::Paving))?;
+    catalog(s, e, CatalogEdit::New)?;
+    for (f, v) in [
+        (CatalogField::Name, "Конструкция · пример"),
+        (CatalogField::FormatX, "300"),
+        (CatalogField::FormatY, "150"),
+        (CatalogField::Joint, "5"),
+        (CatalogField::Thickness, "65"),
+        (CatalogField::LayerThickness(0), "40"),
+        (CatalogField::LayerThickness(1), "160"),
+    ] {
+        field(s, e, f, v)?;
+    }
+    catalog(
+        s,
+        e,
+        CatalogEdit::PickMaterial(catalog_editor::MaterialTarget::Top),
+    )?;
+    catalog(s, e, CatalogEdit::PickExisting(material))?;
+    catalog(s, e, CatalogEdit::CyclePattern)?;
+    catalog(s, e, CatalogEdit::Apply)?;
+    let paving = s.choice_record(Space::Detail).ok_or("Нет покрытия")?;
+    let q = e.doc.model.paving_quantities(paving).ok_or("Нет объёмов")?;
+    if (q.area_m2 - 100.).abs() > 1e-8
+        || (q.total_volume_m3 - 26.5).abs() > 1e-8
+        || q.joint_mm != Some(5.)
+    {
+        return Err("Неверные объёмы".into());
+    }
+    s.apply(e, Action::Save, size)?;
+    let saved = e.doc.model.to_json().map_err(|x| x.to_string())?;
+    e.key(KeyCode::KeyO, true, None)?;
+    if e.doc.model.to_json().map_err(|x| x.to_string())? != saved {
+        return Err("Каталог изменился при открытии".into());
+    }
+    s.saved_revision = e.doc.model.revision();
+    s.apply(e, Action::ScheduleExport, size)?;
+    s.editing.as_mut().ok_or("Нет поля ведомости")?.buffer = e
+        .path
+        .with_extension("schedule.csv")
+        .to_string_lossy()
+        .into_owned();
+    s.apply(e, Action::ApplyText, size)?;
+    Ok(())
+}
+pub(super) fn catalog_capture_phase(
+    e: &mut Editor,
+    s: &mut State,
+    phase: usize,
+    size: Vec2,
+) -> Result<(), String> {
+    let (plant, plant_card, paving, paving_card) = {
+        let find = |predicate: fn(&Artifact) -> bool| {
+            e.doc
+                .model
+                .records()
+                .iter()
+                .find_map(|(id, a)| predicate(a).then_some(*id))
+                .ok_or("Нет записи каталога")
+        };
+        (
+            find(|a| matches!(a, Artifact::Plant { .. }))?,
+            find(|a| matches!(a, Artifact::PlantCatalog { .. }))?,
+            find(|a| matches!(a, Artifact::Paving { .. }))?,
+            find(|a| matches!(a, Artifact::PavingCatalog { .. }))?,
+        )
+    };
+    let action =
+        |s: &mut State, e: &mut Editor, a: CatalogEdit| s.apply(e, Action::Catalog(a), size);
+    match phase {
+        0 => {
+            s.choose(Space::Detail, Some(Selection::Record(plant)));
+            action(s, e, CatalogEdit::Open(CatalogKind::Plant))?;
+            action(s, e, CatalogEdit::Select(plant_card))?;
+            action(s, e, CatalogEdit::Page(2))?;
+        }
+        1 => {
+            s.choose(Space::Detail, Some(Selection::Record(plant)));
+            action(s, e, CatalogEdit::ShowSnapshot(plant))?;
+        }
+        2 => {
+            s.choose(Space::Detail, Some(Selection::Record(paving)));
+            action(s, e, CatalogEdit::Open(CatalogKind::Paving))?;
+            action(s, e, CatalogEdit::Select(paving_card))?;
+            action(s, e, CatalogEdit::Page(2))?;
+        }
+        3 => {
+            s.choose(Space::Detail, Some(Selection::Record(paving)));
+            action(s, e, CatalogEdit::Close)?;
+            s.apply(e, Action::PavingPage(PavingPage::Quantities), size)?;
+        }
+        _ => return Err("Неизвестный кадр каталога".into()),
+    };
+    Ok(())
+}
+
 pub(super) fn seed(e: &mut Editor, s: &mut State, size: Vec2) -> Result<(), String> {
     s.fit(&e.doc.model, Space::Vision, size);
     for text in [
@@ -3150,6 +3565,78 @@ mod tests {
             load_epoch: 0,
             native: false,
         }
+    }
+    #[test]
+    fn catalog_native_actions_apply_frozen_revision_and_undo_atomically() {
+        let size = Vec2::new(1440., 900.);
+        let (mut e, mut s) = (editor(), State::default());
+        s.apply(&mut e, Action::Tab(Space::Concept), size).unwrap();
+        s.apply(&mut e, Action::Tool(Tool::Tree), size).unwrap();
+        s.press(&mut e, size * 0.4).unwrap();
+        let source = s.choice_record(Space::Concept).unwrap();
+        let original = e.doc.model.record(source).cloned();
+        let edit = |s: &mut State, e: &mut Editor, field: CatalogField, value: &str| {
+            s.apply(e, Action::Catalog(CatalogEdit::Field(field)), size)
+                .unwrap();
+            s.editing.as_mut().unwrap().buffer = value.into();
+            s.apply(e, Action::ApplyText, size).unwrap();
+        };
+        s.apply(
+            &mut e,
+            Action::Catalog(CatalogEdit::Open(CatalogKind::Plant)),
+            size,
+        )
+        .unwrap();
+        s.apply(&mut e, Action::Catalog(CatalogEdit::New), size)
+            .unwrap();
+        let card = s.catalog.selected.unwrap();
+        edit(&mut s, &mut e, CatalogField::Name, "Питомник · проект");
+        edit(&mut s, &mut e, CatalogField::Cultivar, "Example");
+        edit(&mut s, &mut e, CatalogField::RootBall, "50,5");
+        edit(&mut s, &mut e, CatalogField::Container, "60");
+        let revision = match e.doc.model.record(card).unwrap() {
+            Artifact::PlantCatalog { entry } => entry.revision,
+            _ => panic!(),
+        };
+        assert!(
+            !e.doc
+                .model
+                .records()
+                .iter()
+                .any(|(_, a)| matches!(a, Artifact::Plant { .. }))
+        );
+        s.apply(&mut e, Action::Catalog(CatalogEdit::Apply), size)
+            .unwrap();
+        let object = s.choice_record(Space::Detail).unwrap();
+        let binding = e.doc.model.catalog_binding(object).unwrap().clone();
+        assert!(
+            matches!(&binding.snapshot, project::catalog::CatalogSnapshot::Plant{entry} if entry.revision==revision&&entry.profile.root_ball_diameter_cm==Some(50.5)&&entry.profile.container_litres==Some(60.))
+        );
+        assert_eq!(e.doc.model.record(source).cloned(), original);
+        s.apply(
+            &mut e,
+            Action::Catalog(CatalogEdit::ShowSnapshot(object)),
+            size,
+        )
+        .unwrap();
+        s.apply(&mut e, Action::Catalog(CatalogEdit::Select(card)), size)
+            .unwrap();
+        edit(&mut s, &mut e, CatalogField::Cultivar, "Edited");
+        assert_eq!(e.doc.model.catalog_binding(object), Some(&binding));
+        s.apply(&mut e, Action::Catalog(CatalogEdit::Apply), size)
+            .unwrap();
+        assert_eq!(s.choice_record(Space::Detail), Some(object));
+        assert!(
+            matches!(e.doc.model.record(object),Some(Artifact::Plant{plant}) if plant.cultivar.as_deref()==Some("Edited"))
+        );
+        s.apply(&mut e, Action::Undo, size).unwrap();
+        assert_eq!(e.doc.model.catalog_binding(object), Some(&binding));
+        s.apply(&mut e, Action::Redo, size).unwrap();
+        assert!(
+            matches!(e.doc.model.record(object),Some(Artifact::Plant{plant}) if plant.cultivar.as_deref()==Some("Edited"))
+        );
+        let json = e.doc.model.to_json().unwrap();
+        assert_eq!(Project::from_json(&json).unwrap().to_json().unwrap(), json);
     }
     #[test]
     fn direct_graph_and_semantic_detail_workflow() {

@@ -110,6 +110,81 @@ impl Plan {
         })
     }
 }
+/// Versioned passport columns are actual instance fields plus explicitly frozen source metadata.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DetailPassport {
+    pub catalog_id: Option<u64>,
+    pub catalog_revision: Option<u32>,
+    pub overridden: Option<bool>,
+    pub cultivar: String,
+    pub planting_height_m: Option<f64>,
+    pub planting_crown_m: Option<f64>,
+    pub mature_height_m: Option<f64>,
+    pub mature_crown_m: Option<f64>,
+    pub growth_years: Option<u16>,
+    pub root_ball_cm: Option<f64>,
+    pub container_litres: Option<f64>,
+    pub planting_spacing_m: Option<f64>,
+    pub format_x_mm: Option<f64>,
+    pub format_y_mm: Option<f64>,
+    pub joint_mm: Option<f64>,
+    pub pattern: String,
+    pub material_catalog_id: Option<u64>,
+    pub material_revision: Option<u32>,
+    pub material_specification: String,
+    pub material_declared_source: String,
+    pub material_declared_date: String,
+    pub specification: String,
+    pub declared_source: String,
+    pub declared_date: String,
+}
+impl DetailPassport {
+    fn for_object(model: &Project, id: u64) -> Self {
+        use project::catalog::CatalogSnapshot;
+        let mut out = Self::default();
+        if let Some(b) = model.catalog_binding(id) {
+            out.catalog_id = Some(b.catalog_id);
+            out.overridden = model.catalog_overridden(id);
+            let source = match &b.snapshot {
+                CatalogSnapshot::Plant { entry } => {
+                    out.catalog_revision = Some(entry.revision);
+                    out.root_ball_cm = entry.profile.root_ball_diameter_cm;
+                    out.container_litres = entry.profile.container_litres;
+                    out.planting_spacing_m = entry.profile.spacing_m;
+                    entry.profile.source.as_ref()
+                }
+                CatalogSnapshot::Paving { entry } => {
+                    out.catalog_revision = Some(entry.revision);
+                    out.joint_mm = Some(entry.profile.joint_mm);
+                    entry.profile.source.as_ref()
+                }
+            };
+            if let Some(source) = source {
+                out.declared_source = source.reference.clone();
+                out.declared_date = source.date.clone();
+            }
+        }
+        match model.record(id) {
+            Some(Artifact::Plant { plant }) => {
+                out.cultivar = plant.cultivar.clone().unwrap_or_default();
+                out.planting_height_m = Some(plant.planting_height_m);
+                out.planting_crown_m = Some(plant.planting_crown_m);
+                out.mature_height_m = Some(plant.mature_height_m);
+                out.mature_crown_m = Some(plant.mature_crown_m);
+                out.growth_years = Some(plant.growth_years);
+                out.specification = plant.specification.clone();
+            }
+            Some(Artifact::Paving { paving }) => {
+                out.format_x_mm = Some(paving.format_mm[0]);
+                out.format_y_mm = Some(paving.format_mm[1]);
+                out.pattern = paving.pattern.clone();
+                out.specification = paving.specification.clone();
+            }
+            _ => {}
+        }
+        out
+    }
+}
 /// Current Studio quantities: explicit Detail records, never generated preview or legacy scatter.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DetailRow {
@@ -121,6 +196,7 @@ pub struct DetailRow {
     pub amount: f64,
     pub thickness_mm: Option<f64>,
     pub volume_m3: Option<f64>,
+    pub passport: DetailPassport,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DetailSchedule {
@@ -158,6 +234,7 @@ impl DetailSchedule {
                         amount: 1.,
                         thickness_mm: None,
                         volume_m3: None,
+                        passport: DetailPassport::for_object(model, *id),
                     });
                 }
                 Artifact::GroundCover { cover } => {
@@ -174,6 +251,7 @@ impl DetailSchedule {
                         amount: area,
                         thickness_mm: None,
                         volume_m3: None,
+                        passport: DetailPassport::default(),
                     });
                 }
                 Artifact::Paving { paving: record } => {
@@ -185,21 +263,52 @@ impl DetailSchedule {
                     let Shape::Polygon { vertices } = shape else {
                         return Err("Неверный контур покрытия".into());
                     };
-                    let area = shape.area().ok_or("Нет площади покрытия")?;
                     add_polygon(vertices);
-                    for (material, thickness) in
-                        std::iter::once((&record.material, record.thickness_mm))
-                            .chain(record.layers.iter().map(|l| (&l.material, l.thickness_mm)))
-                    {
+                    let quantities = model
+                        .paving_quantities(*id)
+                        .ok_or("Неверные объёмы покрытия")?;
+                    for (i, layer) in quantities.layers.iter().enumerate() {
+                        let mut passport = DetailPassport::for_object(model, *id);
+                        if let Some(binding) = model.catalog_binding(*id)
+                            && let project::catalog::CatalogSnapshot::Paving { entry } =
+                                &binding.snapshot
+                        {
+                            let selection = if i == 0 {
+                                Some(&entry.profile.material)
+                            } else {
+                                (record.layers.len() == entry.profile.layers.len())
+                                    .then(|| entry.profile.layers.get(i - 1))
+                                    .flatten()
+                                    .map(|l| &l.material)
+                            };
+                            let key = if i == 0 {
+                                Some(record.material.as_str())
+                            } else {
+                                record.layers.get(i - 1).map(|l| l.material.as_str())
+                            };
+                            if let Some(selection) = selection
+                                && Some(selection.renderer_key.as_str()) == key
+                            {
+                                passport.material_catalog_id = selection.catalog_id;
+                                passport.material_revision = selection.catalog_revision;
+                                passport.material_specification =
+                                    selection.specification.clone().unwrap_or_default();
+                                if let Some(source) = &selection.source {
+                                    passport.material_declared_source = source.reference.clone();
+                                    passport.material_declared_date = source.date.clone();
+                                }
+                            }
+                        }
                         rows.push(DetailRow {
                             id: *id,
                             source: record.source_surface,
                             item: "Слой покрытия".into(),
-                            material: material.clone(),
+                            material: layer.material.clone(),
                             units: "м²".into(),
-                            amount: area,
-                            thickness_mm: Some(thickness),
-                            volume_m3: Some(area * thickness / 1000.),
+                            amount: quantities.area_m2,
+                            thickness_mm: Some(layer.thickness_mm),
+                            volume_m3: Some(layer.volume_m3),
+                            passport,
                         });
                     }
                 }
@@ -221,6 +330,7 @@ impl DetailSchedule {
                     amount: area,
                     thickness_mm: None,
                     volume_m3: None,
+                    passport: DetailPassport::default(),
                 });
             }
             let boundary = polygon(&geometry.boundary, origin);
@@ -252,24 +362,54 @@ impl DetailSchedule {
             };
             format!("\"{prefix}{}\"", s.replace('"', "\"\""))
         }
-        let mut result =
-            String::from("id,source_id,объект,материал,единица,количество,толщина_мм,объём_м3\n");
+        let mut result = String::from(
+            "id,source_id,объект,материал,единица,количество,толщина_мм,объём_м3,карточка_id,версия,локальные_правки,сорт,посадочная_высота_м,посадочная_крона_м,зрелая_высота_м,зрелая_крона_м,лет_до_зрелости,ком_см,контейнер_л,шаг_м,формат_X_мм,формат_Y_мм,шов_мм,раскладка,материал_id,версия_материала,спецификация_материала,заявленный_источник_материала,дата_источника_материала,спецификация,заявленный_источник_не_проверен,дата_источника\n",
+        );
+        fn decimal(v: Option<f64>) -> String {
+            v.map_or(String::new(), |n| format!("{n:.6}"))
+        }
+        fn scalar<T: ToString>(v: Option<T>) -> String {
+            v.map_or(String::new(), |x| x.to_string())
+        }
         for r in &self.rows {
-            let thickness = r.thickness_mm.map_or(String::new(), |n| format!("{n:.6}"));
-            let volume = r.volume_m3.map_or(String::new(), |n| format!("{n:.6}"));
-            writeln!(
-                result,
-                "{},{},{},{},{},{:.6},{},{}",
-                r.id,
-                r.source,
+            let p = &r.passport;
+            let fields = vec![
+                r.id.to_string(),
+                r.source.to_string(),
                 cell(&r.item),
                 cell(&r.material),
                 cell(&r.units),
-                r.amount,
-                thickness,
-                volume
-            )
-            .unwrap();
+                format!("{:.6}", r.amount),
+                decimal(r.thickness_mm),
+                decimal(r.volume_m3),
+                scalar(p.catalog_id),
+                scalar(p.catalog_revision),
+                p.overridden.map_or(String::new(), |v| {
+                    if v { "да".into() } else { "нет".into() }
+                }),
+                cell(&p.cultivar),
+                decimal(p.planting_height_m),
+                decimal(p.planting_crown_m),
+                decimal(p.mature_height_m),
+                decimal(p.mature_crown_m),
+                scalar(p.growth_years),
+                decimal(p.root_ball_cm),
+                decimal(p.container_litres),
+                decimal(p.planting_spacing_m),
+                decimal(p.format_x_mm),
+                decimal(p.format_y_mm),
+                decimal(p.joint_mm),
+                cell(&p.pattern),
+                scalar(p.material_catalog_id),
+                scalar(p.material_revision),
+                cell(&p.material_specification),
+                cell(&p.material_declared_source),
+                cell(&p.material_declared_date),
+                cell(&p.specification),
+                cell(&p.declared_source),
+                cell(&p.declared_date),
+            ];
+            writeln!(result, "{}", fields.join(",")).unwrap();
         }
         result
     }
@@ -794,6 +934,72 @@ pub fn export_bundle(model: &Project, directory: &Path) -> Result<Quantities, St
 mod tests {
     use super::*;
     use project::exchange::fixture_project;
+    #[test]
+    fn catalog_specification_csv_uses_real_instances_and_frozen_versions() {
+        use project::{
+            Command, ConceptKind, ConceptSymbol, Crs,
+            catalog::{CatalogSource, PlantCatalogEntry},
+        };
+        let mut model = Project::new(
+            Crs::Local {
+                name: "test".into(),
+            },
+            Point2::default(),
+        )
+        .unwrap();
+        let source = model
+            .execute(Command::Append(Artifact::Symbol {
+                symbol: ConceptSymbol {
+                    generation: None,
+                    kind: ConceptKind::Tree,
+                    label: "symbol".into(),
+                    position: Point2::new(1., 2.),
+                    diameter_m: 4.,
+                    note: None,
+                },
+            }))
+            .unwrap()
+            .id;
+        let mut entry = PlantCatalogEntry::default();
+        entry.profile.cultivar = Some("=formula".into());
+        entry.profile.root_ball_diameter_cm = Some(45.);
+        entry.profile.container_litres = Some(60.);
+        entry.profile.source = Some(CatalogSource {
+            reference: "User reference".into(),
+            date: "2027-01-01".into(),
+        });
+        let card = model
+            .execute(Command::Append(Artifact::PlantCatalog {
+                entry: entry.clone(),
+            }))
+            .unwrap()
+            .id;
+        assert_eq!(DetailSchedule::from_project(&model).unwrap().plants, 0);
+        let id = model.detail_from_catalog(source, card).unwrap().id;
+        entry.revision += 1;
+        entry.profile.root_ball_diameter_cm = Some(90.);
+        model
+            .execute(Command::ReplaceRecord {
+                id: card,
+                item: Artifact::PlantCatalog { entry },
+            })
+            .unwrap();
+        let report = DetailSchedule::from_project(&model).unwrap();
+        assert_eq!(report.plants, 1);
+        assert_eq!(report.rows.len(), 1);
+        let r = &report.rows[0];
+        assert_eq!(r.id, id);
+        assert_eq!(r.passport.catalog_revision, Some(1));
+        assert_eq!(r.passport.root_ball_cm, Some(45.));
+        assert_eq!(r.passport.declared_source, "User reference");
+        let csv = report.csv();
+        assert!(
+            csv.starts_with("id,source_id,объект,материал,единица,количество,толщина_мм,объём_м3,")
+        );
+        assert!(csv.contains("'=formula"));
+        assert!(csv.contains("45.000000"));
+        assert!(!csv.contains("90.000000"));
+    }
     #[test]
     fn exact_area_and_counts() {
         let p = fixture_project().unwrap();

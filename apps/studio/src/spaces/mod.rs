@@ -1,4 +1,5 @@
 pub(crate) mod benchmark;
+mod catalog_editor;
 mod concept_pattern;
 mod detail_scene;
 mod document;
@@ -38,10 +39,28 @@ pub enum DemoMode {
     Sources,
     Dwg,
     Site,
+    Catalog,
     Dense,
     DenseStress,
 }
 pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
+    if mode == DemoMode::Catalog
+        && (path.exists()
+            || [
+                "schedule.csv",
+                "plant-card.png",
+                "plant-passport.png",
+                "paving-layers.png",
+                "paving-quantities.png",
+            ]
+            .iter()
+            .any(|suffix| path.with_extension(suffix).exists()))
+    {
+        eprintln!(
+            "Диагностика каталога: выберите новый путь; существующие файлы не перезаписываются."
+        );
+        return AppExit::error();
+    }
     let demo = mode != DemoMode::Native;
     let doc = match if demo {
         Document::new()
@@ -141,7 +160,13 @@ fn demo_tick(
         return;
     };
     if !cap.seeded {
-        let result = if *mode == DemoMode::Site {
+        let result = if *mode == DemoMode::Catalog {
+            visual::seed_catalog(
+                &mut editor,
+                &mut state,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            )
+        } else if *mode == DemoMode::Site {
             visual::seed_site(
                 &mut editor,
                 &mut state,
@@ -213,6 +238,8 @@ fn demo_tick(
     let dense = matches!(*mode, DemoMode::Dense | DemoMode::DenseStress);
     let phases = if dense {
         6
+    } else if *mode == DemoMode::Catalog {
+        4
     } else if qa_weather {
         8
     } else if *mode == DemoMode::Site {
@@ -243,6 +270,13 @@ fn demo_tick(
             (KeyCode::F3, "detail3d-winter"),
             (KeyCode::F3, "detail3d-rain"),
             (KeyCode::F3, "detail-return"),
+        ][cap.phase]
+    } else if *mode == DemoMode::Catalog {
+        [
+            (KeyCode::F3, "plant-card"),
+            (KeyCode::F3, "plant-passport"),
+            (KeyCode::F3, "paving-layers"),
+            (KeyCode::F3, "paving-quantities"),
         ][cap.phase]
     } else if *mode == DemoMode::Site {
         [
@@ -287,7 +321,18 @@ fn demo_tick(
             editor.doc.active,
             visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
         );
-        if *mode == DemoMode::Site {
+        if *mode == DemoMode::Catalog {
+            if let Err(error) = visual::catalog_capture_phase(
+                &mut editor,
+                &mut state,
+                cap.phase,
+                visual::Layout::new(Vec2::new(1280., 800.)).canvas.size(),
+            ) {
+                eprintln!("Ошибка каталога: {error}");
+                exit.write(AppExit::error());
+                return;
+            }
+        } else if *mode == DemoMode::Site {
             let size = visual::Layout::new(Vec2::new(1280., 800.)).canvas.size();
             state.source.open = cap.phase == 0;
             state.source.setup_open = cap.phase == 0;

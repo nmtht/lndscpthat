@@ -1,4 +1,5 @@
 //! Native graphical workspace presentation. Each workspace renders its own scene and inspector.
+mod catalog_ui;
 use super::{
     Editor, Space,
     concept_pattern::{self, Pattern},
@@ -1628,6 +1629,7 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             TextKind::ScheduleExport => "Путь ведомости",
             TextKind::PathWidthNumber => "Ширина дорожки",
             TextKind::PlantText(..) => "Свойства растения",
+            TextKind::CatalogField(..) => "Свойства карточки",
         };
         label(p, parent, w, 43., title);
         let box_h = (h - 210.).clamp(130., 310.);
@@ -1910,29 +1912,45 @@ fn paving_inspector(
     s: &State,
     w: f32,
     paving: &project::DetailedPaving,
+    model: &Project,
+    id: EntityId,
 ) {
-    p.text(
-        parent,
-        14.,
-        48.,
-        w - 28.,
-        43.,
-        ru_material(&paving.material).to_owned(),
-        22.,
-        LIGHT,
-    );
+    if model.catalog_binding(id).is_some() {
+        p.button(
+            parent,
+            14.,
+            48.,
+            w - 28.,
+            40.,
+            &catalog_ui::binding_label(model, id),
+            Action::Catalog(super::catalog_editor::Edit::ShowSnapshot(id)),
+            false,
+        );
+    } else {
+        p.text(
+            parent,
+            14.,
+            48.,
+            w - 28.,
+            43.,
+            ru_material(&paving.material).to_owned(),
+            22.,
+            LIGHT,
+        );
+    }
     for (i, (name, page)) in [
         ("Покрытие", PavingPage::Surface),
         ("Конструкция", PavingPage::Assembly),
+        ("Объёмы", PavingPage::Quantities),
     ]
     .into_iter()
     .enumerate()
     {
         p.button(
             parent,
-            14. + i as f32 * ((w - 28.) / 2.),
+            14. + i as f32 * ((w - 28.) / 3.),
             92.,
-            (w - 34.) / 2.,
+            (w - 40.) / 3.,
             30.,
             name,
             Action::PavingPage(page),
@@ -2094,21 +2112,105 @@ fn paving_inspector(
             label(p, parent, w, 406., "Эскиз конструкции · без расчёта");
             full(p, parent, w, 430., "Исходный контур", Action::GoSource);
         }
+        PavingPage::Quantities => {
+            if let Some(q) = model.paving_quantities(id) {
+                p.text(
+                    parent,
+                    14.,
+                    130.,
+                    w - 28.,
+                    54.,
+                    format!(
+                        "Площадь: {:.2} м²\nОбъём: {:.3} м³",
+                        q.area_m2, q.total_volume_m3
+                    ),
+                    19.,
+                    LIGHT,
+                );
+                label(
+                    p,
+                    parent,
+                    w,
+                    192.,
+                    format!(
+                        "Толщина {:.1} мм · шов паспорта {}",
+                        q.total_thickness_mm,
+                        q.joint_mm
+                            .map_or("не задан".into(), |v| format!("{v:.1} мм"))
+                    ),
+                );
+                let start = s.paving_layer_start.min(q.layers.len().saturating_sub(3));
+                for (i, l) in q.layers.iter().enumerate().skip(start).take(3) {
+                    let y = 224. + (i - start) as f32 * 48.;
+                    label(
+                        p,
+                        parent,
+                        w,
+                        y,
+                        format!("{}. {}", i + 1, ru_material(&l.material)),
+                    );
+                    label(
+                        p,
+                        parent,
+                        w,
+                        y + 21.,
+                        format!("{:.1} мм · {:.3} м³", l.thickness_mm, l.volume_m3),
+                    );
+                }
+                p.button(
+                    parent,
+                    14.,
+                    370.,
+                    (w - 34.) / 2.,
+                    28.,
+                    "‹",
+                    Action::PavingLayerScroll(-3),
+                    false,
+                );
+                p.button(
+                    parent,
+                    20. + (w - 34.) / 2.,
+                    370.,
+                    (w - 34.) / 2.,
+                    28.,
+                    "›",
+                    Action::PavingLayerScroll(3),
+                    false,
+                );
+                p.text(parent,14.,410.,w-28.,65.,"По площади проекции. Без вычета швов, отходов, уплотнения и инженерного расчёта.",12.,MUTE);
+            }
+        }
     }
 }
 fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32, _h: f32) {
     let space = e.doc.active;
     let m = &e.doc.model;
+    if s.catalog.open {
+        catalog_ui::panel(p, parent, e, s, w);
+        return;
+    }
+    p.button(
+        parent,
+        w - 92.,
+        10.,
+        78.,
+        30.,
+        "Каталог",
+        Action::Catalog(super::catalog_editor::Edit::Open(catalog_ui::default_kind(
+            e, s,
+        ))),
+        false,
+    );
     p.text(
         parent,
         14.,
         12.,
-        w - 28.,
+        w - 112.,
         30.,
         if space == Space::Concept {
             "Замысел"
         } else {
-            "Детальный объект"
+            "Детали"
         },
         20.,
         LIGHT,
@@ -2533,7 +2635,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
     let item = s
         .choice_record(space)
         .and_then(|id| m.record(id).map(|a| (id, a)));
-    if let Some((_id, a)) = item {
+    if let Some((id, a)) = item {
         match a {
             Artifact::Symbol { symbol } => {
                 p.text(
@@ -2653,7 +2755,20 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     22.,
                     LIGHT,
                 );
-                label(p, parent, w, 87., "Отдельный экземпляр растения");
+                if m.catalog_binding(id).is_some() {
+                    p.button(
+                        parent,
+                        14.,
+                        84.,
+                        w - 28.,
+                        23.,
+                        &catalog_ui::binding_label(m, id),
+                        Action::Catalog(super::catalog_editor::Edit::ShowSnapshot(id)),
+                        false,
+                    );
+                } else {
+                    label(p, parent, w, 87., "Без карточки · проектный экземпляр");
+                }
                 label(
                     p,
                     parent,
@@ -2725,7 +2840,14 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                     "Вид растения…",
                     Action::EditPlantText(0),
                 );
-                full(p, parent, w, 370., "Сорт…", Action::EditPlantText(1));
+                full(
+                    p,
+                    parent,
+                    w,
+                    370.,
+                    &format!("Сорт: {}", plant.cultivar.as_deref().unwrap_or("—")),
+                    Action::EditPlantText(1),
+                );
                 full(
                     p,
                     parent,
@@ -2930,7 +3052,7 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                 full(p, parent, w, 356., "Исходный контур", Action::GoSource);
                 p.text(parent,14.,402.,w-28.,82.,"Площадной объект. Геометрия редактируется в плане; травинки — визуальные детали, не отдельные позиции.",12.,MUTE);
             }
-            Artifact::Paving { paving } => paving_inspector(p, parent, s, w, paving),
+            Artifact::Paving { paving } => paving_inspector(p, parent, s, w, paving, m, id),
             _ => {}
         }
     } else if let Some(Selection::Geometry(id)) = s.selected(space) {

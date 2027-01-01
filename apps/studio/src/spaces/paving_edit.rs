@@ -5,6 +5,7 @@ pub(super) enum Page {
     #[default]
     Surface,
     Assembly,
+    Quantities,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {

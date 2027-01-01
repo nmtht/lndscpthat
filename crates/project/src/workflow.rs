@@ -13,6 +13,10 @@ pub enum Artifact {
     Paving { paving: DetailedPaving },
     GroundCover { cover: planting::GroundCover },
     SourceLayer { layer: SourceLayer },
+    PlantCatalog { entry: PlantCatalogEntry },
+    MaterialCatalog { entry: MaterialCatalogEntry },
+    PavingCatalog { entry: PavingCatalogEntry },
+    CatalogBinding { binding: CatalogBinding },
 }
 
 impl Artifact {
@@ -34,6 +38,10 @@ impl Artifact {
             Self::Paving { paving } => paving.valid(file),
             Self::GroundCover { cover } => cover.valid(file),
             Self::SourceLayer { layer } => layer.valid(),
+            Self::PlantCatalog { entry } => entry.revision > 0 && entry.profile.valid(),
+            Self::MaterialCatalog { entry } => entry.revision > 0 && entry.profile.valid(),
+            Self::PavingCatalog { entry } => entry.revision > 0 && entry.profile.valid_in(file),
+            Self::CatalogBinding { binding } => binding.valid(file),
         }
     }
     pub(super) fn requires_v6(&self) -> bool {
@@ -88,6 +96,18 @@ impl Artifact {
             ) => a == b && ga == gb,
             (Self::Detail { concept: a, .. }, Self::Detail { concept: b, .. }) => a == b,
             (Self::Sheet { note: a, .. }, Self::Sheet { note: b, .. }) => a == b,
+            (Self::PlantCatalog { entry: a }, Self::PlantCatalog { entry: b }) => {
+                a.revision.checked_add(1) == Some(b.revision)
+            }
+            (Self::MaterialCatalog { entry: a }, Self::MaterialCatalog { entry: b }) => {
+                a.revision.checked_add(1) == Some(b.revision)
+            }
+            (Self::PavingCatalog { entry: a }, Self::PavingCatalog { entry: b }) => {
+                a.revision.checked_add(1) == Some(b.revision)
+            }
+            (Self::CatalogBinding { binding: a }, Self::CatalogBinding { binding: b }) => {
+                a.object_id == b.object_id
+            }
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -127,10 +147,23 @@ impl ProjectFile {
             .iter()
             .any(|(_, a)| matches!(a, Artifact::GroundCover { .. }))
     }
-    // Preserve the v4-v9 wire formats for projects not using the new semantic/layout data.
+    pub(super) fn needs_v11(&self) -> bool {
+        self.records.iter().any(|(_, a)| {
+            matches!(
+                a,
+                Artifact::PlantCatalog { .. }
+                    | Artifact::MaterialCatalog { .. }
+                    | Artifact::PavingCatalog { .. }
+                    | Artifact::CatalogBinding { .. }
+            )
+        })
+    }
+    // Preserve the v4-v10 wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.needs_v10() {
+        self.schema_version = if self.needs_v11() {
             SCHEMA_VERSION
+        } else if self.needs_v10() {
+            10
         } else if self.needs_v9() {
             9
         } else if self.needs_v8() {
@@ -167,6 +200,10 @@ impl ProjectFile {
             .collect::<Vec<_>>();
         let mut keys = std::collections::BTreeSet::new();
         if generated.iter().any(|g| !keys.insert(g.key())) {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        let mut bound = std::collections::BTreeSet::new();
+        if self.records.iter().any(|(_, a)| matches!(a, Artifact::CatalogBinding{binding} if !bound.insert(binding.object_id))) {
             return Err(ProjectError::InvalidMetadata);
         }
         if !self.vision.valid(self) {
@@ -285,6 +322,13 @@ impl Project {
         if !item.valid(&self.file) {
             return Err(ProjectError::InvalidMetadata);
         }
+        if matches!(&item, Artifact::PlantCatalog{entry} if entry.revision != 1)
+            || matches!(&item, Artifact::MaterialCatalog{entry} if entry.revision != 1)
+            || matches!(&item, Artifact::PavingCatalog{entry} if entry.revision != 1)
+            || matches!(&item, Artifact::CatalogBinding{binding} if self.catalog_binding(binding.object_id).is_some())
+        {
+            return Err(ProjectError::InvalidMetadata);
+        }
         if let Artifact::Symbol{symbol}=&item
             && let Some(origin)=&symbol.generation
             && self.records().iter().any(|(_,a)|matches!(a,Artifact::Symbol{symbol} if symbol.generation.as_ref().is_some_and(|g|g.key()==origin.key()))) {
@@ -292,7 +336,7 @@ impl Project {
         }
         let id = self.file.next_id;
         self.file.next_id = id.checked_add(1).ok_or(ProjectError::IdExhausted)?;
-        Ok(Edit::Record(id, item))
+        Ok(Edit::Record(id, Box::new(item)))
     }
     pub(super) fn replace_record(
         &self,

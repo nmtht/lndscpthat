@@ -1,4 +1,5 @@
 //! Versioned project model and reversible commands. Renderers consume revisions/deltas, not ECS state.
+pub mod catalog;
 mod domain;
 pub mod dwg;
 pub mod dxf;
@@ -9,6 +10,11 @@ pub mod source;
 pub mod survey;
 pub use source::{ReferencePath, ReferencePreview, SourceCoordinates, SourceKind, SourceLayer};
 mod workflow;
+pub use catalog::{
+    CatalogBinding, CatalogLayer, CatalogSnapshot, CatalogSource, MaterialCatalogEntry,
+    MaterialProfile, MaterialSelection, PavingCatalogEntry, PavingProfile, PavingQuantities,
+    PavingQuantityLayer, PlantCatalogEntry, PlantProfile,
+};
 pub use domain::{
     AssemblyLayer, CanvasPoint, ConceptKind, ConceptSurface, ConceptSymbol, DetailedPaving,
     DetailedPlant, PavingDraft, PavingKind, SurfaceDraft, VisionLayout, VisionLink,
@@ -20,7 +26,7 @@ use spatial::LocalFrame;
 use std::{collections::BTreeMap, error::Error, fmt};
 pub use workflow::Artifact;
 
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -149,7 +155,7 @@ enum Edit {
         before: LocalFrame,
         after: LocalFrame,
     },
-    Record(EntityId, Artifact),
+    Record(EntityId, Box<Artifact>),
     EntityRecord {
         geometry_id: EntityId,
         geometry: Entity,
@@ -283,7 +289,7 @@ impl Project {
             schema_version: u64,
         }
         let version = serde_json::from_str::<Header>(s)?.schema_version;
-        if !matches!(version, 1..=10) {
+        if !matches!(version, 1..=11) {
             return Err(ProjectError::UnsupportedVersion(
                 u32::try_from(version).unwrap_or(u32::MAX),
             ));
@@ -314,6 +320,9 @@ impl Project {
             return Err(ProjectError::InvalidMetadata);
         }
         if file.schema_version < 10 && file.needs_v10() {
+            return Err(ProjectError::InvalidMetadata);
+        }
+        if file.schema_version < 11 && file.needs_v11() {
             return Err(ProjectError::InvalidMetadata);
         }
         file.schema_version = SCHEMA_VERSION;
@@ -384,7 +393,7 @@ impl Project {
             }
             Edit::Record(id, item) => {
                 if forward {
-                    self.file.records.push((*id, item.clone()));
+                    self.file.records.push((*id, item.as_ref().clone()));
                 } else {
                     self.file.records.pop();
                 }
