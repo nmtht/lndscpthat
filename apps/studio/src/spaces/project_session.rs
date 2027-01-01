@@ -336,6 +336,7 @@ fn install(
     e.load_epoch = e.load_epoch.wrapping_add(1);
     e.status = status.into();
     *s = State::default();
+    s.shared_scene = true;
     s.session = session;
     s.saved_revision = e.doc.model.revision();
 }

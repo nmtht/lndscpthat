@@ -5,6 +5,7 @@ mod concept_pattern;
 mod detail_scene;
 mod document;
 mod graph_editor;
+mod navigation;
 mod paving_edit;
 mod project_session;
 mod source_workspace;
@@ -161,6 +162,7 @@ fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
     };
     let mut state = visual::State::default();
     if !demo {
+        state.shared_scene = true;
         state.session = project_session::Session::start(home, &path, doc.model.history_token());
     }
     let mut app = App::new();
@@ -228,6 +230,7 @@ fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
             (
                 visual::input,
                 demo_tick,
+                detail_scene::resize_native,
                 detail_scene::update.before(crate::grove::EnvironmentStage),
                 visual_ui::draw,
             )

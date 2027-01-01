@@ -34,6 +34,7 @@ pub(super) struct StudioFont(Handle<Font>, Handle<Font>, Handle<Font>);
 pub(super) struct RenderKey {
     state: State,
     terrain_info: (bool, usize),
+    navigation_free: bool,
     space: Space,
     revision: u64,
     load_epoch: u64,
@@ -571,6 +572,8 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ("Маска", Action::Tool(Tool::Mask), s.tool == Tool::Mask),
             ("Готово", Action::Finish, false),
             ("Вписать", Action::Fit, false),
+            ("План", Action::DetailView(false), !s.detail_3d),
+            ("3D", Action::DetailView(true), s.detail_3d),
             (
                 "Граф",
                 Action::DesignGraph(super::graph_editor::Edit::Toggle),
@@ -578,7 +581,7 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ),
         ],
         Space::Detail => vec![
-            ("Выбор", Action::Tool(Tool::Pick), !s.detail_3d),
+            ("Выбор", Action::Tool(Tool::Pick), s.tool == Tool::Pick),
             ("Группа", Action::GroupMode, s.group_mode),
             ("Берёза", Action::DetailBirch, false),
             ("Покрытие", Action::DetailPaving, false),
@@ -595,6 +598,9 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ),
         ],
     };
+    if !s.shared_scene && e.doc.active == Space::Concept {
+        tools.retain(|(_, a, _)| !matches!(a, Action::DetailView(_)));
+    }
     let flow_preview = e.doc.active == Space::Concept
         && s.design.open
         && s.design
@@ -3691,7 +3697,7 @@ fn draw_detail_preview(
     image: Handle<Image>,
     terrain_info: (bool, usize),
 ) {
-    let viewport = visual::detail_image_rect(size);
+    let viewport = visual::scene_rect(s, size);
     let width = viewport.width();
     let height = viewport.height();
     let x = viewport.min.x;
@@ -3728,6 +3734,30 @@ fn draw_detail_preview(
         13.,
         LIGHT,
     );
+    if s.shared_scene {
+        let hint_w = (size.x - 20.).min(580.);
+        let hint_y = viewport.max.y - 32.;
+        let hint = p.panel(
+            parent,
+            bounds(10., hint_y, hint_w, 28.),
+            Color::srgba(0., 0., 0., 0.84),
+            true,
+        );
+        p.text(
+            hint,
+            8.,
+            5.,
+            hint_w - 16.,
+            22.,
+            if s.navigation.is_free() {
+                "Свободная камера · ПКМ обзор · WASD/QE · СКМ панорама · F фокус"
+            } else {
+                "ПКМ обзор · WASD/QE движение · СКМ панорама · F фокус"
+            },
+            12.,
+            LIGHT,
+        );
+    }
     // Actual project viewport, not a separate demo scene. Controls cycle
     // session environment; authored geometry and design specifications remain unchanged.
     let env = s.detail_environment;
@@ -3774,7 +3804,7 @@ fn draw_detail_preview(
     let selected = e
         .doc
         .model
-        .record(s.choice_record(Space::Detail).unwrap_or_default());
+        .record(s.choice_record(e.doc.active).unwrap_or_default());
     let heading = match selected {
         Some(Artifact::Plant { plant }) => format!(
             "{} · рост: {:.0} лет",
@@ -3797,7 +3827,7 @@ fn draw_detail_preview(
                 total
             )
         }
-        _ => "Выберите дерево или покрытие прямо в 3D".into(),
+        _ => "Клик по объекту: выбор · свободная камера не изменяет проект".into(),
     };
     p.text(parent, 12., y, size.x - 24., 20., heading, 13., MUTE);
     if matches!(selected, Some(Artifact::Paving { .. })) {
@@ -3971,6 +4001,8 @@ pub(super) fn draw(
     }
     let mut render_state = state.clone();
     // Orbit/distance belong to the offscreen camera; keep the UI tree stable during drag.
+    let navigation_free = render_state.navigation.is_free();
+    render_state.navigation.reset();
     render_state.detail_orbit = Vec2::ZERO;
     render_state.detail_distance = 0.;
     render_state.detail_preview_world = None;
@@ -3978,6 +4010,7 @@ pub(super) fn draw(
     let key = RenderKey {
         state: render_state,
         terrain_info: (projection.has_terrain(), projection.omitted_count()),
+        navigation_free,
         space: e.doc.active,
         revision: e.doc.model.revision(),
         load_epoch: e.load_epoch,
@@ -4090,7 +4123,7 @@ pub(super) fn draw(
             );
         }
     } else {
-        if e.doc.active == Space::Detail && state.detail_3d {
+        if state.scene_visible(e.doc.active) {
             draw_detail_preview(
                 &mut p,
                 canvas,

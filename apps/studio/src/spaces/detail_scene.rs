@@ -1,5 +1,5 @@
 //! Document-owned 3D Detail viewport, using the same environmental renderer as Grove.
-use super::{Editor, Space, visual::State};
+use super::{Editor, navigation::Pose, visual::State};
 use crate::grove::{
     Environment, PlantPart, ProjectGround, ProjectLodPolicy, ProjectPlantModel, ProjectWetSurface,
 };
@@ -81,6 +81,12 @@ struct DetailRay {
     direction: DVec3,
 }
 impl DetailProjection {
+    pub(super) fn camera_pose(&self) -> Option<Pose> {
+        if !self.active {
+            return None;
+        }
+        Pose::from_render(self.camera, self.anchor, self.terrain.datum)
+    }
     fn ray(&self, uv: Vec2) -> Option<DetailRay> {
         if !self.active || !uv.is_finite() {
             return None;
@@ -434,6 +440,7 @@ pub(super) struct DetailCache {
     active: bool,
     anchor: Point2,
     revision: Option<u64>,
+    load_epoch: u64,
     valid: bool,
     focus: Vec3,
     radius: f32,
@@ -1073,6 +1080,50 @@ fn spawn_marker(
         bevy::light::NotShadowCaster,
     ));
 }
+pub(super) fn resize_native(
+    e: Res<Editor>,
+    state: Res<State>,
+    window: Option<Single<&Window, With<bevy::window::PrimaryWindow>>>,
+    image: Res<DetailImage>,
+    mut images: ResMut<Assets<Image>>,
+    mut projection: Single<&mut Projection, With<DetailCamera>>,
+) {
+    if !e.native || !state.scene_visible(e.doc.active) {
+        return;
+    }
+    let Some(w) = window else { return };
+    let layout = super::visual::Layout::with_inspector(
+        Vec2::new(w.width(), w.height()),
+        state.inspector_collapsed,
+    );
+    let rect = super::visual::scene_rect(&state, layout.canvas.size());
+    let size = rect.size();
+    let scale = w
+        .scale_factor()
+        .min(1.5)
+        .min(1600. / size.x)
+        .min(1080. / size.y)
+        .max(0.1);
+    let width = (size.x * scale).round().max(1.) as u32;
+    let height = (size.y * scale).round().max(1.) as u32;
+    if images
+        .get(&image.0)
+        .is_some_and(|asset| asset.size() != UVec2::new(width, height))
+        && let Some(mut asset) = images.get_mut(&image.0)
+    {
+        asset.resize(bevy::render::render_resource::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        });
+    }
+    let aspect = width as f32 / height as f32;
+    if matches!(&**projection,Projection::Perspective(p) if (p.aspect_ratio-aspect).abs()>1e-5)
+        && let Projection::Perspective(p) = &mut **projection
+    {
+        p.aspect_ratio = aspect;
+    }
+}
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
     mut commands: Commands,
@@ -1103,7 +1154,7 @@ pub(super) fn update(
         (With<DetailMesh>, Without<DetailCamera>),
     >,
 ) {
-    let active = e.doc.active == Space::Detail && state.detail_3d;
+    let active = state.scene_visible(e.doc.active);
     if *environment != state.detail_environment {
         *environment = state.detail_environment;
     }
@@ -1116,9 +1167,10 @@ pub(super) fn update(
         return;
     }
     let entering = !cache.active;
-    let selected = state.choice_record(Space::Detail);
-    let data_changed =
-        !cache.valid || cache.revision != Some(e.doc.model.revision()) || e.is_changed();
+    let selected = state.choice_record(e.doc.active);
+    let data_changed = !cache.valid
+        || cache.revision != Some(e.doc.model.revision())
+        || cache.load_epoch != e.load_epoch;
     let mut terrain_changed = false;
     let mut paths_changed = false;
     let mut objects_changed = false;
@@ -1234,7 +1286,12 @@ pub(super) fn update(
         ) * distance;
         let orbit =
             Transform::from_translation(cache.focus + offset).looking_at(cache.focus, Vec3::Y);
-        *camera.1 = if state.detail_camera_preset != 0 {
+        *camera.1 = if let Some(free) = state
+            .navigation
+            .transform(cache.anchor, cache.terrain.datum)
+        {
+            free
+        } else if state.detail_camera_preset != 0 {
             eye_camera(
                 state.detail_camera_preset,
                 &cache.paths,
@@ -1572,6 +1629,7 @@ pub(super) fn update(
         );
     }
     cache.revision = Some(e.doc.model.revision());
+    cache.load_epoch = e.load_epoch;
     cache.selected = selected;
     cache.active = true;
     cache.preview = state.detail_preview_world;

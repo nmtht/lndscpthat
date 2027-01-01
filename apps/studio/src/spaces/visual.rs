@@ -14,7 +14,7 @@ use bevy::{
     input::mouse::MouseScrollUnit,
     prelude::*,
     ui::{CalculatedClip, ComputedStackIndex},
-    window::{PrimaryWindow, WindowEvent},
+    window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent},
 };
 use geometry::{Point2, Shape, Similarity2};
 use project::{
@@ -138,6 +138,8 @@ pub(super) struct State {
     pub session: super::project_session::Session,
     pub confirm_reload: bool,
     pub detail_3d: bool,
+    pub shared_scene: bool,
+    pub navigation: super::navigation::State,
     pub detail_camera_preset: u8,
     pub detail_age: f32,
     pub detail_environment: crate::grove::Environment,
@@ -187,6 +189,8 @@ impl Default for State {
             session: Default::default(),
             confirm_reload: false,
             detail_3d: false,
+            shared_scene: false,
+            navigation: Default::default(),
             detail_camera_preset: 0,
             detail_age: 1.,
             detail_environment: default(),
@@ -686,7 +690,7 @@ impl State {
         self.brush_revision = None;
         self.brush_preview.clear();
         self.detail_preview_world = None;
-        if space == Space::Detail {
+        if space == Space::Detail && !self.navigation.is_free() {
             self.detail_focus = self.choice_record(space);
             self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
         }
@@ -2083,6 +2087,19 @@ impl State {
         e.status = "Объект перенесён · исходная идея сохранена".into();
         Ok(())
     }
+    pub(super) fn scene_visible(&self, space: Space) -> bool {
+        !self.session.home
+            && self.detail_3d
+            && (space == Space::Detail
+                || (self.shared_scene && space == Space::Concept && !self.design.open))
+    }
+    fn engage_camera(&mut self, p: &DetailProjection) {
+        if !self.navigation.is_free()
+            && let Some(pose) = p.camera_pose()
+        {
+            self.navigation.engage(pose);
+        }
+    }
     pub fn dirty(&self, e: &Editor) -> bool {
         if e.native {
             self.session.dirty(e)
@@ -2191,7 +2208,7 @@ impl State {
             }
             Action::Tab(s) => self.switch(e, s, size),
             Action::Tool(t) => {
-                if space == Space::Detail {
+                if t != Tool::Pick && self.scene_visible(space) {
                     self.detail_3d = false;
                 }
                 self.tool = t;
@@ -2295,7 +2312,9 @@ impl State {
                 } else {
                     self.fit(&e.doc.model, space, size);
                 }
-                if space == Space::Detail {
+                if self.scene_visible(space) || space == Space::Detail {
+                    self.navigation.reset();
+                    self.detail_camera_preset = 0;
                     self.detail_distance = 1.;
                     self.detail_orbit = Vec2::new(0.65, 0.48);
                     self.detail_focus = self.choice_record(space);
@@ -2794,19 +2813,19 @@ impl State {
             Action::DetailView(on) => {
                 self.detail_3d = on;
                 self.drag = None;
-                if on {
-                    self.detail_camera_preset = 0;
+                if on && !self.navigation.is_free() {
                     self.detail_focus = self.choice_record(space);
                     self.detail_focus_epoch = self.detail_focus_epoch.wrapping_add(1);
                 }
                 e.status = if on {
-                    "3D · выбор и перенос · ПКМ вращение · колесо масштаб"
+                    "3D · ПКМ обзор · WASD/QE свободное движение · СКМ панорама · F фокус"
                 } else {
-                    "План · выберите и перемещайте объект"
+                    "План · прежний ракурс 3D и незавершённый контур сохранены"
                 }
                 .into();
             }
             Action::DetailCamera => {
+                self.navigation.reset();
                 self.detail_camera_preset = (self.detail_camera_preset + 1) % 3;
                 self.detail_3d = true;
                 self.detail_focus = None;
@@ -2814,6 +2833,7 @@ impl State {
                 e.status = "Вид участка · смена ракурса".into();
             }
             Action::DetailOverview => {
+                self.navigation.reset();
                 self.detail_camera_preset = 0;
                 self.detail_3d = true;
                 self.drag = None;
@@ -3665,6 +3685,16 @@ pub(super) fn detail_image_rect(size: Vec2) -> Rect {
     let x = (size.x - w) * 0.5;
     Rect::from_corners(Vec2::new(x, 0.), Vec2::new(x + w, h))
 }
+pub(super) fn scene_rect(state: &State, size: Vec2) -> Rect {
+    if state.shared_scene {
+        Rect::from_corners(
+            Vec2::ZERO,
+            Vec2::new(size.x.max(40.), (size.y - 65.).max(40.)),
+        )
+    } else {
+        detail_image_rect(size)
+    }
+}
 fn detail_uv(rect: Rect, p: Vec2) -> Option<Vec2> {
     rect.contains(p).then(|| (p - rect.min) / rect.size())
 }
@@ -3761,6 +3791,44 @@ pub(super) struct PointerState {
     inspector_context: Option<InspectorContext>,
     source_worker: source_workspace::Worker,
     project_worker: super::project_session::Worker,
+    scene_fly: bool,
+    scene_pan: bool,
+    scene_focus: bool,
+    fly_keys: [bool; 6],
+    window_focused: Option<bool>,
+    require_scene_rearm: bool,
+}
+fn nav_index(key: KeyCode) -> Option<usize> {
+    [
+        KeyCode::KeyA,
+        KeyCode::KeyD,
+        KeyCode::KeyQ,
+        KeyCode::KeyE,
+        KeyCode::KeyS,
+        KeyCode::KeyW,
+    ]
+    .iter()
+    .position(|k| *k == key)
+}
+fn stop_camera_input(pointer: &mut PointerState) {
+    pointer.scene_fly = false;
+    pointer.scene_pan = false;
+    pointer.fly_keys = [false; 6];
+}
+fn picked_path(p: &Project, at: Point2) -> Option<EntityId> {
+    p.concept_paths()
+        .filter_map(|(id, path)| {
+            let Shape::Polyline { vertices } = &p.get(path.axis)?.shape else {
+                return None;
+            };
+            let d = vertices
+                .windows(2)
+                .map(|q| geometry::closest_on_segment(at, q[0], q[1]).distance(at))
+                .min_by(f64::total_cmp)?;
+            (d <= path.width_m / 2.).then_some((id, d))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+        .map(|(id, _)| id)
 }
 fn sync_layout(s: &mut State, pointer: &mut PointerState, size: Vec2) -> (Layout, bool) {
     let next = Layout::with_inspector(size, s.inspector_collapsed);
@@ -3781,6 +3849,7 @@ fn sync_layout(s: &mut State, pointer: &mut PointerState, size: Vec2) -> (Layout
         pointer.pan = false;
         pointer.canvas_press = false;
         pointer.scene_drag = None;
+        stop_camera_input(pointer);
         s.drag = None;
         s.design.drag = None;
         s.detail_preview_world = None;
@@ -3829,6 +3898,8 @@ pub(super) fn input(
     mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
     mut pointer: Local<PointerState>,
     mut exit: MessageWriter<AppExit>,
+    time: Res<Time<Real>>,
+    mut cursor_options: Option<Single<&mut CursorOptions, With<PrimaryWindow>>>,
 ) {
     let project_changed = pointer.project_worker.poll(&mut e, &mut state);
     pointer.source_worker.poll(&mut e, &mut state);
@@ -3859,12 +3930,45 @@ pub(super) fn input(
         stale_actions |= changed;
         sync_inspector(&mut state, &e, &mut pointer);
         let size = layout.canvas.size();
-        let viewport = detail_image_rect(size);
+        let viewport = scene_rect(&state, size);
         match ev {
             WindowEvent::KeyboardInput(ev) => {
                 if let Some(i) = MODS.iter().position(|k| *k == ev.key_code) {
                     pointer.mods[i] = ev.state.is_pressed();
                     continue;
+                }
+                if let Some(i) = nav_index(ev.key_code) {
+                    if !ev.state.is_pressed() {
+                        pointer.fly_keys[i] = false;
+                    } else if (pointer.require_scene_rearm || (ev.repeat && !pointer.fly_keys[i]))
+                        && state.scene_visible(e.doc.active)
+                        && !state.session.blocks_scene()
+                        && !state.palette.open
+                        && state.editing.is_none()
+                    {
+                        // X11 and other backends may synthesize a fresh-looking
+                        // key press after focus regain. Require an explicit
+                        // viewport pointer gesture before rearming movement.
+                        continue;
+                    } else if !pointer.require_scene_rearm
+                        && pointer.window_focused.unwrap_or(w.focused)
+                        && state.scene_visible(e.doc.active)
+                        && !state.session.blocks_scene()
+                        && !state.palette.open
+                        && state.editing.is_none()
+                        && pointer.scene_drag.is_none()
+                        && !pointer.mods[..4].iter().any(|b| *b)
+                        && (pointer.scene_focus
+                            || pointer.scene_fly
+                            || pointer
+                                .cursor
+                                .or_else(|| w.cursor_position())
+                                .is_some_and(|p| viewport.contains(p - layout.canvas.min)))
+                    {
+                        pointer.fly_keys[i] = true;
+                        state.engage_camera(&projection);
+                        continue;
+                    }
                 }
                 if ev.state.is_pressed() {
                     if ev.key_code == KeyCode::KeyV
@@ -3926,16 +4030,30 @@ pub(super) fn input(
                         size,
                     );
                     if state.palette != palette_before || state.session != session_before {
+                        stop_camera_input(&mut pointer);
                         stale_actions = true;
                         pointer.pan = false;
                         pointer.canvas_press = false;
                         pointer.scene_drag = None;
                     } else if ev.key_code == KeyCode::Escape {
+                        stop_camera_input(&mut pointer);
+                        pointer.require_scene_rearm = true;
                         pointer.pan = false;
                         pointer.canvas_press = false;
                         pointer.scene_drag = None;
                     }
                 }
+            }
+            WindowEvent::MouseMotion(ev)
+                if pointer.window_focused.unwrap_or(w.focused)
+                    && pointer.scene_fly
+                    && state.scene_visible(e.doc.active)
+                    && !state.session.blocks_scene()
+                    && !state.palette.open
+                    && state.editing.is_none() =>
+            {
+                state.engage_camera(&projection);
+                state.navigation.look(ev.delta);
             }
             WindowEvent::CursorMoved(ev) => {
                 let prev = pointer.cursor.replace(ev.position);
@@ -3962,18 +4080,16 @@ pub(super) fn input(
                     }
                     continue;
                 }
-                if e.doc.active == Space::Detail && state.detail_3d {
+                if state.scene_visible(e.doc.active) {
                     if let Some(drag) = &pointer.scene_drag {
                         state.detail_preview_world = drag
                             .delta(local, viewport, e.doc.model.revision())
                             .map(|d| (drag.id, d));
-                    } else if (pointer.pan || pointer.canvas_press)
+                    } else if pointer.scene_pan
                         && let Some(prev) = prev
                     {
-                        let d = ev.position - prev;
-                        state.detail_orbit.x -= d.x * 0.007;
-                        state.detail_orbit.y =
-                            (state.detail_orbit.y + d.y * 0.006).clamp(0.12, 1.42);
+                        state.engage_camera(&projection);
+                        state.navigation.pan(ev.position - prev);
                     }
                     continue;
                 }
@@ -4039,7 +4155,34 @@ pub(super) fn input(
                     }
                     continue;
                 }
+                if !ev.state.is_pressed() {
+                    match ev.button {
+                        MouseButton::Right => pointer.scene_fly = false,
+                        MouseButton::Middle => pointer.scene_pan = false,
+                        _ => {}
+                    }
+                }
                 if stale_actions && ev.state.is_pressed() {
+                    continue;
+                }
+                if state.scene_visible(e.doc.active)
+                    && matches!(ev.button, MouseButton::Right | MouseButton::Middle)
+                {
+                    if ev.state.is_pressed()
+                        && viewport.contains(local)
+                        && pointer.scene_drag.is_none()
+                        && state.editing.is_none()
+                    {
+                        pointer.scene_focus = true;
+                        pointer.require_scene_rearm = false;
+                        pointer.canvas_press = false;
+                        state.engage_camera(&projection);
+                        if ev.button == MouseButton::Right {
+                            pointer.scene_fly = true;
+                        } else {
+                            pointer.scene_pan = true;
+                        }
+                    }
                     continue;
                 }
                 if matches!(ev.button, MouseButton::Right | MouseButton::Middle) {
@@ -4053,7 +4196,7 @@ pub(super) fn input(
                     }
                     continue;
                 }
-                if ev.button != MouseButton::Left {
+                if ev.button != MouseButton::Left || pointer.scene_fly || pointer.scene_pan {
                     continue;
                 }
                 if ev.state.is_pressed() {
@@ -4072,6 +4215,8 @@ pub(super) fn input(
                     {
                         pointer.canvas_press = false;
                         pointer.scene_drag = None;
+                        pointer.scene_focus = false;
+                        stop_camera_input(&mut pointer);
                         state.detail_preview_world = None;
                         let session_before = state.session.clone();
                         state.action(&mut e, *a, size);
@@ -4099,7 +4244,11 @@ pub(super) fn input(
                             layout.canvas.contains(cursor) && state.editing.is_none();
                         continue;
                     }
-                    if e.doc.active == Space::Detail && state.detail_3d {
+                    if state.scene_visible(e.doc.active) {
+                        pointer.scene_focus = viewport.contains(local);
+                        if pointer.scene_focus {
+                            pointer.require_scene_rearm = false;
+                        }
                         if state.editing.is_some() {
                             continue;
                         }
@@ -4108,9 +4257,40 @@ pub(super) fn input(
                         state.detail_preview_world = None;
                         if let Some(uv) = detail_uv(viewport, local) {
                             pointer.canvas_press = true;
-                            if let Some(id) = projection.pick(uv, &e.doc.model, state.detail_age) {
-                                state.choose(Space::Detail, Some(Selection::Record(id)));
-                                state.group[Space::Detail as usize].clear();
+                            let at = projection.ground(uv);
+                            let object = projection.pick(uv, &e.doc.model, state.detail_age);
+                            let id = if e.doc.active == Space::Concept {
+                                object
+                                    .and_then(|id| match e.doc.model.record(id) {
+                                        Some(Artifact::Plant { plant }) => {
+                                            Some(plant.source_concept)
+                                        }
+                                        Some(Artifact::Paving { paving }) => {
+                                            Some(paving.source_surface)
+                                        }
+                                        Some(Artifact::GroundCover { cover }) => {
+                                            Some(cover.source_surface)
+                                        }
+                                        _ => None,
+                                    })
+                                    .or_else(|| at.and_then(|p| picked_path(&e.doc.model, p)))
+                            } else {
+                                object.or_else(|| at.and_then(|p| picked_path(&e.doc.model, p)))
+                            };
+                            if let Some(id) = id {
+                                let space = e.doc.active;
+                                state.choose(space, Some(Selection::Record(id)));
+                                state.group[space as usize].clear();
+                                if space == Space::Concept
+                                    || matches!(
+                                        e.doc.model.record(id),
+                                        Some(Artifact::ConceptPath { .. })
+                                    )
+                                {
+                                    pointer.canvas_press = false;
+                                    e.status="Объект общей сцены выбран · свойства справа · точный контур на плане".into();
+                                    continue;
+                                }
                                 if matches!(
                                     e.doc.model.record(id),
                                     Some(Artifact::GroundCover { .. })
@@ -4138,8 +4318,12 @@ pub(super) fn input(
                                 }
                                 .into();
                             } else {
-                                state.choose(Space::Detail, None);
-                                e.status = "Пустое место: вращение · объект: редактирование".into();
+                                let space = e.doc.active;
+                                state.choose(space, None);
+                                pointer.canvas_press = false;
+                                e.status =
+                                    "ПКМ обзор · WASD/QE движение · клик по объекту для выбора"
+                                        .into();
                             }
                         }
                         continue;
@@ -4157,7 +4341,7 @@ pub(super) fn input(
                     }
                     pointer.canvas_press = layout.canvas.contains(cursor);
                     if pointer.canvas_press
-                        && !(e.doc.active == Space::Detail && state.detail_3d)
+                        && !state.scene_visible(e.doc.active)
                         && let Err(err) = state.press(&mut e, local)
                     {
                         e.status = err;
@@ -4175,7 +4359,7 @@ pub(super) fn input(
                         pointer.canvas_press = false;
                         continue;
                     }
-                    if e.doc.active == Space::Detail && state.detail_3d {
+                    if state.scene_visible(e.doc.active) {
                         pointer.canvas_press = false;
                         state.detail_preview_world = None;
                         if let Some(drag) = pointer.scene_drag.take()
@@ -4249,14 +4433,16 @@ pub(super) fn input(
                         state.source.zoom_at(cursor - layout.canvas.min, amount);
                         continue;
                     }
-                    if e.doc.active == Space::Detail && state.detail_3d {
+                    if state.scene_visible(e.doc.active) {
                         if pointer.scene_drag.is_some()
                             || !viewport.contains(cursor - layout.canvas.min)
                         {
                             continue;
                         }
-                        state.detail_distance =
-                            (state.detail_distance * (-amount * 0.12).exp()).clamp(0.18, 3.0);
+                        pointer.scene_focus = true;
+                        pointer.require_scene_rearm = false;
+                        state.engage_camera(&projection);
+                        state.navigation.dolly(amount);
                     } else {
                         state.zoom(e.doc.active, cursor - layout.canvas.min, amount);
                     }
@@ -4294,9 +4480,18 @@ pub(super) fn input(
                 );
             }
             WindowEvent::KeyboardFocusLost(_) => {
+                stop_camera_input(&mut pointer);
+                pointer.require_scene_rearm = true;
                 pointer.mods = [false; 6];
             }
+            WindowEvent::WindowFocused(ev) if ev.focused => {
+                pointer.window_focused = Some(true);
+            }
             WindowEvent::WindowFocused(ev) if !ev.focused => {
+                pointer.window_focused = Some(false);
+                stop_camera_input(&mut pointer);
+                pointer.require_scene_rearm = true;
+                pointer.scene_focus = false;
                 pointer.mods = [false; 6];
                 pointer.pan = false;
                 pointer.canvas_press = false;
@@ -4313,6 +4508,34 @@ pub(super) fn input(
                 }
             }
             _ => {}
+        }
+    }
+    let navigating = !pointer.require_scene_rearm
+        && pointer.window_focused.unwrap_or(w.focused)
+        && state.scene_visible(e.doc.active)
+        && !state.session.blocks_scene()
+        && !state.palette.open
+        && state.editing.is_none()
+        && pointer.scene_drag.is_none();
+    if !navigating {
+        stop_camera_input(&mut pointer);
+    } else if pointer.fly_keys.iter().any(|v| *v) {
+        let k = pointer.fly_keys.map(|v| if v { 1. } else { 0. });
+        let v = Vec3::new(k[1] - k[0], k[3] - k[2], k[5] - k[4]);
+        state.engage_camera(&projection);
+        state
+            .navigation
+            .move_local(v, time.delta_secs(), pointer.mods[4..].iter().any(|b| *b));
+    }
+    if let Some(options) = &mut cursor_options {
+        let grab = if pointer.scene_fly && navigating {
+            CursorGrabMode::Locked
+        } else {
+            CursorGrabMode::None
+        };
+        if options.grab_mode != grab {
+            options.grab_mode = grab;
+            options.visible = grab == CursorGrabMode::None;
         }
     }
     sync_inspector(&mut state, &e, &mut pointer);
