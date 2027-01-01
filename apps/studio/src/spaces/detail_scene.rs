@@ -362,6 +362,8 @@ pub(super) struct DetailTree {
 #[derive(Component)]
 pub(super) struct DetailPaving(EntityId, f64, f64, Vec2, bool);
 #[derive(Component)]
+pub(super) struct DetailPath(EntityId);
+#[derive(Component)]
 pub(super) struct DetailMarker;
 struct PlantAsset {
     pick: Option<PlantPickBounds>,
@@ -1422,6 +1424,7 @@ pub(super) fn update(
                     commands.spawn((
                         Name::new(format!("Project draped path {id}")),
                         DetailMesh,
+                        DetailPath(*id),
                         Mesh3d(meshes.add(mesh)),
                         MeshMaterial3d(path_material.clone()),
                         ProjectWetSurface {
@@ -1615,6 +1618,7 @@ pub(super) fn verify_project_render(
         &Mesh3d,
     )>,
     paving: Query<(&DetailPaving, &Transform, &Mesh3d)>,
+    paths: Query<(&DetailPath, &Transform, &Mesh3d)>,
     covers: Query<(&CoverChunk, &Mesh3d, &Visibility)>,
     ground: Query<(&Transform, &Mesh3d), With<ProjectGround>>,
     meshes: Res<Assets<Mesh>>,
@@ -1748,7 +1752,8 @@ pub(super) fn verify_project_render(
         }
     }
     let mut terrain_triangles = 0usize;
-    if projection.terrain.tin.is_some() {
+    let mut path_triangles = 0usize;
+    if let Some(tin) = &projection.terrain.tin {
         let (transform, mesh) = ground
             .single()
             .expect("one actual authoritative terrain renderer");
@@ -1775,6 +1780,74 @@ pub(super) fn verify_project_render(
                 );
             }
         }
+        // Check emitted path geometry, not just source-path count or its
+        // lateral stations. Interior samples prove no ridge breaks the ribbon.
+        let site = e.doc.model.site().expect("rendered site TIN");
+        let mut seen = std::collections::BTreeSet::new();
+        for (part, transform, mesh) in &paths {
+            assert!(seen.insert(part.0), "duplicate rendered path");
+            assert_eq!(*transform, Transform::IDENTITY);
+            let authored = site
+                .paths
+                .iter()
+                .find(|p| p.entity == part.0)
+                .expect("unmanaged path mesh");
+            let Shape::Polyline { vertices } = &e.doc.model.get(part.0).expect("path axis").shape
+            else {
+                panic!("path axis is not polyline")
+            };
+            let original = terrain::drape_path(
+                tin,
+                &PathDesign {
+                    axis: vertices.clone(),
+                    width: authored.width,
+                },
+                0.75,
+            )
+            .expect("canonical path ribbon");
+            let expected = original
+                .triangles
+                .iter()
+                .map(|ix| {
+                    let [a, b, c] = ix.map(|i| original.vertices[i].at);
+                    ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5
+                })
+                .sum::<f64>();
+            let Some(VertexAttributeValues::Float32x3(positions)) = meshes
+                .get(&mesh.0)
+                .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            else {
+                panic!("path mesh positions absent")
+            };
+            let mut area = 0.;
+            for tri in positions.as_chunks::<3>().0 {
+                let t = tri.map(|p| DVec3::from_array(p.map(f64::from)));
+                path_triangles += 1;
+                area += ((t[1].x - t[0].x) * (t[2].z - t[0].z)
+                    - (t[1].z - t[0].z) * (t[2].x - t[0].x))
+                    .abs()
+                    * 0.5;
+                for p in [
+                    (t[0] + t[1] + t[2]) / 3.,
+                    (t[0] + t[1]) * 0.5,
+                    (t[1] + t[2]) * 0.5,
+                    (t[2] + t[0]) * 0.5,
+                ] {
+                    let world = projection.anchor.offset(p.x, -p.z);
+                    if let Some(h) = projection.terrain.elevation(world) {
+                        assert!(
+                            (p.y - h - 0.025).abs() < 0.002,
+                            "path ribbon intersects surveyed terrain at {world:?}"
+                        );
+                    }
+                }
+            }
+            assert!(
+                (area - expected).abs() < 0.0001 * expected.max(1.),
+                "rendered path footprint has holes"
+            );
+        }
+        assert_eq!(seen.len(), site.paths.len(), "missing authored path mesh");
         for (part, transform, mesh) in &paving {
             assert_eq!(*transform, Transform::IDENTITY);
             let Some(VertexAttributeValues::Float32x3(positions)) = meshes
@@ -1824,6 +1897,10 @@ pub(super) fn verify_project_render(
     if state.detail_environment.season == 18 {
         assert_eq!(visible_cover, 0);
     }
+    println!(
+        "Actual project path mesh QA: {} source path meshes, {path_triangles} exact clipped triangles; unchanged ribbon area and +25mm TIN interior offsets",
+        paths.iter().count()
+    );
     println!(
         "Actual project field mesh QA: {} field IDs {:?}; {} visual patches, {} visible, chunk LOD {:?}; no plant records fabricated",
         fields.len(),

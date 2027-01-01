@@ -66,17 +66,33 @@ impl TerrainFrame {
     pub fn path_mesh(&self, path: &terrain::PathDesign, anchor: Point2) -> Option<Mesh> {
         let tin = self.tin.as_ref()?;
         let uv_anchor = local64(*path.axis.first()?, anchor);
+        // Reuse the authored axis, width and joins from the path core but do
+        // not interpolate its two side elevations across a terrain crest.
+        // Split every ribbon triangle in XY at actual TIN face boundaries,
+        // just like detailed paving. On each resulting triangle the terrain
+        // is planar, so the 25mm visual offset is valid over its interior too.
         let path = terrain::drape_path(tin, path, 0.75).ok()?;
+        let faces: Vec<_> = self.faces(anchor).collect();
         let mut mesh = Geometry::default();
-        for tri in path.triangles {
-            let tri = tri.map(|i| {
-                let v = path.vertices[i];
-                let mut p = local64(v.at, anchor);
-                p.y = v.elevation - self.datum + 0.025;
-                p
-            });
-            let uv = tri.map(|p| [(p.x - uv_anchor.x) as f32, (p.z - uv_anchor.z) as f32]);
-            mesh.triangle(tri, uv, true);
+        let mut tops = Vec::new();
+        for indices in path.triangles {
+            let subject = indices.map(|i| xz(local64(path.vertices[i].at, anchor)));
+            let expected = area2(subject[0], subject[1], subject[2]).abs() * 0.5;
+            if expected <= 1e-12 {
+                continue;
+            }
+            tops.clear();
+            clip_top(subject, &faces, &mut tops);
+            // Never show a silently cropped path. The page's engineering
+            // quantities and path data remain independent of this skin.
+            if (top_area(&tops) - expected).abs() > 1e-7 * expected.max(1.) {
+                return None;
+            }
+            for tri in &tops {
+                let tri = tri.map(|p| p + DVec3::Y * 0.025);
+                let uv = tri.map(|p| [(p.x - uv_anchor.x) as f32, (p.z - uv_anchor.z) as f32]);
+                mesh.triangle(tri, uv, true);
+            }
         }
         mesh.finish(true)
     }
@@ -180,6 +196,26 @@ fn clip_triangle(subject: [DVec2; 3], clip: [DVec2; 3]) -> Vec<DVec2> {
     pts.dedup_by(|a, b| a.distance_squared(*b) < 1e-20);
     pts
 }
+/// Shared exact top-surface tessellation for paths and designed pavings.
+fn clip_top(subject: [DVec2; 3], faces: &[[DVec3; 3]], tops: &mut Vec<[DVec3; 3]>) {
+    for face in faces {
+        let polygon = clip_triangle(subject, face.map(xz));
+        if polygon.len() < 3 {
+            continue;
+        }
+        for i in 1..polygon.len() - 1 {
+            let p = [polygon[0], polygon[i], polygon[i + 1]];
+            if area2(p[0], p[1], p[2]).abs() > 1e-12 {
+                tops.push(p.map(|p| height_on(*face, p)));
+            }
+        }
+    }
+}
+fn top_area(tops: &[[DVec3; 3]]) -> f64 {
+    tops.iter()
+        .map(|t| area2(xz(t[0]), xz(t[1]), xz(t[2])).abs() * 0.5)
+        .sum()
+}
 /// Clip a boundary edge to one terrain triangle, returning the interval in
 /// the original edge. This splits exact paving sides at every terrain crease.
 fn segment_interval(a: DVec2, b: DVec2, face: [DVec2; 3]) -> Option<[f64; 2]> {
@@ -234,26 +270,12 @@ impl DrapedFootprint {
             let faces: Vec<_> = frame.faces(anchor).collect();
             for ix in ids.as_chunks::<3>().0 {
                 let subject = ix.map(|i| xz(corners[i]));
-                for face in &faces {
-                    let polygon = clip_triangle(subject, face.map(xz));
-                    if polygon.len() < 3 {
-                        continue;
-                    }
-                    for i in 1..polygon.len() - 1 {
-                        let p = [polygon[0], polygon[i], polygon[i + 1]];
-                        if area2(p[0], p[1], p[2]).abs() > 1e-12 {
-                            tops.push(p.map(|p| height_on(*face, p)));
-                        }
-                    }
-                }
+                clip_top(subject, &faces, &mut tops);
             }
             // Source polygon vertices are all inside the convex TIN. Check
             // actual area rather than allowing a partial/degenerate render.
             let expected = polygon_area(vertices).abs();
-            let covered = tops
-                .iter()
-                .map(|t| area2(xz(t[0]), xz(t[1]), xz(t[2])).abs() * 0.5)
-                .sum::<f64>();
+            let covered = top_area(&tops);
             if (covered - expected).abs() > 1e-7 * expected.max(1.) {
                 return None;
             }
@@ -434,6 +456,83 @@ mod tests {
             .is_none()
         );
         assert!(f.mesh(a).is_some());
+    }
+    #[test]
+    fn hundred_metre_path_never_sinks_across_transverse_crest() {
+        // 1m crest along x=50, with 2.4m path centered exactly on the ridge.
+        // The old two-edge ribbon sits well below the central terrain even
+        // with arbitrarily fine longitudinal stations. Actual triangle
+        // clipping must preserve both plan area and all interior heights.
+        let anchor = Point2::new(500_000., 6_000_000.);
+        let mut samples = vec![];
+        for y in [0., 50., 100.] {
+            for x in [0., 48., 50., 52., 100.] {
+                samples.push(Sample {
+                    at: anchor.offset(x, y),
+                    elevation: 100. + if x == 50. { 1. } else { 0. },
+                });
+            }
+        }
+        let source = TerrainSource {
+            samples,
+            breaklines: vec![],
+        };
+        let tin = Arc::new(source.build().unwrap());
+        let terrain = TerrainFrame::from_tin(tin.clone());
+        let path = terrain::PathDesign {
+            axis: vec![anchor.offset(50., 2.), anchor.offset(50., 98.)],
+            width: 2.4,
+        };
+        let old = terrain::drape_path(&tin, &path, 0.75).unwrap();
+        let crest = tin.sample(anchor.offset(50., 50.)).unwrap().elevation;
+        assert!(
+            old.vertices
+                .iter()
+                .all(|p| p.elevation + 0.025 < crest - 0.5)
+        );
+        let mesh = terrain
+            .path_mesh(&path, anchor)
+            .expect("complete exact path skin");
+        let bevy::mesh::VertexAttributeValues::Float32x3(points) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!("positions")
+        };
+        let mut area = 0.;
+        let mut hit = f64::INFINITY;
+        let ray = DetailRay {
+            origin: DVec3::new(50., 20., -50.),
+            direction: DVec3::NEG_Y,
+        };
+        for tri in points.as_chunks::<3>().0 {
+            let t = tri.map(|p| DVec3::from_array(p.map(f64::from)));
+            area += area2(xz(t[0]), xz(t[1]), xz(t[2])).abs() * 0.5;
+            let centroid = (t[0] + t[1] + t[2]) / 3.;
+            for p in [
+                t[0],
+                t[1],
+                t[2],
+                centroid,
+                (t[0] + t[1]) * 0.5,
+                (t[1] + t[2]) * 0.5,
+                (t[2] + t[0]) * 0.5,
+            ] {
+                let world = anchor.offset(p.x, -p.z);
+                assert!(
+                    (p.y - terrain.elevation(world).unwrap() - 0.025).abs() < 1e-5,
+                    "triangle intersects crest at {world:?}"
+                );
+            }
+            if let Some(t) = ray_triangle(ray, t) {
+                hit = hit.min(t);
+            }
+        }
+        assert!((area - 2.4 * 96.).abs() < 0.001, "path area changed {area}");
+        assert!(
+            (hit - (20. - terrain.elevation(anchor.offset(50., 50.)).unwrap() - 0.025)).abs()
+                < 1e-5,
+            "crest is not entirely covered"
+        );
     }
     #[test]
     fn paving_drapes_exact_area_and_elevation() {
