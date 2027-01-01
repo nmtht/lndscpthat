@@ -2012,10 +2012,7 @@ impl Project {
             after: Box::new(after),
         };
         self.file.next_id = next;
-        let delta = self.apply_edit(&edit, true, rev);
-        self.undo.push(edit);
-        self.redo.clear();
-        Ok(delta)
+        Ok(self.commit_edit(edit, rev))
     }
 }
 
@@ -2178,6 +2175,44 @@ mod tests {
         assert_eq!(preview.terrain, GraphTerrain::FlatDatum);
         assert!(p.preview_design_graph(x).is_err());
         assert_eq!(preview, p.preview_design_graph(out).unwrap());
+    }
+    #[test]
+    fn graph_history_shares_logical_cursor_with_project_edits() {
+        let mut p = project();
+        let source = square(&mut p);
+        let cat = plant_card(&mut p, "Пример");
+        let before_graph = p.history_token();
+        let (g, _, out) = plant_graph(source, cat);
+        p.set_design_graph(g.clone()).unwrap();
+        let graph_token = p.history_token();
+        assert_ne!(graph_token, before_graph);
+        p.set_design_graph(g).unwrap();
+        assert_eq!(p.history_token(), graph_token);
+        let preview = p.preview_design_graph(out).unwrap();
+        assert!(preview.diff.added > 0);
+        p.apply_design_graph(&preview).unwrap();
+        let applied = p.history_token();
+        assert_ne!(applied, graph_token);
+        assert!(p.can_undo() && !p.can_redo());
+        assert!(p.apply_design_graph(&preview).is_err());
+        assert_eq!(p.history_token(), applied);
+        let again = p.preview_design_graph(out).unwrap();
+        p.apply_design_graph(&again).unwrap();
+        assert_eq!(p.history_token(), applied);
+        p.undo().unwrap();
+        assert_eq!(p.history_token(), graph_token);
+        assert!(active(&p, out).is_empty());
+        p.undo().unwrap();
+        assert_eq!(p.history_token(), before_graph);
+        p.redo().unwrap();
+        assert_eq!(p.history_token(), graph_token);
+        p.redo().unwrap();
+        assert_eq!(p.history_token(), applied);
+        assert!(!active(&p, out).is_empty());
+        let mut changed = p.design_graph().clone();
+        changed.generated.clear();
+        assert!(p.set_design_graph(changed).is_err());
+        assert_eq!(p.history_token(), applied);
     }
     #[test]
     fn density_diff_reserved_ids_and_v11_migration() {

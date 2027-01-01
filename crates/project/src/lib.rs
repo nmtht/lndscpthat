@@ -193,6 +193,14 @@ enum Edit {
         after: Option<Box<SiteSettings>>,
     },
 }
+/// A committed edit retains the logical history position assigned on first
+/// execution. Undo/redo advance the revision (for cache invalidation) while
+/// moving the history cursor back to an already assigned token.
+#[derive(Clone, Debug)]
+struct HistoryEntry {
+    edit: Edit,
+    token: u64,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delta {
     pub revision: u64,
@@ -204,8 +212,8 @@ pub struct Delta {
 pub struct Project {
     file: ProjectFile,
     revision: u64,
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    undo: Vec<HistoryEntry>,
+    redo: Vec<HistoryEntry>,
 }
 impl Project {
     pub fn new(crs: Crs, origin: Point2) -> Result<Self, ProjectError> {
@@ -295,6 +303,21 @@ impl Project {
     }
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+    /// Session-local logical history cursor. Capture this after a successful
+    /// save to determine whether the user-visible project has since changed.
+    /// New edits get fresh tokens; undo and redo recover existing tokens.
+    /// Unlike revisions, these can move backward. They are not serialized:
+    /// opening/replacing a document starts a new session at token zero.
+    /// The monotonic entity ID allocator is intentionally not rolled back.
+    pub fn history_token(&self) -> u64 {
+        self.undo.last().map_or(0, |entry| entry.token)
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
     }
     pub fn to_json(&self) -> Result<String, ProjectError> {
         Ok(serde_json::to_string_pretty(&self.file)?)
@@ -525,7 +548,7 @@ impl Project {
                     staged.execute(command)?;
                 }
                 self.file.next_id = staged.file.next_id;
-                Edit::Batch(staged.undo)
+                Edit::Batch(staged.undo.into_iter().map(|entry| entry.edit).collect())
             }
             Command::Reframe(origin) => {
                 if !origin.finite() || self.site().is_some() {
@@ -625,19 +648,22 @@ impl Project {
             )
             .map_err(ProjectError::InvalidSite)?;
         }
+        Ok(self.commit_edit(edit, rev))
+    }
+    fn commit_edit(&mut self, edit: Edit, rev: u64) -> Delta {
         let delta = self.apply_edit(&edit, true, rev);
-        self.undo.push(edit);
+        self.undo.push(HistoryEntry { edit, token: rev });
         self.redo.clear();
-        Ok(delta)
+        delta
     }
     pub fn undo(&mut self) -> Result<Option<Delta>, ProjectError> {
         if self.undo.is_empty() {
             return Ok(None);
         }
         let rev = self.next_revision()?;
-        let edit = self.undo.pop().unwrap();
-        let delta = self.apply_edit(&edit, false, rev);
-        self.redo.push(edit);
+        let entry = self.undo.pop().unwrap();
+        let delta = self.apply_edit(&entry.edit, false, rev);
+        self.redo.push(entry);
         Ok(Some(delta))
     }
     pub fn redo(&mut self) -> Result<Option<Delta>, ProjectError> {
@@ -645,9 +671,9 @@ impl Project {
             return Ok(None);
         }
         let rev = self.next_revision()?;
-        let edit = self.redo.pop().unwrap();
-        let delta = self.apply_edit(&edit, true, rev);
-        self.undo.push(edit);
+        let entry = self.redo.pop().unwrap();
+        let delta = self.apply_edit(&entry.edit, true, rev);
+        self.undo.push(entry);
         Ok(Some(delta))
     }
 }
@@ -708,6 +734,68 @@ mod tests {
         let b = p.execute(Command::Add(point(500_001.0))).unwrap().id;
         assert!(b > a);
         assert!(p.redo().unwrap().is_none());
+    }
+    #[test]
+    fn history_cursor_tracks_saved_state_across_undo_redo_and_branches() {
+        let mut p = project();
+        assert_eq!(p.history_token(), 0);
+        assert!(!p.can_undo() && !p.can_redo());
+        assert!(p.undo().unwrap().is_none());
+        assert!(p.redo().unwrap().is_none());
+        let a = p.execute(Command::Add(point(500_000.))).unwrap().id;
+        let saved = p.history_token();
+        assert_ne!(saved, 0);
+        assert!(p.can_undo() && !p.can_redo());
+        let before_batch_revision = p.revision();
+        p.execute(Command::Batch(vec![
+            Command::Add(point(500_001.)),
+            Command::Add(point(500_002.)),
+        ]))
+        .unwrap();
+        let batch = p.history_token();
+        assert_ne!(batch, saved);
+        assert_eq!(p.revision(), before_batch_revision + 1);
+        assert_eq!(p.entities().count(), 3);
+        p.undo().unwrap();
+        assert_eq!(p.history_token(), saved);
+        assert_eq!(p.entities().count(), 1);
+        assert!(p.can_undo() && p.can_redo());
+        let after_undo_revision = p.revision();
+        assert!(after_undo_revision > batch);
+        // Failed staged batch must leave the current cursor and redo intact.
+        assert!(
+            p.execute(Command::Batch(vec![
+                Command::Add(point(500_003.)),
+                Command::Replace {
+                    id: a,
+                    shape: point(f64::NAN),
+                },
+            ]))
+            .is_err()
+        );
+        assert_eq!(p.history_token(), saved);
+        assert_eq!(p.revision(), after_undo_revision);
+        assert!(p.can_redo());
+        p.redo().unwrap();
+        assert_eq!(p.history_token(), batch);
+        assert_eq!(p.entities().count(), 3);
+        p.undo().unwrap();
+        p.undo().unwrap();
+        assert_eq!(p.history_token(), 0);
+        assert!(!p.can_undo() && p.can_redo());
+        // The fresh branch cannot accidentally compare equal to a saved token
+        // on the discarded branch, and allocated entity IDs stay monotonic.
+        let b = p.execute(Command::Add(point(500_010.))).unwrap().id;
+        assert!(b > a + 2);
+        assert!(p.history_token() > batch);
+        assert!(!p.can_redo());
+        assert_eq!(p.clone().history_token(), p.history_token());
+        let json = p.to_json().unwrap();
+        let mut q = Project::from_json(&json).unwrap();
+        assert_eq!(q.to_json().unwrap(), json);
+        assert_eq!(q.history_token(), 0);
+        assert!(!q.can_undo() && !q.can_redo());
+        assert!(q.execute(Command::Add(point(500_020.))).unwrap().id > b);
     }
     #[test]
     fn reject_unknown_version() {

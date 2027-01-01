@@ -1,6 +1,7 @@
 //! Native graphical workspace presentation. Each workspace renders its own scene and inspector.
 mod catalog_ui;
 mod design_graph_ui;
+mod project_ui;
 use super::{
     Editor, Space,
     concept_pattern::{self, Pattern},
@@ -398,7 +399,11 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
     p.block(root, 0., 0., size.x, 116., PANEL);
     p.block(root, 0., 47., size.x, 1., Color::srgb(0.18, 0.18, 0.18));
     p.text(root, 16., 5., 200., 24., "landscapethat!", 18., LIGHT);
-    let project_name = e.path.file_name().unwrap_or_default().to_string_lossy();
+    let project_name = if e.native && !s.session.bound {
+        std::borrow::Cow::Borrowed("Без названия")
+    } else {
+        e.path.file_name().unwrap_or_default().to_string_lossy()
+    };
     let display = project_name
         .trim_end_matches(".lndscp.json")
         .trim_end_matches(".json");
@@ -413,15 +418,7 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
         27.,
         195.,
         18.,
-        format!(
-            "{}{}",
-            title,
-            if e.doc.model.revision() != s.saved_revision {
-                "  •"
-            } else {
-                ""
-            }
-        ),
+        format!("{}{}", title, if s.dirty(e) { "  •" } else { "" }),
         11.5,
         MUTE,
     );
@@ -449,22 +446,51 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
     }
     let mut x = right;
     for (label, action, w) in [
-        ("Открыть", Action::Open, 72.),
+        (
+            if e.native {
+                "Файл"
+            } else {
+                "Открыть"
+            },
+            if e.native {
+                Action::Project(super::project_session::Action::Menu)
+            } else {
+                Action::Open
+            },
+            72.,
+        ),
         ("Отменить", Action::Undo, 77.),
         ("Вернуть", Action::Redo, 70.),
         ("Поиск", Action::PaletteOpen, 65.),
         ("Сохранить", Action::Save, 84.),
     ] {
-        p.button(
-            root,
-            x,
-            7.,
-            w,
-            34.,
-            label,
-            action,
-            action == Action::Save && e.doc.model.revision() != s.saved_revision,
-        );
+        let disabled = e.native
+            && ((action == Action::Undo && !e.doc.model.can_undo())
+                || (action == Action::Redo && !e.doc.model.can_redo()));
+        if disabled {
+            p.block(root, x, 7., w, 34., Color::srgb(0.04, 0.04, 0.04));
+            p.text(
+                root,
+                x + 6.,
+                15.,
+                w - 12.,
+                22.,
+                label,
+                12.,
+                Color::srgb(0.39, 0.39, 0.39),
+            );
+        } else {
+            p.button(
+                root,
+                x,
+                7.,
+                w,
+                34.,
+                label,
+                action,
+                action == Action::Save && s.dirty(e),
+            );
+        }
         x += w + 3.;
     }
     let mut tools: Vec<(&str, Action, bool)> = match e.doc.active {
@@ -3986,6 +4012,11 @@ pub(super) fn draw(
         measured_parent: None,
         measured_bottom: 0.,
     };
+    if e.native && state.session.home {
+        project_ui::home(&mut p, root, &e, &state, size);
+        project_ui::modal(&mut p, root, &e, &state, size);
+        return;
+    }
     header(&mut p, root, &e, &state, size);
     let canvas = p.panel(root, layout.canvas, BG, true);
     let inspector = if state.inspector_collapsed {
@@ -4137,16 +4168,15 @@ pub(super) fn draw(
         format!(
             "Версия {}{}   ·   Ctrl/⌘ K",
             e.doc.model.revision(),
-            if e.doc.model.revision() != state.saved_revision {
-                " •"
-            } else {
-                ""
-            }
+            if state.dirty(&e) { " •" } else { "" }
         ),
         12.,
         MUTE,
     );
     if state.palette.open {
         draw_command_palette(&mut p, root, &e, &state, size);
+    }
+    if e.native {
+        project_ui::modal(&mut p, root, &e, &state, size);
     }
 }

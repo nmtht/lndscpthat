@@ -6,6 +6,7 @@ mod detail_scene;
 mod document;
 mod graph_editor;
 mod paving_edit;
+mod project_session;
 mod source_workspace;
 mod visual;
 mod visual_ui;
@@ -77,7 +78,13 @@ const ORGANIC_CAPTURES: [&str; 7] = [
     "applied",
     "detail3d",
 ];
+pub fn run_home() -> AppExit {
+    run_internal(PathBuf::from("project.lndscp.json"), DemoMode::Native, true)
+}
 pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
+    run_internal(path, mode, false)
+}
+fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
     if mode == DemoMode::OrganicGraph
         && (path.exists()
             || path.with_extension("seed.json").exists()
@@ -141,7 +148,7 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
         return AppExit::error();
     }
     let demo = mode != DemoMode::Native;
-    let doc = match if demo {
+    let doc = match if demo || home {
         Document::new()
     } else {
         Document::open(&path)
@@ -152,6 +159,10 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
             return AppExit::error();
         }
     };
+    let mut state = visual::State::default();
+    if !demo {
+        state.session = project_session::Session::start(home, &path, doc.model.history_token());
+    }
     let mut app = App::new();
     app.insert_resource(Editor {
         doc,
@@ -163,7 +174,7 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     })
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(mode)
-    .init_resource::<visual::State>();
+    .insert_resource(state);
     if demo {
         app.add_plugins(
             DefaultPlugins
@@ -181,6 +192,7 @@ pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
         .add_plugins(ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO));
     } else {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
+            close_when_requested: false,
             primary_window: Some(Window {
                 title: "landscapethat / Студия".into(),
                 resolution: bevy::window::WindowResolution::new(1440, 900),

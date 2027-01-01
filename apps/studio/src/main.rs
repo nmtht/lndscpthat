@@ -18,7 +18,7 @@ fn main() -> AppExit {
     // The executable opens the common project, not the unmanaged demo scene.
     // The explicit --spaces/--cad path and --grove laboratory remain compatible.
     if args.is_empty() {
-        return spaces::run("project.lndscp.json".into(), spaces::DemoMode::Native);
+        return spaces::run_home();
     }
     if matches!(
         args[0].as_str(),

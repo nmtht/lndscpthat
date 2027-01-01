@@ -140,19 +140,50 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
     );
     add(
         "Открыть проект",
-        "Перечитать текущий файл",
+        if e.native {
+            "Выбрать другой файл проекта"
+        } else {
+            "Перечитать текущий файл"
+        },
         "Ctrl/⌘ O",
         "open load reload файл",
         Action::Open,
         true,
     );
+    if e.native {
+        use super::project_session::Action as P;
+        add(
+            "Новый проект",
+            "Создать пустой проект",
+            "Ctrl/⌘ N",
+            "new создать",
+            Action::Project(P::New),
+            true,
+        );
+        add(
+            "Сохранить как…",
+            "Сохранить новый файл",
+            "Ctrl/⌘ ⇧ S",
+            "save as копия",
+            Action::Project(P::SaveAs),
+            true,
+        );
+        add(
+            "Главный экран",
+            "Недавние проекты",
+            "",
+            "home недавние",
+            Action::Project(P::Home),
+            true,
+        );
+    }
     add(
         "Отменить действие",
         "История проекта",
         "Ctrl/⌘ Z",
         "undo назад отмена",
         Action::Undo,
-        true,
+        e.doc.model.can_undo(),
     );
     add(
         "Повторить действие",
@@ -160,7 +191,7 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
         "Ctrl/⌘ ⇧ Z",
         "redo вперед вернуть",
         Action::Redo,
-        true,
+        e.doc.model.can_redo(),
     );
     add(
         "Видение",

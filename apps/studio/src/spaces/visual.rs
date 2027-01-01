@@ -135,6 +135,7 @@ pub(super) struct State {
     pub drawing: bool,
     pub cursor: Option<Vec2>,
     pub saved_revision: u64,
+    pub session: super::project_session::Session,
     pub confirm_reload: bool,
     pub detail_3d: bool,
     pub detail_camera_preset: u8,
@@ -183,6 +184,7 @@ impl Default for State {
             drawing: false,
             cursor: None,
             saved_revision: 0,
+            session: Default::default(),
             confirm_reload: false,
             detail_3d: false,
             detail_camera_preset: 0,
@@ -218,6 +220,7 @@ impl Default for State {
 }
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
+    Project(super::project_session::Action),
     PaletteOpen,
     PaletteClose,
     PaletteChoose(usize),
@@ -2080,12 +2083,36 @@ impl State {
         e.status = "Объект перенесён · исходная идея сохранена".into();
         Ok(())
     }
+    pub fn dirty(&self, e: &Editor) -> bool {
+        if e.native {
+            self.session.dirty(e)
+        } else {
+            e.doc.model.revision() != self.saved_revision
+        }
+    }
     pub fn action(&mut self, e: &mut Editor, a: Action, size: Vec2) {
         if let Err(err) = self.apply(e, a, size) {
             e.status = err;
         }
     }
     fn apply(&mut self, e: &mut Editor, a: Action, size: Vec2) -> Result<(), String> {
+        if let Action::Project(action) = a {
+            return super::project_session::dispatch(e, self, action);
+        }
+        if e.native && self.session.blocks_scene() {
+            return Ok(());
+        }
+        if e.native && matches!(a, Action::Save | Action::Open) {
+            return super::project_session::dispatch(
+                e,
+                self,
+                if a == Action::Save {
+                    super::project_session::Action::Save
+                } else {
+                    super::project_session::Action::Open
+                },
+            );
+        }
         // One modal input scope. No background commands may be dispatched
         // while search is open, even if their old UI nodes still exist.
         match a {
@@ -2147,7 +2174,10 @@ impl State {
             return Err("Сначала примените или отмените ввод".into());
         }
         match a {
-            Action::PaletteOpen | Action::PaletteClose | Action::PaletteChoose(_) => unreachable!(),
+            Action::Project(_)
+            | Action::PaletteOpen
+            | Action::PaletteClose
+            | Action::PaletteChoose(_) => unreachable!(),
             Action::ToggleInspector => {
                 self.inspector_collapsed = !self.inspector_collapsed;
                 self.drag = None;
@@ -3344,6 +3374,23 @@ impl State {
         text: Option<&str>,
         size: Vec2,
     ) {
+        if e.native && self.session.blocks_scene() {
+            use super::project_session::Action as P;
+            if key == KeyCode::Escape {
+                self.action(e, Action::Project(P::Cancel), size);
+            } else if self.session.path_editing() {
+                if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter) {
+                    self.action(e, Action::Project(P::SubmitPath), size)
+                } else {
+                    self.session.path_key(key, ctrl, text);
+                }
+            } else if self.session.home && ctrl && key == KeyCode::KeyN {
+                self.action(e, Action::Project(P::New), size);
+            } else if self.session.home && ctrl && key == KeyCode::KeyO {
+                self.action(e, Action::Project(P::Open), size);
+            }
+            return;
+        }
         if ctrl && key == KeyCode::KeyK {
             self.action(e, Action::PaletteOpen, size);
             return;
@@ -3509,6 +3556,12 @@ impl State {
         }
         let action = if ctrl {
             match key {
+                KeyCode::KeyN if e.native => {
+                    Some(Action::Project(super::project_session::Action::New))
+                }
+                KeyCode::KeyS if shift && e.native => {
+                    Some(Action::Project(super::project_session::Action::SaveAs))
+                }
                 KeyCode::KeyS => Some(Action::Save),
                 KeyCode::KeyO => Some(Action::Open),
                 KeyCode::KeyZ => Some(if shift { Action::Redo } else { Action::Undo }),
@@ -3707,6 +3760,7 @@ pub(super) struct PointerState {
     layout: Option<Layout>,
     inspector_context: Option<InspectorContext>,
     source_worker: source_workspace::Worker,
+    project_worker: super::project_session::Worker,
 }
 fn sync_layout(s: &mut State, pointer: &mut PointerState, size: Vec2) -> (Layout, bool) {
     let next = Layout::with_inspector(size, s.inspector_collapsed);
@@ -3774,7 +3828,9 @@ pub(super) fn input(
     projection: Res<DetailProjection>,
     mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
     mut pointer: Local<PointerState>,
+    mut exit: MessageWriter<AppExit>,
 ) {
+    let project_changed = pointer.project_worker.poll(&mut e, &mut state);
     pointer.source_worker.poll(&mut e, &mut state);
     let Some(w) = window else {
         events.read().for_each(drop);
@@ -3782,6 +3838,7 @@ pub(super) fn input(
     };
     let window_size = Vec2::new(w.width(), w.height());
     let (layout, mut stale_actions) = sync_layout(&mut state, &mut pointer, window_size);
+    stale_actions |= project_changed;
     sync_inspector(&mut state, &e, &mut pointer);
     let space = e.doc.active;
     if !state.views[space as usize].initialized {
@@ -3812,14 +3869,18 @@ pub(super) fn input(
                 if ev.state.is_pressed() {
                     if ev.key_code == KeyCode::KeyV
                         && pointer.mods[..4].iter().any(|b| *b)
-                        && (state.editing.is_some() || state.palette.open)
+                        && (state.editing.is_some()
+                            || state.palette.open
+                            || state.session.path_editing())
                     {
                         if let Some(value) = clipboard
                             .as_mut()
                             .and_then(|clip| clip.fetch_text().poll_result())
                             .and_then(Result::ok)
                         {
-                            if state.palette.open {
+                            if state.session.path_editing() {
+                                state.session.append_path(&value);
+                            } else if state.palette.open {
                                 state.palette.push(&value);
                                 let results = command_palette::entries(&state, &e);
                                 state.palette.normalize(&results);
@@ -3855,6 +3916,7 @@ pub(super) fn input(
                         pointer.canvas_press = false;
                     }
                     let palette_before = state.palette.clone();
+                    let session_before = state.session.clone();
                     state.key(
                         &mut e,
                         ev.key_code,
@@ -3863,7 +3925,7 @@ pub(super) fn input(
                         ev.text.as_deref(),
                         size,
                     );
-                    if state.palette != palette_before {
+                    if state.palette != palette_before || state.session != session_before {
                         stale_actions = true;
                         pointer.pan = false;
                         pointer.canvas_press = false;
@@ -3878,7 +3940,7 @@ pub(super) fn input(
             WindowEvent::CursorMoved(ev) => {
                 let prev = pointer.cursor.replace(ev.position);
                 let local = ev.position - layout.canvas.min;
-                if state.palette.open || state.editing.is_some() {
+                if state.session.blocks_scene() || state.palette.open || state.editing.is_some() {
                     continue;
                 }
                 if e.doc.active == Space::Concept && state.design.open && !state.design.plan {
@@ -3933,6 +3995,27 @@ pub(super) fn input(
                     continue;
                 };
                 let local = cursor - layout.canvas.min;
+                if e.native && state.session.blocks_scene() {
+                    pointer.pan = false;
+                    pointer.canvas_press = false;
+                    pointer.scene_drag = None;
+                    if !stale_actions && ev.button == MouseButton::Left && ev.state.is_pressed() {
+                        let physical = cursor * w.scale_factor();
+                        if let Some((a, _, _, _, _)) = actions
+                            .iter()
+                            .filter(|(a, n, t, clip, _)| {
+                                matches!(**a, Action::Project(action) if state.session.accepts(action))
+                                    && n.contains_point(**t, physical)
+                                    && clip.is_none_or(|c| c.contains_point(physical))
+                            })
+                            .max_by_key(|(_, _, _, _, stack)| stack.map_or(0, |s| s.0))
+                        {
+                            state.action(&mut e, *a, size);
+                            stale_actions = true;
+                        }
+                    }
+                    continue;
+                }
                 if state.palette.open {
                     // Modal owns *all* mouse events. Stale nodes from an
                     // earlier search/layout cannot trigger a different result.
@@ -3980,6 +4063,8 @@ pub(super) fn input(
                         .filter(|(a, n, t, clip, _)| {
                             !matches!(**a, Action::PaletteClose | Action::PaletteChoose(_))
                                 && (state.editing.is_none() || text_action(**a))
+                                && (!matches!(**a, Action::Undo) || e.doc.model.can_undo())
+                                && (!matches!(**a, Action::Redo) || e.doc.model.can_redo())
                                 && n.contains_point(**t, physical)
                                 && clip.is_none_or(|c| c.contains_point(physical))
                         })
@@ -3988,8 +4073,11 @@ pub(super) fn input(
                         pointer.canvas_press = false;
                         pointer.scene_drag = None;
                         state.detail_preview_world = None;
+                        let session_before = state.session.clone();
                         state.action(&mut e, *a, size);
-                        if matches!(*a, Action::ToggleInspector | Action::PaletteOpen) {
+                        if state.session != session_before
+                            || matches!(*a, Action::ToggleInspector | Action::PaletteOpen)
+                        {
                             stale_actions = true;
                         }
                         continue;
@@ -4106,6 +4194,9 @@ pub(super) fn input(
                 }
             }
             WindowEvent::MouseWheel(ev) => {
+                if e.native && state.session.blocks_scene() {
+                    continue;
+                }
                 if state.palette.open {
                     let results = command_palette::entries(&state, &e);
                     if ev.y.is_finite() && ev.y != 0. {
@@ -4174,7 +4265,8 @@ pub(super) fn input(
             WindowEvent::FileDragAndDrop(bevy::window::FileDragAndDrop::DroppedFile {
                 path_buf,
                 ..
-            }) if !state.palette.open
+            }) if !state.session.blocks_scene()
+                && !state.palette.open
                 && !stale_actions
                 && e.doc.active == Space::Vision
                 && state.source.open
@@ -4193,6 +4285,13 @@ pub(super) fn input(
                             "Проверьте выбранные категорию и координаты, затем импортируйте".into();
                     }
                 }
+            }
+            WindowEvent::WindowCloseRequested(_) if e.native => {
+                state.action(
+                    &mut e,
+                    Action::Project(super::project_session::Action::Close),
+                    size,
+                );
             }
             WindowEvent::KeyboardFocusLost(_) => {
                 pointer.mods = [false; 6];
@@ -4218,6 +4317,9 @@ pub(super) fn input(
     }
     sync_inspector(&mut state, &e, &mut pointer);
     sync_layout(&mut state, &mut pointer, window_size);
+    if state.session.exit_requested {
+        exit.write(AppExit::Success);
+    }
 }
 
 /// Reproducible import/export workflow through the same editable source panel actions.
