@@ -4,6 +4,51 @@ use geometry::{Point2, Shape};
 use project::{Artifact, Command, Delta, EntityId, Project};
 use terrain::{PathDesign, Tin};
 
+fn geometry_reason(error: geometry::GeometryError) -> &'static str {
+    use geometry::GeometryError::*;
+    match error {
+        NonFinite => "некорректные координаты",
+        TooFewVertices => "недостаточно вершин",
+        ShortEdge => "слишком короткое ребро",
+        SelfIntersection => "рёбра пересекаются",
+        Degenerate => "нулевая площадь или длина",
+        InvalidArc => "некорректная дуга",
+        InvalidTransform => "некорректное преобразование",
+        TooManySegments => "слишком много сегментов",
+        Triangulation => "не удалось разбить контур на треугольники",
+    }
+}
+pub(super) fn terrain_reason(error: terrain::TerrainError) -> &'static str {
+    use terrain::TerrainError::*;
+    match error {
+        TooFewSamples => "недостаточно отметок высот",
+        NonFinite => "некорректные координаты",
+        Duplicate => "повторяющиеся точки",
+        InvalidBreakline => "некорректная бровка",
+        CrossingBreakline => "бровки пересекаются",
+        Triangulation => "не удалось построить треугольники",
+        Degenerate => "вырожденная геометрия",
+        InvalidSample => "некорректная отметка",
+        InvalidPath => "некорректная ось или ширина",
+        OutsideSurface => "вне поверхности рельефа",
+        TooManySections => "слишком много сечений",
+    }
+}
+fn project_reason(error: project::ProjectError) -> String {
+    match error {
+        project::ProjectError::InvalidGeometry(err) => geometry_reason(err).to_owned(),
+        project::ProjectError::InvalidSite(reason)
+            if reason.chars().any(|ch| ('А'..='я').contains(&ch)) =>
+        {
+            reason
+        }
+        other => {
+            eprintln!("Contour edit rejected: {other}");
+            "проверьте геометрию и связанные объекты".into()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GripKind {
     Vertex,
@@ -184,7 +229,7 @@ impl Contour {
         // or revisit points: native path offset union handles road networks.
         shape
             .validate()
-            .map_err(|err| format!("Некорректная геометрия: {err}"))?;
+            .map_err(|err| format!("Некорректная геометрия: {}", geometry_reason(err)))?;
         if self.native_path {
             let Shape::Polyline { vertices } = &shape else {
                 return Err("Ожидается ось дорожки".into());
@@ -194,7 +239,12 @@ impl Contour {
                 axis: vertices.clone(),
                 width,
             })
-            .map_err(|err| format!("Не удалось построить полосу дорожки: {err}"))?;
+            .map_err(|err| {
+                format!(
+                    "Не удалось построить полосу дорожки: {}",
+                    terrain_reason(err)
+                )
+            })?;
         }
         Ok(shape)
     }
@@ -261,14 +311,16 @@ impl Contour {
                 width,
             };
             if self.native_path {
-                let tris = terrain::native_path_triangles(&path)
-                    .map_err(|err| format!("Некорректная полоса дорожки: {err}"))?;
+                let tris = terrain::native_path_triangles(&path).map_err(|err| {
+                    format!("Некорректная полоса дорожки: {}", terrain_reason(err))
+                })?;
                 if tris.iter().flatten().any(|&at| tin.sample(at).is_none()) {
                     return Err("Полоса дорожки выходит за границу реального рельефа".into());
                 }
             } else {
-                terrain::drape_path(tin, &path, 0.75)
-                    .map_err(|err| format!("Полоса дорожки вне рельефа: {err}"))?;
+                terrain::drape_path(tin, &path, 0.75).map_err(|err| {
+                    format!("Полоса дорожки вне рельефа: {}", terrain_reason(err))
+                })?;
             }
         }
         Ok(())
@@ -300,7 +352,7 @@ impl Contour {
                 id: self.geometry_id,
                 shape,
             })
-            .map_err(|err| format!("Изменение контура отменено: {err}"))
+            .map_err(|err| format!("Изменение контура отменено: {}", project_reason(err)))
     }
     pub fn commit(&self, project: &mut Project, edit: Edit) -> Result<Delta, String> {
         self.current(project)?;

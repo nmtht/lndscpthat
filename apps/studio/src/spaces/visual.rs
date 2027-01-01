@@ -5,7 +5,7 @@ use super::{
     catalog_editor::{self, Edit as CatalogEdit, Field as CatalogField, Kind as CatalogKind},
     command_palette,
     concept_pattern::Pattern,
-    contour_edit::{Contour, Edit as ContourEdit, Grip, GripKind},
+    contour_edit::{self, Contour, Edit as ContourEdit, Grip, GripKind},
     detail_scene::DetailProjection,
     graph_editor::{self, Edit as DesignEdit, Param as DesignParam},
     guided_editor::{self, Edit as GuidedEdit, Pick as GuidedPick},
@@ -465,7 +465,7 @@ impl State {
     pub fn view(&self, space: Space) -> View {
         self.views[space as usize]
     }
-    fn clear_drag(&mut self) {
+    pub(super) fn clear_drag(&mut self) {
         self.drag = None;
         self.contour_drag = None;
     }
@@ -1623,10 +1623,9 @@ impl State {
         if self.scene_visible(e.doc.active)
             && let Some(site) = e.doc.model.site()
         {
-            let tin = site
-                .terrain
-                .build()
-                .map_err(|err| format!("Рельеф недоступен: {err}"))?;
+            let tin = site.terrain.build().map_err(|err| {
+                format!("Рельеф недоступен: {}", contour_edit::terrain_reason(err))
+            })?;
             if points.iter().any(|&p| tin.sample(p).is_none()) {
                 return Err("Контур выходит за пределы рельефа".into());
             }
@@ -1635,7 +1634,12 @@ impl State {
                     axis: points.clone(),
                     width: self.path_width,
                 })
-                .map_err(|err| format!("Полоса дорожки некорректна: {err}"))?;
+                .map_err(|err| {
+                    format!(
+                        "Полоса дорожки некорректна: {}",
+                        contour_edit::terrain_reason(err)
+                    )
+                })?;
                 if tris.iter().flatten().any(|&p| tin.sample(p).is_none()) {
                     return Err("Полоса дорожки выходит за границу рельефа".into());
                 }
@@ -3781,6 +3785,7 @@ impl State {
             || self.group_mode
             || self.group[space as usize].len() > 1
             || self.catalog.open
+            || self.library.open
             || self.guided.open
             || self.design.open
             || self.planting_open
@@ -4189,10 +4194,9 @@ impl State {
         if self.scene_visible(e.doc.active)
             && let Some(site) = e.doc.model.site()
         {
-            let tin = site
-                .terrain
-                .build()
-                .map_err(|err| format!("Рельеф недоступен: {err}"))?;
+            let tin = site.terrain.build().map_err(|err| {
+                format!("Рельеф недоступен: {}", contour_edit::terrain_reason(err))
+            })?;
             contour.commit_on_tin(&mut e.doc.model, edit, &tin)?;
         } else {
             contour.commit(&mut e.doc.model, edit)?;

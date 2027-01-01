@@ -548,7 +548,8 @@ fn category(p: &Project, c: Choice) -> Option<Category> {
     }
 }
 fn project_error(err: project::ProjectError) -> String {
-    format!("Изменение не выполнено: {err}")
+    eprintln!("Asset operation rejected: {err}");
+    "Изменение не выполнено: проверьте параметры и связи объекта".into()
 }
 fn changed(e: &mut Editor, s: &mut visual::State, status: impl Into<String>) {
     s.confirm_reload = false;
@@ -581,7 +582,8 @@ fn exit_modes(s: &mut visual::State) -> Result<(), String> {
         return Err("Сначала примените или отмените поле ввода".into());
     }
     s.tool = Tool::Pick;
-    s.drag = None;
+    s.clear_drag();
+    s.contour_grip = None;
     s.group_mode = false;
     s.catalog.open = false;
     s.design.open = false;
@@ -598,10 +600,12 @@ fn terrain_points(p: &Project, points: &[Point2]) -> Result<(), String> {
         return Err("Некорректная координата".into());
     }
     if let Some(site) = p.site() {
-        let tin = site
-            .terrain
-            .build()
-            .map_err(|x| format!("Рельеф недоступен: {x}"))?;
+        let tin = site.terrain.build().map_err(|x| {
+            format!(
+                "Рельеф недоступен: {}",
+                super::contour_edit::terrain_reason(x)
+            )
+        })?;
         if points.iter().any(|&at| tin.sample(at).is_none()) {
             return Err("Объект находится за пределами поверхности рельефа".into());
         }

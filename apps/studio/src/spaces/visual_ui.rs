@@ -3234,7 +3234,17 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
         return;
     }
     if space == Space::Concept && s.tool == Tool::Path {
-        label(p, parent, w, 52., "Дорожка по оси · шаги на плане");
+        label(
+            p,
+            parent,
+            w,
+            52.,
+            if s.scene_visible(space) {
+                "Дорожка по оси · точки в 3D"
+            } else {
+                "Дорожка по оси · точки на плане"
+            },
+        );
         full(
             p,
             parent,
