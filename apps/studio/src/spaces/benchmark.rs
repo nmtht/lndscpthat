@@ -13,6 +13,7 @@ use bevy::{
         renderer::{RenderAdapterInfo, RenderDevice, RenderQueue},
         view::screenshot::{Screenshot, ScreenshotCaptured},
     },
+    shader::ShaderCacheError,
     window::ExitCondition,
     winit::WinitPlugin,
 };
@@ -187,6 +188,9 @@ struct RenderState {
     pending: usize,
     pipeline_count: usize,
     errors: Vec<String>,
+    retryable_pending: usize,
+    retryable_frames: u64,
+    retryable_examples: Vec<String>,
     collecting: bool,
     limit: usize,
     skipped: usize,
@@ -194,6 +198,27 @@ struct RenderState {
     completed: Vec<f64>,
     wait: Vec<f64>,
     host: Vec<f64>,
+}
+impl RenderState {
+    fn record_pipeline_error(&mut self, error: &ShaderCacheError) {
+        let msg = format!("{error:?}");
+        match error {
+            // Bevy 0.20.1 PipelineCache::process_pipeline explicitly queues
+            // these two errors again. They are not permanent compilation errors.
+            ShaderCacheError::ShaderNotLoaded(_)
+            | ShaderCacheError::ShaderImportNotYetAvailable => {
+                self.retryable_pending += 1;
+                if self.retryable_examples.len() < 12 && !self.retryable_examples.contains(&msg) {
+                    self.retryable_examples.push(msg);
+                }
+            }
+            ShaderCacheError::ProcessShaderError(_) | ShaderCacheError::CreateShaderModule(_) => {
+                if self.errors.len() < 12 && !self.errors.contains(&msg) {
+                    self.errors.push(msg);
+                }
+            }
+        }
+    }
 }
 #[derive(Resource, Clone, Default)]
 struct Shared(Arc<Mutex<RenderState>>);
@@ -242,13 +267,14 @@ fn render_complete(
     r.render_frames += 1;
     r.pipeline_count = cache.pipelines().count();
     r.pending = cache.waiting_pipelines().count();
+    r.retryable_pending = 0;
     for pipeline in cache.pipelines() {
         if let CachedPipelineState::Err(err) = &pipeline.state {
-            let msg = format!("{err:?}");
-            if r.errors.len() < 12 && !r.errors.contains(&msg) {
-                r.errors.push(msg);
-            }
+            r.record_pipeline_error(err);
         }
+    }
+    if r.retryable_pending > 0 {
+        r.retryable_frames += 1;
     }
     if let Err(err) = result.as_ref() {
         let msg = format!("device poll: {err}");
@@ -257,6 +283,7 @@ fn render_complete(
         }
     }
     let stable = r.pending == 0
+        && r.retryable_pending == 0
         && r.pipeline_count > 0
         && r.errors.is_empty()
         && result.as_ref().is_ok_and(|s| s.wait_finished());
@@ -443,7 +470,7 @@ fn finish(
         "gpu_timestamp_scope":"Bevy built-in main opaque 3D render pass only; excludes other passes, preparation and presentation; optional feature/backend, Metal unavailable"},
         "protocol":{"warmup_frames":run.config.warmup,"sample_frames_per_phase":run.config.frames,"smoke":run.config.smoke,
         "static_only":run.config.static_only,"timeout_s":run.config.timeout,"wall_s_including_setup":run.start.elapsed().as_secs_f64()},
-        "phases":run.results,"pipeline_count":r.pipeline_count,"pipeline_errors":r.errors,"process_memory":current_memory(),
+        "phases":run.results,"pipeline_count":r.pipeline_count,"pipeline_errors":r.errors,"pipeline_retry_pending":r.retryable_pending,"pipeline_pending":r.pending,"pipeline_retry_frames":r.retryable_frames,"pipeline_retry_examples":r.retryable_examples,"process_memory":current_memory(),
         "limitations":["No telemetry/network. Synthetic acceptance project only.","No physical GPU claim for software or unconfirmed adapter.","No claim of native display FPS, dedicated VRAM or pure GPU frame time from CPU or queue wait.",
         "GPU timestamps absent on Metal; optional pass distributions are asynchronous and not paired with completed intervals. Completed cadence remains valid for hardware offscreen test."]});
     let result = write_new(&run.output.join("scene-report.json"), &report);
@@ -911,6 +938,18 @@ pub(crate) fn cli(args: &[String]) -> AppExit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transient_shader_dependency_is_not_terminal_but_permanent_errors_are() {
+        let mut state = RenderState::default();
+        state.record_pipeline_error(&ShaderCacheError::ShaderImportNotYetAvailable);
+        state.record_pipeline_error(&ShaderCacheError::ShaderNotLoaded(default()));
+        assert_eq!(state.retryable_pending, 2);
+        assert_eq!(state.retryable_examples.len(), 2);
+        assert!(state.errors.is_empty());
+        state.record_pipeline_error(&ShaderCacheError::ProcessShaderError("test".into()));
+        state.record_pipeline_error(&ShaderCacheError::CreateShaderModule("test".into()));
+        assert_eq!(state.errors.len(), 2);
+    }
     #[test]
     fn nearest_rank_and_invalid_samples() {
         let s = summary(&[4., 1., 3., 2.]);

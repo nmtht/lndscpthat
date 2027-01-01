@@ -20,6 +20,8 @@ for scene in report["scenes"]:
     assert scene["fixture"]["plants"] == {30: 334, 100: 1120}[side]
     assert scene["fixture"]["ground_cover_fields"] == 2
     assert not scene["pipeline_errors"], scene["pipeline_errors"]
+    assert scene["pipeline_retry_pending"] == scene["pipeline_pending"] == 0
+    assert scene["pipeline_retry_frames"] >= 0
     assert scene["protocol"]["smoke"]
     phases = scene["phases"]
     assert len(phases) == (1 if scene["protocol"]["static_only"] else 2)
