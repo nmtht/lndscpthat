@@ -7,6 +7,7 @@ use super::{
     concept_pattern::Pattern,
     detail_scene::DetailProjection,
     graph_editor::{self, Edit as DesignEdit, Param as DesignParam},
+    guided_editor::{self, Edit as GuidedEdit, Pick as GuidedPick},
     paving_edit::{self, Edit as PavingEdit, Field as PavingField, Page as PavingPage},
     source_workspace::{self, CoordinatesChoice, SourceState},
 };
@@ -56,6 +57,7 @@ pub(super) enum TextKind {
     PlantText(EntityId, u8),
     CatalogField(EntityId, CatalogField),
     GraphParam(project::design_graph::NodeId, DesignParam),
+    GuidedParam(DesignParam),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -150,6 +152,7 @@ pub(super) struct State {
     pub detail_preview_world: Option<(EntityId, Point2)>,
     pub catalog: catalog_editor::State,
     pub design: graph_editor::State,
+    pub guided: guided_editor::State,
     pub paving_page: PavingPage,
     pub paving_layer_start: usize,
     pub source: SourceState,
@@ -201,6 +204,7 @@ impl Default for State {
             detail_preview_world: None,
             catalog: catalog_editor::State::default(),
             design: graph_editor::State::default(),
+            guided: Default::default(),
             paving_page: PavingPage::Surface,
             paving_layer_start: 0,
             source: SourceState::default(),
@@ -225,6 +229,7 @@ impl Default for State {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
     Project(super::project_session::Action),
+    Guided(GuidedEdit),
     PaletteOpen,
     PaletteClose,
     PaletteChoose(usize),
@@ -443,6 +448,7 @@ impl State {
     }
     pub fn prune(&mut self, project: &Project) {
         self.design.prune(project);
+        self.guided.prune(project);
         self.catalog.prune(project);
         for group in &mut self.group {
             group.retain(|s| match s {
@@ -663,6 +669,9 @@ impl State {
             return;
         }
         self.catalog.open = false;
+        self.guided.open = false;
+        self.guided.resume = None;
+        self.guided.cancel_job();
         self.design.open = false;
         self.design.drag = None;
         if old == Space::Concept
@@ -716,6 +725,7 @@ impl State {
         })?;
         self.confirm_reload = false;
         self.design.prune(&e.doc.model);
+        self.guided.prune(&e.doc.model);
         Ok(d.id)
     }
     pub(super) fn install_source(
@@ -804,6 +814,12 @@ impl State {
                 Some((_, path)) => path.label.clone(),
                 None => return,
             },
+            TextKind::GuidedParam(param) => {
+                match graph_editor::param_value(&self.guided.kind, param) {
+                    Some(v) => v,
+                    None => return,
+                }
+            }
             TextKind::GraphParam(id, param) => match e
                 .doc
                 .model
@@ -874,6 +890,7 @@ impl State {
                     | TextKind::PlantText(..)
                     | TextKind::CatalogField(..)
                     | TextKind::GraphParam(..)
+                    | TextKind::GuidedParam(..)
             ),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
@@ -981,6 +998,12 @@ impl State {
             e.status = "Название дорожки сохранено".into();
             return Ok(());
         }
+        if let TextKind::GuidedParam(param) = edit.kind {
+            self.guided.set_param(&e.doc.model, param, &value)?;
+            self.editing = None;
+            e.status = "Параметр композиции изменён · объекты не меняются до применения".into();
+            return Ok(());
+        }
         if let TextKind::GraphParam(id, param) = edit.kind {
             let mut g = e.doc.model.design_graph().clone();
             let kind = g
@@ -1073,7 +1096,8 @@ impl State {
             | TextKind::PathLabel(..)
             | TextKind::PlantText(..)
             | TextKind::CatalogField(..)
-            | TextKind::GraphParam(..) => {
+            | TextKind::GraphParam(..)
+            | TextKind::GuidedParam(..) => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -1127,6 +1151,262 @@ impl State {
         };
         Ok(())
     }
+    fn pick_guided(&self, p: &Project, at: Vec2) -> Option<EntityId> {
+        let world = self.world(p, Space::Concept, at);
+        let aperture = 9. / f64::from(self.view(Space::Concept).zoom);
+        match self.guided.pick? {
+            GuidedPick::Guide => p
+                .concept_paths()
+                .filter_map(|(id, path)| {
+                    let Shape::Polyline { vertices } = &p.get(path.axis)?.shape else {
+                        return None;
+                    };
+                    let d = vertices
+                        .windows(2)
+                        .map(|q| geometry::closest_on_segment(world, q[0], q[1]).distance(world))
+                        .min_by(f64::total_cmp)?;
+                    (d <= path.width_m / 2. + aperture).then_some((id, d))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(id, _)| id),
+            GuidedPick::Boundary | GuidedPick::Obstacle => p
+                .records()
+                .iter()
+                .filter_map(|(id, item)| {
+                    let Artifact::Surface { surface } = item else {
+                        return None;
+                    };
+                    if self.guided.pick == Some(GuidedPick::Obstacle)
+                        && self.guided.boundary == Some(*id)
+                    {
+                        return None;
+                    }
+                    let Shape::Polygon { vertices } = &p.get(surface.boundary)?.shape else {
+                        return None;
+                    };
+                    let d = vertices
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            geometry::closest_on_segment(
+                                world,
+                                *v,
+                                vertices[(i + 1) % vertices.len()],
+                            )
+                            .distance(world)
+                        })
+                        .min_by(f64::total_cmp)?;
+                    let area = p.get(surface.boundary)?.shape.area()?;
+                    if d <= aperture {
+                        Some((*id, 0_f64, d))
+                    } else if spatial::contains_polygon(vertices, world) {
+                        Some((*id, 1_f64, area))
+                    } else {
+                        None
+                    }
+                })
+                .min_by(|a, b| {
+                    a.1.total_cmp(&b.1)
+                        .then(a.2.total_cmp(&b.2))
+                        .then(a.0.cmp(&b.0))
+                })
+                .map(|v| v.0),
+        }
+    }
+    fn edit_guided(&mut self, e: &mut Editor, edit: GuidedEdit, size: Vec2) -> Result<(), String> {
+        use guided_editor::Edit as G;
+        use project::design_graph::GraphNodeKind as K;
+        if e.doc.active != Space::Concept {
+            return Err("Генерация находится в рабочем пространстве «Концепция»".into());
+        }
+        match edit {
+            G::Open => {
+                if self.drawing || !self.draft.is_empty() {
+                    return Err("Завершите текущий контур или нажмите Esc".into());
+                }
+                let selected = self.choice_record(Space::Concept);
+                self.guided.show(&e.doc.model, selected);
+                self.design.open = false;
+                self.catalog.open = false;
+                self.planting_open = false;
+                self.detail_3d = false;
+                self.tool = Tool::Pick;
+                self.inspector_collapsed = false;
+                self.inspector_scroll = 0.;
+                e.status = "Выберите область и узор. Предпросмотр не изменяет проект".into();
+            }
+            G::Close => {
+                self.guided.open = false;
+                self.guided.pick = None;
+                self.guided.cancel_job();
+                self.guided.resume = None;
+                e.status = "Генерация закрыта · незавершённый предпросмотр отброшен".into();
+            }
+            G::New => {
+                self.guided.new_recipe();
+                e.status = "Новый независимый набор · прежние объекты сохранены".into();
+            }
+            G::Mode(m) => {
+                self.guided.set_mode(m);
+                self.inspector_scroll = 0.;
+                e.status = "Выберите пресет композиции".into();
+            }
+            G::Pick(p) => {
+                self.guided.pick = Some(p);
+                self.guided.cancel_job();
+                e.status = match p {
+                    GuidedPick::Boundary => "Кликните замкнутый контур на плане",
+                    GuidedPick::Guide => "Кликните дорожку-направляющую на плане",
+                    GuidedPick::Obstacle => "Кликните отдельный запретный контур",
+                }
+                .into();
+            }
+            G::Draw(p) => {
+                self.guided.cancel_job();
+                self.guided.resume = Some(p);
+                self.guided.open = false;
+                self.apply(
+                    e,
+                    Action::Tool(if p == GuidedPick::Guide {
+                        Tool::Path
+                    } else {
+                        Tool::Area
+                    }),
+                    size,
+                )?;
+                e.status = if p == GuidedPick::Guide {
+                    "Нарисуйте дорожку-направляющую · Готово/Enter"
+                } else {
+                    "Нарисуйте замкнутую область · Готово/Enter"
+                }
+                .into();
+            }
+            G::UseSite => {
+                let site = e
+                    .doc
+                    .model
+                    .site()
+                    .ok_or("Сначала импортируйте границы участка")?;
+                let Shape::Polygon { vertices } = &e
+                    .doc
+                    .model
+                    .get(site.boundary)
+                    .ok_or("Контур участка не найден")?
+                    .shape
+                else {
+                    return Err("Нет замкнутой границы участка".into());
+                };
+                let vertices = vertices.clone();
+                let note = self.note(&e.doc.model);
+                self.change(
+                    e,
+                    Command::CreateConceptSurface(SurfaceDraft {
+                        vertices,
+                        label: "Область генерации участка".into(),
+                        note,
+                        tint: [105, 130, 105],
+                        texture_ref: None,
+                    }),
+                )?;
+                let id = e.doc.model.records().last().ok_or("Область не создана")?.0;
+                self.guided.pick = Some(GuidedPick::Boundary);
+                self.guided.choose(&e.doc.model, id)?;
+                self.choose(Space::Concept, Some(Selection::Record(id)));
+                e.status="Создан редактируемый замысел по границе участка · исходная граница не изменена".into();
+            }
+            G::ClearObstacle => self.guided.clear_obstacle(),
+            G::Zone(pattern) => {
+                let K::ZonePattern { options, .. } = &self.guided.kind else {
+                    return Err("Выберите зоны".into());
+                };
+                self.guided.change_kind(
+                    &e.doc.model,
+                    K::ZonePattern {
+                        pattern,
+                        options: options.clone(),
+                    },
+                )?;
+            }
+            G::Path(pattern) => {
+                let K::PathPattern {
+                    options,
+                    width_m,
+                    safe_boundary,
+                    ..
+                } = &self.guided.kind
+                else {
+                    return Err("Выберите дорожки".into());
+                };
+                self.guided.change_kind(
+                    &e.doc.model,
+                    K::PathPattern {
+                        pattern,
+                        options: options.clone(),
+                        width_m: *width_m,
+                        safe_boundary: *safe_boundary,
+                    },
+                )?;
+            }
+            G::Flow(preset) => {
+                let k = graph_editor::set_flow_preset(&self.guided.kind, preset)?;
+                self.guided.change_kind(&e.doc.model, k)?;
+            }
+            G::Safe(value) => {
+                let K::PathPattern {
+                    pattern,
+                    options,
+                    width_m,
+                    ..
+                } = &self.guided.kind
+                else {
+                    return Err("Выберите дорожки".into());
+                };
+                self.guided.change_kind(
+                    &e.doc.model,
+                    K::PathPattern {
+                        pattern: *pattern,
+                        options: options.clone(),
+                        width_m: *width_m,
+                        safe_boundary: value,
+                    },
+                )?;
+            }
+            G::Parameter(param) => self.open_editor(e, TextKind::GuidedParam(param)),
+            G::Nudge(param, d) => self.guided.nudge(&e.doc.model, param, d)?,
+            G::Variant => {
+                self.guided.variant(&e.doc.model)?;
+                e.status = "Новый воспроизводимый вариант · примените явно".into();
+            }
+            G::Preview => {
+                self.guided.refresh(&e.doc.model)?;
+                e.status = "Вычисление настоящей геометрии в фоне…".into();
+            }
+            G::Apply => {
+                self.guided.apply(&e.doc.model)?;
+                e.status = "Проверка и применение композиции в фоне…".into();
+            }
+            G::ClearPreview => {
+                self.guided.cancel_job();
+                e.status = "Предпросмотр отменён · проект не изменён".into();
+            }
+            G::Load(id) => {
+                self.guided.load(&e.doc.model, id)?;
+                self.inspector_scroll = 0.;
+                e.status = "Загружен существующий набор · сохранены его ID".into();
+            }
+            G::Advanced => {
+                let id = self.guided.existing.ok_or("Сначала примените композицию")?;
+                self.guided.open = false;
+                self.guided.cancel_job();
+                self.design.open = true;
+                self.design.plan = false;
+                self.design.select(e.doc.model.design_graph(), id);
+                self.design.fit(e.doc.model.design_graph(), size);
+                e.status = "Расширенный граф той же композиции".into();
+            }
+        }
+        Ok(())
+    }
     fn place_symbol(
         &mut self,
         e: &mut Editor,
@@ -1159,7 +1439,7 @@ impl State {
     fn finish_draft(&mut self, e: &mut Editor) -> Result<(), String> {
         let points = self.draft.clone();
         let id = if self.tool == Tool::Path {
-            if e.doc.model.site().is_some() {
+            if e.doc.model.site().is_some() && !e.native && self.guided.resume.is_none() {
                 let id = e
                     .doc
                     .model
@@ -1189,10 +1469,11 @@ impl State {
                 e,
                 Command::CreateConceptSurface(SurfaceDraft {
                     vertices: points,
-                    label: if mask {
-                        "Посадочная область".into()
-                    } else {
-                        "Эскиз покрытия".into()
+                    label: match self.guided.resume {
+                        Some(GuidedPick::Boundary) => "Область генерации".into(),
+                        Some(GuidedPick::Obstacle) => "Запретная область".into(),
+                        _ if mask => "Посадочная область".into(),
+                        _ => "Эскиз покрытия".into(),
                     },
                     note,
                     tint: if mask { [80, 135, 86] } else { [165, 150, 115] },
@@ -1381,6 +1662,10 @@ impl State {
     ) -> Result<(), String> {
         match action {
             DesignEdit::Toggle => {
+                if !self.design.open {
+                    self.guided.open = false;
+                    self.guided.cancel_job();
+                }
                 if self.design.open {
                     self.design.open = false;
                     self.design.drag = None;
@@ -2207,7 +2492,12 @@ impl State {
                 .into();
             }
             Action::Tab(s) => self.switch(e, s, size),
+            Action::Guided(edit) => self.edit_guided(e, edit, size)?,
             Action::Tool(t) => {
+                if self.guided.open {
+                    self.guided.open = false;
+                    self.guided.cancel_job();
+                }
                 if t != Tool::Pick && self.scene_visible(space) {
                     self.detail_3d = false;
                 }
@@ -2776,7 +3066,19 @@ impl State {
             Action::Finish if self.tool == Tool::Brush => {
                 self.apply(e, Action::BrushApply, size)?
             }
-            Action::Finish => self.finish_draft(e)?,
+            Action::Finish => {
+                self.finish_draft(e)?;
+                if let Some(pick) = self.guided.resume.take()
+                    && let Some(id) = self.choice_record(Space::Concept)
+                {
+                    self.guided.open = true;
+                    self.guided.pick = Some(pick);
+                    self.guided.choose(&e.doc.model, id)?;
+                    self.tool = Tool::Pick;
+                    self.inspector_scroll = 0.;
+                    e.status = "Исходная геометрия готова · выберите узор и предпросмотр".into();
+                }
+            }
             Action::Resize(delta) => {
                 let mut ids = self.group_ids(Space::Concept);
                 if ids.len() < 2 {
@@ -3049,6 +3351,21 @@ impl State {
             return Err("Сначала примените или отмените редактирование".into());
         }
         let space = e.doc.active;
+        if space == Space::Concept && self.guided.open {
+            if self.guided.pick.is_some() {
+                if let Some(id) = self.pick_guided(&e.doc.model, at) {
+                    self.guided.choose(&e.doc.model, id)?;
+                    self.choose(space, Some(Selection::Record(id)));
+                    e.status = "Источник выбран".into();
+                } else {
+                    e.status = "Кликните подходящий видимый контур или дорожку".into();
+                }
+            } else {
+                let selected = self.plan_at(&e.doc.model, space, at);
+                self.choose(space, selected);
+            }
+            return Ok(());
+        }
         if space == Space::Vision {
             if let Some(id) = self.port_at(&e.doc.model, at) {
                 self.wire = Some(id);
@@ -3516,6 +3833,25 @@ impl State {
             return;
         }
         if key == KeyCode::Escape {
+            if self.guided.open {
+                if self.guided.pick.take().is_some() {
+                    return;
+                }
+                if self.guided.preview.is_some() || self.guided.busy {
+                    self.action(e, Action::Guided(GuidedEdit::ClearPreview), size);
+                } else {
+                    self.action(e, Action::Guided(GuidedEdit::Close), size);
+                }
+                return;
+            }
+            if self.guided.resume.take().is_some() {
+                self.draft.clear();
+                self.drawing = false;
+                self.tool = Tool::Pick;
+                self.guided.open = true;
+                e.status = "Рисование отменено".into();
+                return;
+            }
             if self.catalog.open {
                 let action = if self.catalog.material_pick.is_some() {
                     CatalogEdit::PickBack
@@ -3746,6 +4082,7 @@ struct InspectorContext {
     source: (bool, Option<EntityId>, bool),
     paving_page: PavingPage,
     planting: bool,
+    guided: (bool, guided_editor::Mode, Option<GuidedPick>),
     detail_3d: bool,
 }
 impl InspectorContext {
@@ -3775,6 +4112,7 @@ impl InspectorContext {
             source: (s.source.open, s.source.selected, s.source.setup_open),
             paving_page: s.paving_page,
             planting: s.planting_open,
+            guided: (s.guided.open, s.guided.mode(), s.guided.pick),
             detail_3d: s.detail_3d,
         }
     }
@@ -3791,6 +4129,7 @@ pub(super) struct PointerState {
     inspector_context: Option<InspectorContext>,
     source_worker: source_workspace::Worker,
     project_worker: super::project_session::Worker,
+    guided_worker: guided_editor::Worker,
     scene_fly: bool,
     scene_pan: bool,
     scene_focus: bool,
@@ -3901,7 +4240,8 @@ pub(super) fn input(
     time: Res<Time<Real>>,
     mut cursor_options: Option<Single<&mut CursorOptions, With<PrimaryWindow>>>,
 ) {
-    let project_changed = pointer.project_worker.poll(&mut e, &mut state);
+    let project_changed = pointer.project_worker.poll(&mut e, &mut state)
+        | pointer.guided_worker.poll(&mut e, &mut state);
     pointer.source_worker.poll(&mut e, &mut state);
     let Some(w) = window else {
         events.read().for_each(drop);

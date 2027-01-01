@@ -5,6 +5,7 @@ mod concept_pattern;
 mod detail_scene;
 mod document;
 mod graph_editor;
+mod guided_editor;
 mod navigation;
 mod paving_edit;
 mod project_session;

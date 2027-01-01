@@ -469,7 +469,8 @@ pub(super) fn dispatch(e: &mut Editor, s: &mut State, a: Action) -> Result<(), S
         || s.drawing
         || s.drag.is_some()
         || s.design.drag.is_some()
-        || s.source.job_active;
+        || s.source.job_active
+        || s.guided.busy;
     if draft
         && matches!(
             a,

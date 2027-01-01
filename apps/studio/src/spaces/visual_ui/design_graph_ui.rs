@@ -1261,6 +1261,32 @@ pub(super) fn draw_preview(p: &mut Painter, parent: Entity, e: &Editor, s: &Stat
             GraphNodeKind::FlowField { .. } | GraphNodeKind::FlowPaths | GraphNodeKind::FlowZones
         )
     });
+    draw_result(
+        p,
+        parent,
+        e,
+        s,
+        size,
+        preview,
+        organic,
+        preview_summary(model, preview),
+    );
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_result(
+    p: &mut Painter,
+    parent: Entity,
+    e: &Editor,
+    s: &State,
+    size: Vec2,
+    preview: &GraphPreview,
+    organic: bool,
+    summary: String,
+) {
+    let model = &e.doc.model;
+    if preview.revision != model.revision() {
+        return;
+    }
     let local = |point| s.local_position(model, e.doc.active, point);
     if let Some(paving) = &preview.paving {
         let points = paving
@@ -1357,14 +1383,5 @@ pub(super) fn draw_preview(p: &mut Painter, parent: Entity, e: &Editor, s: &Stat
         13.,
         LIGHT,
     );
-    p.text(
-        badge,
-        10.,
-        26.,
-        w - 20.,
-        18.,
-        preview_summary(model, preview),
-        12.,
-        MUTE,
-    );
+    p.text(badge, 10., 26., w - 20., 18., summary, 12., MUTE);
 }

@@ -130,6 +130,17 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
         })
     };
     // Primary actions stay at the top when the search is empty.
+    if e.native && e.doc.active == Space::Concept {
+        add(
+            "Создать композицию",
+            "Готовые узоры, дорожки и биопоток",
+            "",
+            "генерация паттерн узор биопоток",
+            Action::Guided(super::guided_editor::Edit::Open),
+            true,
+        );
+    }
+
     add(
         "Сохранить проект",
         "Файл текущего проекта",

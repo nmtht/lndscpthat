@@ -1,6 +1,7 @@
 //! Native graphical workspace presentation. Each workspace renders its own scene and inspector.
 mod catalog_ui;
 mod design_graph_ui;
+mod guided_ui;
 mod project_ui;
 use super::{
     Editor, Space,
@@ -138,6 +139,7 @@ impl Painter<'_, '_, '_> {
         let prominent = matches!(
             action,
             Action::ApplyText
+                | Action::Guided(super::guided_editor::Edit::Apply)
                 | Action::PlantingConfirm
                 | Action::BrushApply
                 | Action::SourceCreateSite
@@ -495,6 +497,37 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
         x += w + 3.;
     }
     let mut tools: Vec<(&str, Action, bool)> = match e.doc.active {
+        Space::Concept if s.guided.open => vec![
+            (
+                "Генерация",
+                Action::Guided(super::guided_editor::Edit::Open),
+                true,
+            ),
+            (
+                "Предпросмотр",
+                Action::Guided(super::guided_editor::Edit::Preview),
+                s.guided.ready() && !s.guided.busy,
+            ),
+            (
+                "Применить",
+                Action::Guided(super::guided_editor::Edit::Apply),
+                !s.guided.busy
+                    && s.guided.preview.as_ref().is_some_and(|v| {
+                        v.revision == e.doc.model.revision()
+                            && (v.graph_changed
+                                || v.aggregate.diff.added
+                                    + v.aggregate.diff.updated
+                                    + v.aggregate.diff.removed
+                                    > 0)
+                    }),
+            ),
+            ("Вписать", Action::Fit, false),
+            (
+                "Закрыть",
+                Action::Guided(super::guided_editor::Edit::Close),
+                false,
+            ),
+        ],
         Space::Vision if s.source.open => vec![
             ("Идеи", Action::VisionSources(false), false),
             ("Исходные данные", Action::VisionSources(true), true),
@@ -559,6 +592,11 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ),
         ],
         Space::Concept => vec![
+            (
+                "Генерация",
+                Action::Guided(super::guided_editor::Edit::Open),
+                false,
+            ),
             ("Выбор", Action::Tool(Tool::Pick), s.tool == Tool::Pick),
             ("Дерево", Action::Tool(Tool::Tree), s.tool == Tool::Tree),
             ("Куст", Action::Tool(Tool::Shrub), s.tool == Tool::Shrub),
@@ -575,7 +613,7 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
             ("План", Action::DetailView(false), !s.detail_3d),
             ("3D", Action::DetailView(true), s.detail_3d),
             (
-                "Граф",
+                "Граф +",
                 Action::DesignGraph(super::graph_editor::Edit::Toggle),
                 false,
             ),
@@ -599,7 +637,7 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
         ],
     };
     if !s.shared_scene && e.doc.active == Space::Concept {
-        tools.retain(|(_, a, _)| !matches!(a, Action::DetailView(_)));
+        tools.retain(|(_, a, _)| !matches!(a, Action::DetailView(_) | Action::Guided(_)));
     }
     let flow_preview = e.doc.active == Space::Concept
         && s.design.open
@@ -664,7 +702,14 @@ fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: Vec2) {
         let mut x = 12.;
         for (label, action, on) in items {
             let w = width(label) - 5.;
-            if action == Action::DesignGraph(super::graph_editor::Edit::Apply) && !on {
+            if matches!(
+                action,
+                Action::DesignGraph(super::graph_editor::Edit::Apply)
+                    | Action::Guided(
+                        super::guided_editor::Edit::Apply | super::guided_editor::Edit::Preview
+                    )
+            ) && !on
+            {
                 p.disabled_button(root, x, 55. + 32. * row as f32, w, 28., label);
             } else {
                 p.button(root, x, 55. + 32. * row as f32, w, 28., label, action, on);
@@ -2003,6 +2048,7 @@ fn vision_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             TextKind::PlantText(..) => "Свойства растения",
             TextKind::CatalogField(..) => "Свойства карточки",
             TextKind::GraphParam(..) => "Параметр узла",
+            TextKind::GuidedParam(..) => "Параметр генерации",
         };
         label(p, parent, w, 43., title);
         let box_h = (h - 210.).clamp(130., 310.);
@@ -4067,7 +4113,43 @@ pub(super) fn draw(
         p.measured_parent = Some(inner);
         Some((outer, inner))
     };
-    if e.doc.active == Space::Concept && state.design.open {
+    if e.doc.active == Space::Concept && state.guided.open {
+        draw_plan(
+            &mut p,
+            canvas,
+            &e,
+            &state,
+            layout.canvas.size(),
+            &references,
+        );
+        if let Some(v) = &state.guided.preview {
+            let a = &v.aggregate;
+            design_graph_ui::draw_result(
+                &mut p,
+                canvas,
+                &e,
+                &state,
+                layout.canvas.size(),
+                a,
+                state.guided.mode() == super::guided_editor::Mode::Flow,
+                format!("{} дорожек · {} зон", a.paths.len(), a.zones.len()),
+            );
+        }
+        if let Some((_, inner)) = inspector {
+            if state.editing.is_some() {
+                vision_inspector(
+                    &mut p,
+                    inner,
+                    &e,
+                    &state,
+                    layout.inspector.width(),
+                    layout.inspector.height(),
+                );
+            } else {
+                guided_ui::inspector(&mut p, inner, &e, &state, layout.inspector.width());
+            }
+        }
+    } else if e.doc.active == Space::Concept && state.design.open {
         if state.design.plan {
             draw_plan(
                 &mut p,

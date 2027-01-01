@@ -3,6 +3,7 @@ pub mod catalog;
 mod concept_path;
 pub mod design_graph;
 pub mod design_patterns;
+pub mod guided_generator;
 pub mod organic_patterns;
 pub use concept_path::{ConceptPath, ConceptPathDraft};
 mod domain;
