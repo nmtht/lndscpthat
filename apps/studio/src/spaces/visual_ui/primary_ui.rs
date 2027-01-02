@@ -341,6 +341,35 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
                 )
                 .enabled(available),
             ];
+            if e.doc.model.living_view().is_some() {
+                work.insert(
+                    3,
+                    c(
+                        "Озеленение",
+                        Action::DetailAuthor(E::Mode(D::Planting)),
+                        current == D::Planting,
+                    )
+                    .enabled(available),
+                );
+                work.insert(
+                    4,
+                    c(
+                        "Освещение",
+                        Action::DetailAuthor(E::Mode(D::Lighting)),
+                        current == D::Lighting,
+                    )
+                    .enabled(available),
+                );
+            } else {
+                work.push(
+                    c(
+                        "Копия для растений и света",
+                        Action::Project(project_session::Action::Migrate),
+                        false,
+                    )
+                    .enabled(available),
+                );
+            }
             let selected = s.choice_record(Space::Detail);
             if current == D::Maf || current == D::Overview {
                 work.push(
@@ -372,7 +401,9 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
             }
             if current == D::Overview {
                 let source = s.source(e).and_then(|id| e.doc.model.record(id));
-                work.push(c("Берёза",Action::DetailBirch,false).enabled(matches!(source,Some(Artifact::Symbol{symbol}) if symbol.kind!=ConceptKind::Shrub)));
+                if e.doc.model.living_view().is_none() {
+                    work.push(c("Берёза",Action::DetailBirch,false).enabled(matches!(source,Some(Artifact::Symbol{symbol}) if symbol.kind!=ConceptKind::Shrub)));
+                }
                 work.push(c("Ведомость", Action::ScheduleExport, false));
             }
             let mut nav = camera();

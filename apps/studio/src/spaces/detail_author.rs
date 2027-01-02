@@ -1,6 +1,6 @@
 //! One native Detail interaction context. Drafts and worker previews never write
 //! project geometry or package pins until an exact, visible candidate is applied.
-use super::{State as Workspace, TextKind, Tool};
+use super::{State as Workspace, TextKind, Tool, living_author as living};
 use crate::spaces::{Editor, Space, detail_scene::TerrainView};
 use asset_format::{AssetKind, ValidatedPackage};
 use geometry::Point2;
@@ -29,6 +29,8 @@ pub(in crate::spaces) enum Discipline {
     Terrain,
     Paving,
     Maf,
+    Planting,
+    Lighting,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::spaces) enum MaterialTarget {
@@ -46,6 +48,7 @@ pub(in crate::spaces) enum Pick {
     ArrayPath,
     ProfileStart,
     ProfileEnd,
+    Living(living::Pick),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::spaces) enum Field {
@@ -79,6 +82,7 @@ pub(in crate::spaces) enum Field {
     ArrayEnd,
     ArrayLateral,
     ArrayYaw,
+    Living(living::Field),
 }
 impl Field {
     pub fn label(self) -> &'static str {
@@ -113,6 +117,7 @@ impl Field {
             Self::ArrayEnd => "Отступ от конца, м",
             Self::ArrayLateral => "Боковой отступ, ±м",
             Self::ArrayYaw => "Дополнительный поворот, °",
+            Self::Living(f) => f.label(),
         }
     }
 }
@@ -149,6 +154,7 @@ pub(in crate::spaces) enum Edit {
     Profile,
     InspectQuantities,
     InspectEarthwork,
+    Living(living::Edit),
 }
 
 #[derive(Clone, Debug)]
@@ -157,6 +163,7 @@ pub(in crate::spaces) enum PreviewCandidate {
     Grade(Arc<PreparedGrade>),
     Array(Arc<PreparedAssetArray>),
     Alignment(Arc<PreparedAssetAlignment>),
+    Living(Arc<living::Prepared>),
 }
 impl PartialEq for PreviewCandidate {
     fn eq(&self, other: &Self) -> bool {
@@ -165,6 +172,7 @@ impl PartialEq for PreviewCandidate {
             (Self::Grade(a), Self::Grade(b)) => Arc::ptr_eq(a, b),
             (Self::Array(a), Self::Array(b)) => Arc::ptr_eq(a, b),
             (Self::Alignment(a), Self::Alignment(b)) => Arc::ptr_eq(a, b),
+            (Self::Living(a), Self::Living(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -176,6 +184,7 @@ impl PreviewCandidate {
             Self::Grade(p) => p.base_revision(),
             Self::Array(p) => p.base_revision(),
             Self::Alignment(p) => p.base_revision(),
+            Self::Living(p) => p.base_revision(),
         }
     }
     pub fn preview_project(&self) -> &Project {
@@ -184,12 +193,14 @@ impl PreviewCandidate {
             Self::Grade(p) => p.preview_project(),
             Self::Array(p) => p.preview_project(),
             Self::Alignment(p) => p.preview_project(),
+            Self::Living(p) => p.preview_project(),
         }
     }
     pub fn can_apply(&self) -> bool {
         match self {
             Self::Array(p) => p.can_apply(),
             Self::Alignment(p) => p.can_apply(),
+            Self::Living(p) => p.can_apply(),
             _ => true,
         }
     }
@@ -314,10 +325,12 @@ enum Job {
     Profile(Point2, Point2),
     InspectConstruction(EntityId),
     InspectEarthwork(EntityId),
+    Living(living::Job),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::spaces) struct State {
     pub mode: Discipline,
+    pub living: living::State,
     pub terrain_view: TerrainView,
     pub construction: Option<ConstructionForm>,
     pub grade: Option<GradeForm>,
@@ -345,6 +358,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             mode: Discipline::Overview,
+            living: Default::default(),
             terrain_view: TerrainView::Proposed,
             construction: None,
             grade: None,
@@ -372,7 +386,8 @@ impl Default for State {
 }
 impl State {
     pub fn active(&self) -> bool {
-        self.construction.is_some()
+        self.living.active()
+            || self.construction.is_some()
             || self.grade.is_some()
             || self.array.is_some()
             || self.pick.is_some()
@@ -382,6 +397,7 @@ impl State {
     }
     pub fn cancel(&mut self) {
         self.invalidate();
+        self.living.cancel();
         self.construction = None;
         self.grade = None;
         self.array = None;
@@ -394,7 +410,7 @@ impl State {
         self.page = 0;
         self.text_scroll = None;
     }
-    fn invalidate(&mut self) {
+    pub(super) fn invalidate(&mut self) {
         self.serial = self.serial.wrapping_add(1);
         self.busy = false;
         self.queued = None;
@@ -477,6 +493,7 @@ impl State {
             _ => None,
         };
         match f {
+            Field::Living(f) => self.living.value(f),
             Field::Width => format(layout.and_then(|l| l.format_mm.map(|x| x[1]))),
             Field::Length => format(layout.and_then(|l| l.format_mm.map(|x| x[0]))),
             Field::Joint => format(layout.and_then(|l| l.joint_mm)),
@@ -555,6 +572,12 @@ fn mm(s: &str) -> Result<f64, String> {
 pub(in crate::spaces) fn text(s: &mut Workspace, f: Field, value: &str) -> Result<(), String> {
     let d = &mut s.detail_author;
     match f {
+        Field::Living(f) => {
+            if f != living::Field::DesignYears {
+                d.invalidate();
+            }
+            d.living.text(f, value)?;
+        }
         Field::LayerName(i) | Field::LayerSpec(i) => {
             let layer = d
                 .construction_mut()?
@@ -704,6 +727,9 @@ fn path_id(e: &Editor, id: EntityId) -> Option<EntityId> {
 }
 fn prepare_job(e: &Editor, s: &Workspace) -> Result<Job, String> {
     let d = &s.detail_author;
+    if let Some(job) = d.living.prepare_job(s)? {
+        return Ok(Job::Living(job));
+    }
     if let Some(c) = &d.construction {
         return Ok(Job::Construction(c.clone()));
     }
@@ -765,9 +791,18 @@ pub(in crate::spaces) fn dispatch(
     if s.composition_operation_active() || s.geometry_operation_active() || s.asset_studio.armed {
         return Err("Сначала завершите предыдущий инструмент".into());
     }
+    if let Edit::Living(edit) = edit {
+        return living::dispatch(e, s, edit);
+    }
     let d = &mut s.detail_author;
     match edit {
+        Edit::Living(_) => unreachable!(),
         Edit::Mode(mode) => {
+            if matches!(mode, Discipline::Planting | Discipline::Lighting)
+                && e.doc.model.living_view().is_none()
+            {
+                return Err("Создайте копию для озеленения и освещения".into());
+            }
             if d.active() {
                 return Err("Сначала примените или отмените текущий инструмент".into());
             }
@@ -778,6 +813,7 @@ pub(in crate::spaces) fn dispatch(
                 s.group_mode = false;
             }
             d.mode = mode;
+            d.living.scene_view();
             d.page = 0;
             d.terrain_view = TerrainView::Proposed;
             d.profile = None;
@@ -905,6 +941,9 @@ pub(in crate::spaces) fn dispatch(
         Edit::Prepare => {
             let job = prepare_job(e, s)?;
             s.detail_author.pick = None;
+            if matches!(&s.detail_author.living.draft, Some(living::Draft::Study(_))) {
+                s.detail_author.living.view = crate::spaces::detail_scene::LivingView::DirectLux;
+            }
             s.detail_author.queue(job);
         }
         Edit::Apply => {
@@ -952,6 +991,7 @@ pub(in crate::spaces) fn dispatch(
                         .map_err(|x| x.to_string())?
                         .id
                 }
+                PreviewCandidate::Living(p) => p.apply(&mut e.doc.model)?,
             };
             d.cancel();
             s.choose(
@@ -1199,11 +1239,15 @@ pub(in crate::spaces) fn pick_scene(
     candidates: Vec<EntityId>,
     world: Option<Point2>,
 ) -> Result<(), String> {
+    if let Some(Pick::Living(pick)) = s.detail_author.pick {
+        return living::pick_scene(s, e, pick, candidates, world);
+    }
     let d = &mut s.detail_author;
     let Some(pick) = d.pick else {
         return Err("Выбор не активен".into());
     };
     match pick {
+        Pick::Living(_) => unreachable!(),
         Pick::PavingOrigin => {
             let p = world.ok_or("Выберите точку на поверхности")?;
             d.construction_mut()?.layout.origin = p;
@@ -1320,6 +1364,8 @@ enum Reply {
 fn execute(project: Project, job: Job, cancel: &CancelToken) -> Result<Reply, String> {
     let limits = WorkLimits::default();
     match job {
+        Job::Living(job) => living::execute(&project, job, cancel)
+            .map(|p| Reply::Candidate(PreviewCandidate::Living(Arc::new(p)))),
         Job::Construction(c) => {
             let mut draft = c.draft.as_ref().clone();
             draft.material_packages = c

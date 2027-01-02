@@ -9,6 +9,7 @@ pub mod design_patterns;
 pub mod detail;
 pub mod geometry_v2;
 pub mod guided_generator;
+pub mod living;
 pub mod organic_patterns;
 pub use concept_path::{ConceptPath, ConceptPathDraft};
 mod domain;
@@ -47,7 +48,8 @@ pub const GEOMETRY_SCHEMA: u32 = 16;
 pub const COMPOSITION_SCHEMA: u32 = 17;
 pub const ASSET_CATALOG_SCHEMA: u32 = 18;
 pub const DETAIL_SCHEMA: u32 = 19;
-pub const SCHEMA_VERSION: u32 = DETAIL_SCHEMA;
+pub const LIVING_SCHEMA: u32 = 20;
+pub const SCHEMA_VERSION: u32 = LIVING_SCHEMA;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -101,6 +103,8 @@ pub struct ProjectFile {
     asset_catalog_v1: Option<asset_catalog::AssetCatalogStateV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     detail_v1: Option<detail::DetailStateV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    living_v1: Option<living::LivingStateV1>,
 }
 fn unique_entities<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -135,6 +139,7 @@ pub enum ProjectError {
     Composition(String),
     AssetCatalog(String),
     Detail(String),
+    Living(String),
     UnsupportedVersion(u32),
     Missing(EntityId),
     IdExhausted,
@@ -146,7 +151,8 @@ impl fmt::Display for ProjectError {
         if let Self::GeometryV2(message)
         | Self::Composition(message)
         | Self::AssetCatalog(message)
-        | Self::Detail(message) = self
+        | Self::Detail(message)
+        | Self::Living(message) = self
         {
             return f.write_str(message);
         }
@@ -199,6 +205,10 @@ enum Edit {
         id: EntityId,
     },
     Batch(Vec<Edit>),
+    LivingState {
+        before: Box<living::LivingPatch>,
+        after: Box<living::LivingPatch>,
+    },
     DetailState {
         before: Box<detail::DetailPatch>,
         after: Box<detail::DetailPatch>,
@@ -281,6 +291,7 @@ impl Project {
             composition_v1: None,
             asset_catalog_v1: None,
             detail_v1: None,
+            living_v1: None,
         };
         Self::from_file(file)
     }
@@ -397,7 +408,8 @@ impl Project {
         if (file.schema_version >= GEOMETRY_SCHEMA) != file.geometry_v2.is_some()
             || (file.schema_version >= COMPOSITION_SCHEMA) != file.composition_v1.is_some()
             || (file.schema_version >= ASSET_CATALOG_SCHEMA) != file.asset_catalog_v1.is_some()
-            || (file.schema_version == DETAIL_SCHEMA) != file.detail_v1.is_some()
+            || (file.schema_version >= DETAIL_SCHEMA) != file.detail_v1.is_some()
+            || (file.schema_version == LIVING_SCHEMA) != file.living_v1.is_some()
         {
             return Err(ProjectError::InvalidMetadata);
         }
@@ -461,6 +473,17 @@ impl Project {
                     id: *id,
                     entity: self.get(*id).cloned(),
                     site_changed: true,
+                }
+            }
+            Edit::LivingState { before, after } => {
+                (if forward { after } else { before })
+                    .apply(self.file.living_v1.as_mut().expect("living history state"));
+                self.file.sync_schema();
+                Delta {
+                    revision: rev,
+                    id: 0,
+                    entity: None,
+                    site_changed: false,
                 }
             }
             Edit::DetailState { before, after } => {
@@ -656,6 +679,7 @@ impl Project {
     pub fn execute(&mut self, cmd: Command) -> Result<Delta, ProjectError> {
         self.guard_package_legacy_command(&cmd)?;
         self.guard_detail_legacy_command(&cmd)?;
+        self.guard_living_legacy_command(&cmd)?;
         if let Command::Delete(id) = &cmd
             && self
                 .file

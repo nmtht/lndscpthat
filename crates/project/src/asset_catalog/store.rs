@@ -363,9 +363,12 @@ fn check_project(json: &str) -> Result<Project> {
         return Err(err("Превышен размер проекта"));
     }
     let p = Project::from_json(json)?;
-    if !matches!(p.schema_version(), ASSET_CATALOG_SCHEMA | DETAIL_SCHEMA) {
+    if !matches!(
+        p.schema_version(),
+        ASSET_CATALOG_SCHEMA | DETAIL_SCHEMA | LIVING_SCHEMA
+    ) {
         return Err(err(
-            "Для комплекта нужна сохранённая копия формата 18 или 19",
+            "Для комплекта нужна сохранённая копия формата 18, 19 или 20",
         ));
     }
     Ok(p)

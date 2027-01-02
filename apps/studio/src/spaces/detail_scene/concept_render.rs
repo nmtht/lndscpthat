@@ -204,8 +204,27 @@ pub(super) struct Library {
     stem_material: Option<Handle<StandardMaterial>>,
     crown_materials: BTreeMap<u8, Handle<StandardMaterial>>,
     surface_materials: BTreeMap<([u8; 3], u8), Handle<StandardMaterial>>,
+    lighting_preview: bool,
 }
 impl Library {
+    /// Preserve schematic author tints, but let actual optical preview lights
+    /// illuminate only these native surface materials. Switching back restores
+    /// the original unlit concept presentation; no geometry or author change.
+    pub(super) fn set_lighting_preview(
+        &mut self,
+        enabled: bool,
+        materials: &mut Assets<StandardMaterial>,
+    ) {
+        if self.lighting_preview == enabled {
+            return;
+        }
+        self.lighting_preview = enabled;
+        for handle in self.surface_materials.values() {
+            if let Some(mut material) = materials.get_mut(handle) {
+                material.unlit = !enabled;
+            }
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_surface_mesh(
         &mut self,
@@ -225,7 +244,7 @@ impl Library {
                 materials.add(StandardMaterial {
                     base_color: Color::srgb_u8(tint[0], tint[1], tint[2]),
                     perceptual_roughness: 1.,
-                    unlit: true,
+                    unlit: !self.lighting_preview,
                     depth_bias: f32::from(depth_bias),
                     ..default()
                 })
@@ -350,6 +369,38 @@ mod tests {
     use std::sync::Arc;
     use terrain::{Sample, TerrainSource};
 
+    #[test]
+    fn optical_preview_changes_only_actual_schematic_surface_light_response() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut library = Library::default();
+        let tint = Color::srgb_u8(87, 53, 56);
+        let surface = materials.add(StandardMaterial {
+            base_color: tint,
+            unlit: true,
+            depth_bias: 4.,
+            ..default()
+        });
+        let unrelated = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            unlit: true,
+            ..default()
+        });
+        library
+            .surface_materials
+            .insert(([87, 53, 56], 4), surface.clone());
+        library.stem_material = Some(unrelated.clone());
+        library.set_lighting_preview(true, &mut materials);
+        let actual = materials.get(&surface).unwrap();
+        assert!(!actual.unlit);
+        assert_eq!(actual.base_color, tint);
+        assert_eq!(actual.depth_bias, 4.);
+        assert!(materials.get(&unrelated).unwrap().unlit);
+        library.set_lighting_preview(false, &mut materials);
+        let actual = materials.get(&surface).unwrap();
+        assert!(actual.unlit);
+        assert_eq!(actual.base_color, tint);
+        assert_eq!(actual.depth_bias, 4.);
+    }
     #[test]
     fn exact_tin_surface_and_schematic_symbol_pick() {
         let anchor = Point2::new(500_000., 6_000_000.);

@@ -51,6 +51,46 @@ enum Operation {
         start_elevation: f64,
         end_elevation: f64,
     },
+    Planting {
+        domain: u64,
+        pattern: vegetation::PlacementPattern,
+        form: vegetation::ArchitectureForm,
+        mix: Option<vegetation::ArchitectureForm>,
+        guide: Option<u64>,
+        point: Option<Point2>,
+        spacing: f64,
+        min_spacing: Option<f64>,
+        density: Option<f64>,
+        mature_height: Option<f64>,
+        mature_crown: Option<f64>,
+        age: Option<f64>,
+        overlap: bool,
+        seed: Option<f64>,
+        height: Option<f64>,
+        crown: Option<f64>,
+    },
+    PlantSpec {
+        owner: u64,
+        age: Option<f64>,
+        branches: Option<f64>,
+        height: Option<f64>,
+        crown: Option<f64>,
+    },
+    Study {
+        owner: u64,
+        domain: u64,
+        spacing: f64,
+        terrain_occlusion: bool,
+    },
+    Lamp {
+        owner: u64,
+        emitter: [f64; 3],
+        yaw: f64,
+        pitch: f64,
+        roll: f64,
+        dimmer: f64,
+        near: Option<f64>,
+    },
     Array {
         prototype: u64,
         path: u64,
@@ -77,6 +117,7 @@ pub(super) struct Qa {
     phase_action_done: bool,
     cancel_probe: bool,
     cancelled: bool,
+    future_years: Option<f64>,
 }
 fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -92,6 +133,35 @@ fn id(v: &Value, name: &str) -> Result<u64, String> {
         .as_u64()
         .filter(|id| *id > 0)
         .ok_or_else(|| format!("QA: invalid {name}"))
+}
+fn placement_pattern(v: &Value, name: &str) -> Result<vegetation::PlacementPattern, String> {
+    use vegetation::PlacementPattern as P;
+    match v[name].as_str() {
+        Some("single") => Ok(P::Single),
+        Some("rows") => Ok(P::Rows),
+        Some("staggered") => Ok(P::Staggered),
+        Some("organic") => Ok(P::Organic),
+        Some("hedge") => Ok(P::Hedge),
+        Some("brush") => Ok(P::Brush),
+        _ => Err(format!("QA invalid planting pattern {name}")),
+    }
+}
+fn architecture_form(v: &Value, name: &str) -> Result<vegetation::ArchitectureForm, String> {
+    use vegetation::ArchitectureForm as F;
+    match v[name].as_str() {
+        Some("broadleaf") => Ok(F::Broadleaf),
+        Some("conifer") => Ok(F::Conifer),
+        Some("shrub") => Ok(F::Shrub),
+        Some("herbaceous") => Ok(F::Herbaceous),
+        _ => Err(format!("QA invalid plant form {name}")),
+    }
+}
+fn optional_id(v: &Value, name: &str) -> Result<Option<u64>, String> {
+    if v.get(name).is_none_or(Value::is_null) {
+        Ok(None)
+    } else {
+        id(v, name).map(Some)
+    }
 }
 fn optional_num(v: &Value, name: &str) -> Result<Option<f64>, String> {
     if v.get(name).is_none_or(Value::is_null) {
@@ -151,6 +221,58 @@ impl Qa {
                 start_elevation: num(&v, "start_elevation_m")?,
                 end_elevation: num(&v, "end_elevation_m")?,
             },
+            Some("planting") => Operation::Planting {
+                domain: id(&v, "domain")?,
+                pattern: placement_pattern(&v, "pattern")?,
+                form: architecture_form(&v, "form")?,
+                mix: if v.get("mix").is_none_or(Value::is_null) {
+                    None
+                } else {
+                    Some(architecture_form(&v, "mix")?)
+                },
+                guide: optional_id(&v, "guide")?,
+                point: if v.get("x").is_none_or(Value::is_null) {
+                    None
+                } else {
+                    Some(Point2::new(num(&v, "x")?, num(&v, "y")?))
+                },
+                spacing: num(&v, "spacing_m")?,
+                min_spacing: optional_num(&v, "min_spacing_m")?,
+                density: optional_num(&v, "density")?,
+                mature_height: optional_num(&v, "mature_height_m")?,
+                mature_crown: optional_num(&v, "mature_crown_m")?,
+                age: optional_num(&v, "age_years")?,
+                overlap: v["allow_crown_overlap"].as_bool().unwrap_or(false),
+                seed: optional_num(&v, "seed")?,
+                height: optional_num(&v, "planting_height_m")?,
+                crown: optional_num(&v, "planting_crown_m")?,
+            },
+            Some("plant_spec") => Operation::PlantSpec {
+                owner: id(&v, "owner")?,
+                age: optional_num(&v, "age_years")?,
+                branches: optional_num(&v, "primary_branches")?,
+                height: optional_num(&v, "planting_height_m")?,
+                crown: optional_num(&v, "planting_crown_m")?,
+            },
+            Some("light_study") => Operation::Study {
+                owner: id(&v, "owner")?,
+                domain: id(&v, "domain")?,
+                spacing: num(&v, "spacing_m")?,
+                terrain_occlusion: v["terrain_occlusion"].as_bool().unwrap_or(false),
+            },
+            Some("lamp") => Operation::Lamp {
+                owner: id(&v, "owner")?,
+                emitter: [
+                    num(&v, "emitter_x")?,
+                    num(&v, "emitter_y")?,
+                    num(&v, "emitter_z")?,
+                ],
+                yaw: num(&v, "yaw_deg")?,
+                pitch: num(&v, "pitch_deg")?,
+                roll: num(&v, "roll_deg")?,
+                dimmer: num(&v, "dimmer")?,
+                near: optional_num(&v, "near_m")?,
+            },
             Some("array" | "alignment") => Operation::Array {
                 prototype: id(&v, "prototype")?,
                 path: id(&v, "path")?,
@@ -162,7 +284,7 @@ impl Qa {
             },
             _ => {
                 return Err(
-                    "QA: operation must be paving, grade, breakline, array or alignment".into(),
+                    "QA: operation must be paving, grade, breakline, array, alignment, planting, plant_spec, lamp or light_study".into(),
                 );
             }
         };
@@ -219,6 +341,7 @@ impl Qa {
             phase_action_done: false,
             cancel_probe: v["cancel_probe"].as_bool().unwrap_or(false),
             cancelled: false,
+            future_years: optional_num(&v, "future_years")?,
         })
     }
     fn verify_source(&self) -> Result<(), String> {
@@ -232,6 +355,8 @@ impl Qa {
             Operation::Paving { .. } => Discipline::Paving,
             Operation::Grade { .. } | Operation::Breakline { .. } => Discipline::Terrain,
             Operation::Array { .. } => Discipline::Maf,
+            Operation::Planting { .. } | Operation::PlantSpec { .. } => Discipline::Planting,
+            Operation::Lamp { .. } | Operation::Study { .. } => Discipline::Lighting,
         }
     }
     fn owner(&self) -> u64 {
@@ -239,6 +364,10 @@ impl Qa {
             Operation::Paving { owner, .. } => owner,
             Operation::Grade { domain, .. } | Operation::Breakline { domain, .. } => domain,
             Operation::Array { prototype, .. } => prototype,
+            Operation::Planting { domain, .. } => domain,
+            Operation::PlantSpec { owner, .. }
+            | Operation::Lamp { owner, .. }
+            | Operation::Study { owner, .. } => owner,
         }
     }
 }
@@ -250,6 +379,23 @@ fn edit(e: &mut Editor, s: &mut State, a: Edit) -> Result<(), String> {
 }
 fn numeric(s: &mut State, f: Field, n: f64) -> Result<(), String> {
     detail_author::text(s, f, &n.to_string())
+}
+fn living_edit(
+    e: &mut Editor,
+    s: &mut State,
+    kind: visual::living_author::Edit,
+) -> Result<(), String> {
+    edit(e, s, Edit::Living(kind))
+}
+fn living_number(
+    s: &mut State,
+    field: visual::living_author::Field,
+    value: Option<f64>,
+) -> Result<(), String> {
+    if let Some(value) = value {
+        numeric(s, Field::Living(field), value)?;
+    }
+    Ok(())
 }
 fn choose(e: &Editor, s: &mut State, owner: u64) -> Result<(), String> {
     let selection = visual::geometry_author::selection_for_id(&e.doc.model, owner)
@@ -311,6 +457,108 @@ fn begin(e: &mut Editor, s: &mut State, qa: &Qa) -> Result<(), String> {
             numeric(s, Field::GradeStartElevation, start_elevation)?;
             numeric(s, Field::GradeEndElevation, end_elevation)?;
         }
+        Operation::Planting {
+            domain,
+            pattern,
+            form,
+            mix,
+            guide,
+            point,
+            spacing,
+            min_spacing,
+            density,
+            mature_height,
+            mature_crown,
+            age,
+            overlap,
+            seed,
+            height,
+            crown,
+        } => {
+            use visual::living_author::{Edit as L, Field as F};
+            living_edit(e, s, L::BeginGroup(pattern))?;
+            detail_author::pick_scene(s, e, vec![domain], None)?;
+            if let Some(guide) = guide {
+                detail_author::pick_scene(s, e, vec![guide], None)?;
+            }
+            if let Some(point) = point {
+                detail_author::pick_scene(s, e, vec![], Some(point))?;
+            }
+            living_edit(e, s, L::Form(form))?;
+            living_number(s, F::Spacing, Some(spacing))?;
+            living_number(s, F::MinSpacing, min_spacing)?;
+            living_number(s, F::MatureHeight, mature_height)?;
+            living_number(s, F::MatureCrown, mature_crown)?;
+            living_number(s, F::AgeAtReference, age)?;
+            if overlap {
+                living_edit(e, s, L::Overlap)?;
+            }
+            living_number(s, F::Density, density)?;
+            living_number(s, F::Seed, seed)?;
+            living_number(s, F::PlantingHeight, height)?;
+            living_number(s, F::PlantingCrown, crown)?;
+            if let Some(form) = mix {
+                living_edit(e, s, L::AddSpecies(form))?;
+            }
+        }
+        Operation::PlantSpec {
+            age,
+            branches,
+            height,
+            crown,
+            ..
+        } => {
+            use visual::living_author::{Edit as L, Field as F};
+            living_edit(e, s, L::BeginSpec)?;
+            living_number(s, F::AgeAtReference, age)?;
+            living_number(s, F::PrimaryBranches, branches)?;
+            living_number(s, F::PlantingHeight, height)?;
+            living_number(s, F::PlantingCrown, crown)?;
+        }
+        Operation::Study {
+            domain,
+            spacing,
+            terrain_occlusion,
+            ..
+        } => {
+            use visual::living_author::{Edit as L, Field as F};
+            living_edit(e, s, L::BeginStudy)?;
+            detail_author::pick_scene(s, e, vec![domain], None)?;
+            living_number(s, F::GridSpacing, Some(spacing))?;
+            if terrain_occlusion {
+                living_edit(e, s, L::TerrainOcclusion)?;
+            }
+            // Prepare switches to the actual DirectLux candidate; a pre-study view is intentionally refused.
+        }
+        Operation::Lamp {
+            owner,
+            emitter,
+            yaw,
+            pitch,
+            roll,
+            dimmer,
+            near,
+            ..
+        } => {
+            use visual::living_author::{Edit as L, Field as F};
+            living_edit(e, s, L::BeginLight)?;
+            if !e
+                .doc
+                .model
+                .light_spec(owner)
+                .is_some_and(|spec| spec.enabled)
+            {
+                living_edit(e, s, L::LightEnabled)?;
+            }
+            living_number(s, F::EmitterX, Some(emitter[0]))?;
+            living_number(s, F::EmitterY, Some(emitter[1]))?;
+            living_number(s, F::EmitterZ, Some(emitter[2]))?;
+            living_number(s, F::Yaw, Some(yaw))?;
+            living_number(s, F::Pitch, Some(pitch))?;
+            living_number(s, F::Roll, Some(roll))?;
+            living_number(s, F::Dimmer, Some(dimmer))?;
+            living_number(s, F::NearLimit, near)?;
+        }
         Operation::Array {
             path,
             spacing,
@@ -343,6 +591,31 @@ fn begin(e: &mut Editor, s: &mut State, qa: &Qa) -> Result<(), String> {
     }
     edit(e, s, Edit::Prepare)
 }
+fn canonical_top(e: &Editor, s: &mut State, owner: u64) -> Result<(), String> {
+    let domain = e
+        .doc
+        .model
+        .construction_domain(owner)
+        .map_err(|x| x.to_string())?;
+    let (mut lo, mut hi) = (
+        Point2::new(f64::INFINITY, f64::INFINITY),
+        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for p in domain.regions.iter().flat_map(|r| &r.outer) {
+        lo.x = lo.x.min(p.x);
+        lo.y = lo.y.min(p.y);
+        hi.x = hi.x.max(p.x);
+        hi.y = hi.y.max(p.y);
+    }
+    if !lo.finite() || !hi.finite() {
+        return Err("QA empty canonical study domain".into());
+    }
+    s.top_view = Some(super::detail_scene::TopView {
+        center: Point2::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5),
+        height_m: ((hi.y - lo.y).max((hi.x - lo.x) / 1.5) + 4.) as f32,
+    });
+    Ok(())
+}
 fn json_bytes(e: &Editor) -> Result<String, String> {
     e.doc.model.to_json().map_err(|e| e.to_string())
 }
@@ -364,6 +637,10 @@ fn semantic(raw: &str) -> Result<Value, String> {
         obj.remove("next_layer_id");
         obj.remove("next_grade_control_id");
     }
+    if let Some(obj) = v["living_v1"].as_object_mut() {
+        obj.remove("next_group_id");
+        obj.remove("next_study_id");
+    }
     Ok(v)
 }
 fn step(e: &mut Editor, s: &mut State, qa: &mut Qa, phase: usize) -> Result<bool, String> {
@@ -380,8 +657,17 @@ fn step(e: &mut Editor, s: &mut State, qa: &mut Qa, phase: usize) -> Result<bool
         ));
     }
     if phase == 0 && !qa.phase_action_done {
-        if e.doc.model.schema_version() != project::DETAIL_SCHEMA {
-            return Err("QA: actual schema19 document required".into());
+        let schema = e.doc.model.schema_version();
+        if !matches!(schema, project::DETAIL_SCHEMA | project::LIVING_SCHEMA)
+            || (matches!(
+                qa.op,
+                Operation::Planting { .. }
+                    | Operation::PlantSpec { .. }
+                    | Operation::Lamp { .. }
+                    | Operation::Study { .. }
+            ) && schema != project::LIVING_SCHEMA)
+        {
+            return Err("QA: actual compatible schema19/20 document required".into());
         }
         e.doc.active = Space::Detail;
         s.shared_scene = true;
@@ -398,6 +684,29 @@ fn step(e: &mut Editor, s: &mut State, qa: &mut Qa, phase: usize) -> Result<bool
                 s.detail_focus_epoch = s.detail_focus_epoch.wrapping_add(1);
             }
             Operation::Grade { .. } => {}
+            Operation::Planting {
+                point: Some(point), ..
+            } => {
+                s.apply(e, Action::DetailView(false), view_size())?;
+                s.top_view = Some(super::detail_scene::TopView {
+                    center: point,
+                    height_m: 12.,
+                });
+            }
+            Operation::Planting {
+                guide: Some(guide), ..
+            } => {
+                s.detail_focus = Some(guide);
+                s.detail_focus_epoch = s.detail_focus_epoch.wrapping_add(1);
+                s.detail_distance = 0.7;
+            }
+            Operation::Planting { .. } => s.detail_distance = 0.55,
+            Operation::PlantSpec { .. } => s.detail_distance = 0.7,
+            Operation::Lamp { .. } => s.detail_distance = 1.5,
+            Operation::Study { domain, .. } => {
+                s.apply(e, Action::DetailView(false), view_size())?;
+                canonical_top(e, s, domain)?;
+            }
             Operation::Breakline { start, end, .. } => {
                 s.apply(e, Action::DetailView(false), view_size())?;
                 s.top_view = Some(super::detail_scene::TopView {
@@ -538,6 +847,23 @@ fn step(e: &mut Editor, s: &mut State, qa: &mut Qa, phase: usize) -> Result<bool
                 edit(e, s, Edit::View(super::detail_scene::TerrainView::Delta))?;
                 edit(e, s, Edit::InspectEarthwork)?;
             }
+            Operation::Planting { .. } | Operation::PlantSpec { .. } => {
+                s.apply(e, Action::DetailView(true), view_size())?;
+                for _ in 0..4 {
+                    if s.detail_environment.season == 18 {
+                        break;
+                    }
+                    s.apply(e, Action::DetailEnvironment(1), view_size())?;
+                }
+            }
+            Operation::Study { domain, .. } => {
+                canonical_top(e, s, domain)?;
+                living_edit(e, s, visual::living_author::Edit::ViewLux)?;
+            }
+            Operation::Lamp { .. } => {
+                s.apply(e, Action::DetailView(true), view_size())?;
+                living_edit(e, s, visual::living_author::Edit::Night)?;
+            }
             Operation::Array { path, lateral, .. } => {
                 let domain = e
                     .doc
@@ -595,6 +921,42 @@ fn step(e: &mut Editor, s: &mut State, qa: &mut Qa, phase: usize) -> Result<bool
             Operation::Grade { .. } | Operation::Breakline { .. } => {
                 edit(e, s, Edit::View(super::detail_scene::TerrainView::Existing))?
             }
+            Operation::Planting { .. } | Operation::PlantSpec { .. } => {
+                for _ in 0..4 {
+                    if s.detail_environment.season == 175 {
+                        break;
+                    }
+                    s.apply(e, Action::DetailEnvironment(1), view_size())?;
+                }
+                if let Some(years) = qa.future_years {
+                    living_number(s, visual::living_author::Field::DesignYears, Some(years))?;
+                }
+                let selected = s
+                    .scene_choice_record(Space::Detail)
+                    .filter(|id| e.doc.model.plant_spec(*id).is_some())
+                    .or_else(|| {
+                        e.doc
+                            .model
+                            .living_view()?
+                            .groups
+                            .last()?
+                            .members
+                            .first()
+                            .map(|m| m.plant_id)
+                    });
+                if let Some(id) = selected {
+                    choose(e, s, id)?;
+                }
+                s.detail_distance = 0.6;
+            }
+            Operation::Lamp { .. } => s.detail_distance = 1.5,
+            Operation::Study { owner, .. } => {
+                s.apply(e, Action::DetailView(true), view_size())?;
+                choose(e, s, owner)?;
+                s.detail_distance = 1.5;
+                living_edit(e, s, visual::living_author::Edit::ViewScene)?;
+                living_edit(e, s, visual::living_author::Edit::Night)?;
+            }
             Operation::Array { prototype, .. } => {
                 s.apply(e, Action::DetailView(true), view_size())?;
                 // Actual existing selected/placed asset only; never a fabricated proxy.
@@ -624,7 +986,11 @@ fn step(e: &mut Editor, s: &mut State, qa: &mut Qa, phase: usize) -> Result<bool
                 .earthwork
                 .as_ref()
                 .is_some_and(|(id, rev, _)| *id == domain && *rev == e.doc.model.revision()),
-            Operation::Array { .. } => true,
+            Operation::Array { .. }
+            | Operation::Planting { .. }
+            | Operation::PlantSpec { .. }
+            | Operation::Lamp { .. }
+            | Operation::Study { .. } => true,
         };
         if !inspected {
             return Ok(false);
@@ -710,7 +1076,7 @@ pub(super) fn tick(
                     .and_then(|im| im.save(&path).map_err(|x| x.to_string()))
                 {
                     Ok(()) => {
-                        println!("P5 actual headless detail capture {}", path.display());
+                        println!("Actual headless Detail capture {}", path.display());
                         c.phase += 1;
                         c.ticks = 0;
                         c.waiting = false;

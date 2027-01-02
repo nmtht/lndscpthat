@@ -16,6 +16,8 @@ mod dense_fixture;
 mod ground_cover;
 pub(in crate::spaces) mod hardscape_render;
 pub(in crate::spaces) use hardscape_render::{DetailPreviewStatus, TerrainView};
+pub(in crate::spaces) mod living_render;
+pub(in crate::spaces) use living_render::LivingView;
 mod source_refs;
 mod surface_materials;
 mod terrain_adapter;
@@ -133,6 +135,8 @@ pub(super) struct DetailProjection {
     detail_hidden_faces: Arc<BTreeSet<project::geometry_v2::TopologyFaceId>>,
     detail_ready_revision: Option<u64>,
     detail_render_note: Option<String>,
+    living_hits: Arc<BTreeMap<EntityId, living_render::Hit>>,
+    living_status: living_render::LivingStatus,
     plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
     paving_bounds: Arc<BTreeMap<EntityId, DrapedFootprint>>,
     cover_bounds: Arc<BTreeMap<EntityId, Vec<Point2>>>,
@@ -167,6 +171,8 @@ impl Default for DetailProjection {
             detail_hidden_faces: default(),
             detail_ready_revision: None,
             detail_render_note: None,
+            living_hits: default(),
+            living_status: default(),
             plant_bounds: default(),
             paving_bounds: default(),
             cover_bounds: default(),
@@ -387,6 +393,9 @@ impl DetailProjection {
             .iter()
             .filter_map(|(id, artifact)| {
                 let t = match artifact {
+                    Artifact::Plant { .. } if project.plant_spec(*id).is_some() => {
+                        self.living_hits.get(id).and_then(|h| h.hit(ray))
+                    }
                     Artifact::Plant { plant } => plant_hit(
                         *id,
                         ray,
@@ -1753,6 +1762,12 @@ pub(super) fn resize_native(
         p.aspect_ratio = aspect;
     }
 }
+fn living_lighting_preview(project: &Project, space: Space, state: &State) -> bool {
+    project.living_view().is_some()
+        && space == Space::Detail
+        && state.detail_author.mode == super::visual::detail_author::Discipline::Lighting
+        && state.living_view() == LivingView::Scene
+}
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update(
     mut commands: Commands,
@@ -1794,6 +1809,9 @@ pub(super) fn update(
         camera.0.is_active = active;
     }
     if !active {
+        cache
+            .concept_library
+            .set_lighting_preview(false, &mut materials);
         if cache.composition_preview.changed(None, false) {
             cache.composition_preview.select(None, None);
             for entity in &composition_meshes {
@@ -1825,6 +1843,10 @@ pub(super) fn update(
     let detail_candidate = hardscape_render::candidate(&e, &state);
     let detail_request = detail_candidate.as_ref().map(|(serial, _)| *serial);
     let project = hardscape_render::scene_project(&e, detail_candidate.as_ref());
+    cache.concept_library.set_lighting_preview(
+        living_lighting_preview(project, e.doc.active, &state),
+        &mut materials,
+    );
     let requested_mode = if e.doc.active == Space::Detail {
         state.terrain_view()
     } else {
@@ -2293,6 +2315,9 @@ pub(super) fn update(
         for object in cache.objects.clone() {
             match object {
                 DetailObject::Plant(id, plant) => {
+                    if project.plant_spec(id).is_some() {
+                        continue;
+                    }
                     let Some(pos) = terrain
                         .position(plant.position, anchor)
                         .map(|p| p.as_vec3())
@@ -2706,6 +2731,9 @@ pub(super) fn update(
                 .objects
                 .iter()
                 .fold((0, 0, 0), |(plants, resolved, paving), o| match o {
+                    DetailObject::Plant(id, _) if project.plant_spec(*id).is_some() => {
+                        (plants, resolved, paving)
+                    }
                     DetailObject::Plant(_, p) => (
                         plants + 1,
                         resolved + usize::from(model_resolved(p)),
@@ -2716,6 +2744,16 @@ pub(super) fn update(
                     | DetailObject::Asset(..)
                     | DetailObject::Concept(..) => (plants, resolved, paving),
                 });
+        let p6_count = cache
+            .objects
+            .iter()
+            .filter(|o| matches!(o,DetailObject::Plant(id,_) if project.plant_spec(*id).is_some()))
+            .count();
+        if p6_count > 0 {
+            info!(
+                "Project P6: {p6_count} typed plant records handled by separate exact native living renderer"
+            );
+        }
         info!(
             "Project 3D: {} detailed plant records ({} modelled, {} unresolved), {} paving records; {} outside terrain/omitted, actual TIN={}, {} draped paths; no demo plants",
             counts.0,
@@ -3032,6 +3070,8 @@ pub(super) fn update(
         } else {
             None
         },
+        living_hits: default(),
+        living_status: default(),
         plant_bounds: cache.plant_bounds.clone(),
         paving_bounds: cache.paving_bounds.clone(),
         cover_bounds: cache.cover_bounds.clone(),

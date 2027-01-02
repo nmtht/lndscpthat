@@ -84,7 +84,8 @@ fn project_error_ru(error: &project::ProjectError) -> String {
         P::GeometryV2(reason)
         | P::Composition(reason)
         | P::AssetCatalog(reason)
-        | P::Detail(reason) => reason.clone(),
+        | P::Detail(reason)
+        | P::Living(reason) => reason.clone(),
         P::InvalidMetadata => "Недопустимые параметры объекта".into(),
         P::InvalidSite(_) => "Недопустимое описание участка".into(),
         P::UnsupportedVersion(v) => format!("Неподдерживаемая версия проекта: {v}"),

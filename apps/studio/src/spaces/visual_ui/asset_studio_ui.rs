@@ -817,12 +817,37 @@ fn preview(
                 foot - 20.,
                 w,
                 18.,
-                "Карточка / материал · размещение пока недоступно",
+                if s.detail_author.living.package_picker && m.kind == asset_format::AssetKind::Plant
+                {
+                    "Растение · назначение в черновик"
+                } else {
+                    "Карточка / материал · размещение пока недоступно"
+                },
                 11.5,
                 MUTE,
             );
         }
-        if s.detail_author.material_target.is_some() {
+        if s.detail_author.living.package_picker {
+            let ready = a.registered
+                && m.kind == asset_format::AssetKind::Plant
+                && (m.model.is_none() || a.ready());
+            if ready {
+                p.button(
+                    parent,
+                    0.,
+                    foot,
+                    w,
+                    32.,
+                    "Выбрать растение в черновик",
+                    Action::DetailAuthor(visual::detail_author::Edit::Living(
+                        visual::living_author::Edit::AssignPackage,
+                    )),
+                    true,
+                );
+            } else {
+                p.disabled_button(parent, 0., foot, w, 32., "Выберите проверенное растение");
+            }
+        } else if s.detail_author.material_target.is_some() {
             let ready = a.ready() && m.kind == asset_format::AssetKind::Material;
             if ready {
                 p.button(
@@ -1157,7 +1182,11 @@ pub(super) fn draw(
         12.,
         LIGHT,
     );
-    if !s.session.home && a.form.is_none() && s.detail_author.material_target.is_none() {
+    if !s.session.home
+        && a.form.is_none()
+        && s.detail_author.material_target.is_none()
+        && !s.detail_author.living.package_picker
+    {
         button(
             p,
             panel,

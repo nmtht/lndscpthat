@@ -196,6 +196,24 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
                 available,
             );
         }
+        if model.living_view().is_some() {
+            add(
+                "Озеленение 3D",
+                "Растения, смесь, изгородь и фактические посадки",
+                "",
+                "vegetation plant hedge flower озеленение растения",
+                Action::DetailAuthor(E::Mode(D::Planting)),
+                available,
+            );
+            add(
+                "Освещение 3D",
+                "Закреплённый IES, направление и прямой свет",
+                "",
+                "light lamp ies lux освещение свет",
+                Action::DetailAuthor(E::Mode(D::Lighting)),
+                available,
+            );
+        }
         if s.detail_author.mode == D::Maf {
             add(
                 "Массив вдоль дорожки",

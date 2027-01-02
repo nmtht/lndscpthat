@@ -27,6 +27,8 @@ pub(super) mod composition_author;
 pub(in crate::spaces) mod detail_author;
 #[path = "geometry_author.rs"]
 pub(super) mod geometry_author;
+#[path = "living_author.rs"]
+pub(in crate::spaces) mod living_author;
 use geometry_author::{Action as GeometryAction, Field as GeometryField};
 use project::{
     Artifact, AssemblyLayer, CanvasPoint, Command, ConceptKind, ConceptSymbol, DetailedPlant,
@@ -582,6 +584,12 @@ impl State {
         revision: u64,
     ) -> Option<(u64, detail_author::PreviewCandidate)> {
         self.detail_author.preview(epoch, revision)
+    }
+    pub(in crate::spaces) fn living_design_years(&self) -> f32 {
+        self.detail_author.living.design_years
+    }
+    pub(in crate::spaces) fn living_view(&self) -> super::detail_scene::LivingView {
+        self.detail_author.living.view
     }
     pub(in crate::spaces) fn terrain_view(&self) -> super::detail_scene::TerrainView {
         self.detail_author.terrain_view
@@ -2994,7 +3002,13 @@ impl State {
             if self.session.blocks_scene() || self.palette.open || self.editing.is_some() {
                 return Ok(());
             }
-            if self.asset_studio.open && !matches!(edit, detail_author::Edit::AssignMaterial) {
+            if self.asset_studio.open
+                && !matches!(
+                    edit,
+                    detail_author::Edit::AssignMaterial
+                        | detail_author::Edit::Living(living_author::Edit::AssignPackage)
+                )
+            {
                 return Ok(());
             }
             return detail_author::dispatch(e, self, edit);
@@ -3006,10 +3020,14 @@ impl State {
             if self.editing.is_some() {
                 return Err("Сначала примените или отмените ввод".into());
             }
-            if self.detail_operation_active() && self.detail_author.material_target.is_none() {
+            if self.detail_operation_active()
+                && self.detail_author.material_target.is_none()
+                && !self.detail_author.living.package_picker
+            {
                 return Err("Завершите или отмените детализацию".into());
             }
-            if self.detail_author.material_target.is_some()
+            if (self.detail_author.material_target.is_some()
+                || self.detail_author.living.package_picker)
                 && matches!(
                     edit,
                     asset_studio::Edit::Place
@@ -3020,11 +3038,12 @@ impl State {
                         | asset_studio::Edit::Legacy
                 )
             {
-                return Err("Сейчас выбирается материал покрытия".into());
+                return Err("Сейчас выбирается ресурс в черновик".into());
             }
             let result = asset_studio::dispatch(e, self, edit);
             if result.is_ok() && matches!(edit, asset_studio::Edit::Close) {
                 self.detail_author.material_target = None;
+                self.detail_author.living.package_picker = false;
             }
             return result;
         }
@@ -5849,6 +5868,7 @@ pub(super) struct PointerState {
     cursor: Option<Vec2>,
     pan: bool,
     canvas_press: bool,
+    living_brush_down: bool,
     dna_press: bool,
     dna_pan: bool,
     scene_drag: Option<SceneDrag>,
@@ -5861,6 +5881,7 @@ pub(super) struct PointerState {
     composition_worker: composition_author::Worker,
     asset_worker: asset_studio::Worker,
     detail_worker: detail_author::Worker,
+    living_status_worker: living_author::StatusWorker,
     vision_worker: super::vision_media::Worker,
     scene_fly: bool,
     scene_pan: bool,
@@ -5997,6 +6018,14 @@ pub(super) fn input(
     let composition_changed = pointer.composition_worker.poll(&mut e, &mut state);
     let asset_changed = pointer.asset_worker.poll(&mut e, &mut state);
     let detail_changed = pointer.detail_worker.poll(&e, &mut state);
+    if let Some(update) = pointer.living_status_worker.poll(&e, &state) {
+        if let Some(revisions) = update.revisions {
+            state.detail_author.living.revisions = Some(revisions);
+        }
+        if let Some(selection) = update.selection {
+            state.detail_author.living.selected_group = Some(selection);
+        }
+    }
     let current_detail = state
         .detail_prepared_preview(e.load_epoch, e.doc.model.revision())
         .map(|(serial, _)| serial);
@@ -6123,6 +6152,12 @@ pub(super) fn input(
     // Bevy forwards the combined WindowEvent stream in OS event order. This matters when
     // several real mouse/keyboard events arrive during one slow software-rendered frame.
     for ev in events.read() {
+        if !matches!(
+            state.detail_author.pick,
+            Some(detail_author::Pick::Living(living_author::Pick::Point))
+        ) {
+            pointer.living_brush_down = false;
+        }
         let (layout, changed) = sync_layout(&mut state, &mut pointer, window_size);
         stale_actions |= changed;
         sync_inspector(&mut state, &e, &mut pointer);
@@ -6347,6 +6382,28 @@ pub(super) fn input(
                             state.navigation.pan(ev.position - prev);
                         }
                     }
+                    if pointer.living_brush_down
+                        && e.doc.active == Space::Detail
+                        && state.detail_author.pick
+                            == Some(detail_author::Pick::Living(living_author::Pick::Point))
+                        && let Some(world) =
+                            detail_uv(viewport, local).and_then(|uv| projection.ground(uv))
+                        && let Some(living_author::Draft::Group(g)) =
+                            &state.detail_author.living.draft
+                        && g.recipe.pattern == vegetation::PlacementPattern::Brush
+                        && g.points.len() < 256
+                        && g.points.last().is_none_or(|last| {
+                            last.distance(world) >= (g.recipe.spacing_m * 0.25).clamp(0.05, 0.5)
+                        })
+                    {
+                        if let Err(err) =
+                            detail_author::pick_scene(&mut state, &mut e, vec![], Some(world))
+                        {
+                            state.detail_author.issue = Some(err.clone());
+                            e.status = err;
+                        }
+                        continue;
+                    }
                     if state.scene_primary
                         && e.doc.active == Space::Concept
                         && state.drawing
@@ -6388,6 +6445,9 @@ pub(super) fn input(
                 }
             }
             WindowEvent::MouseButtonInput(ev) => {
+                if ev.button == MouseButton::Left && !ev.state.is_pressed() {
+                    pointer.living_brush_down = false;
+                }
                 let cursor = pointer.cursor.or_else(|| w.cursor_position());
                 let Some(cursor) = cursor else {
                     continue;
@@ -6407,6 +6467,9 @@ pub(super) fn input(
                                     **a,
                                     Action::AssetStudio(_)
                                         | Action::DetailAuthor(detail_author::Edit::AssignMaterial)
+                                        | Action::DetailAuthor(detail_author::Edit::Living(
+                                            living_author::Edit::AssignPackage
+                                        ))
                                 ) && state.editing.is_none()
                                     || matches!(**a, Action::ApplyText | Action::CancelText)
                                         && state.editing.is_some())
@@ -6617,11 +6680,18 @@ pub(super) fn input(
                                 let candidates =
                                     projection.pick_candidates(uv, &e.doc.model, state.detail_age);
                                 let world = projection.ground(uv);
+                                let brush = state.detail_author.pick
+                                    == Some(detail_author::Pick::Living(
+                                        living_author::Pick::Point,
+                                    ))
+                                    && matches!(&state.detail_author.living.draft,Some(living_author::Draft::Group(g)) if g.recipe.pattern==vegetation::PlacementPattern::Brush);
                                 if let Err(err) =
                                     detail_author::pick_scene(&mut state, &mut e, candidates, world)
                                 {
                                     state.detail_author.issue = Some(err.clone());
                                     e.status = err;
+                                } else {
+                                    pointer.living_brush_down = brush;
                                 }
                                 continue;
                             }
@@ -7127,6 +7197,7 @@ pub(super) fn input(
                 pointer.mods = [false; 6];
             }
             WindowEvent::WindowFocused(ev) if ev.focused => {
+                pointer.living_brush_down = false;
                 pointer.window_focused = Some(true);
             }
             WindowEvent::WindowFocused(ev) if !ev.focused => {

@@ -4746,6 +4746,62 @@ fn draw_detail_preview(
         );
         return;
     }
+    if let Some(id) = selected_id
+        && let Some(spec) = e.doc.model.plant_spec(id)
+    {
+        let age = spec.age_at_reference_years + f64::from(s.living_design_years());
+        let caption = match &spec.visual {
+            project::living::PlantVisual::StaticPackage { .. } => format!(
+                "Возраст {:.1} лет · статическая модель, без сезонного роста",
+                age
+            ),
+            project::living::PlantVisual::Procedural { .. } => e
+                .doc
+                .model
+                .effective_architecture(
+                    id,
+                    f64::from(s.living_design_years()),
+                    env.season.clamp(0, 364) as u16,
+                )
+                .and_then(|a| a.growth.dimensions().ok())
+                .map_or_else(
+                    || format!("Возраст {:.1} лет · визуальные габариты недоступны", age),
+                    |[h, c]| {
+                        format!(
+                            "Возраст {:.1} лет · высота {:.2} м · крона {:.2} м (сценарий)",
+                            age, h, c
+                        )
+                    },
+                ),
+        };
+        p.text(
+            parent,
+            12.,
+            y,
+            controls_width - 24.,
+            20.,
+            caption,
+            13.,
+            MUTE,
+        );
+        if s.detail_operation_active() {
+            p.disabled_button(parent, 12., y + 20., 150., 30., "Возраст / форма");
+        } else {
+            p.button(
+                parent,
+                12.,
+                y + 20.,
+                150.,
+                30.,
+                "Возраст / форма",
+                Action::DetailAuthor(visual::detail_author::Edit::Mode(
+                    visual::detail_author::Discipline::Planting,
+                )),
+                false,
+            );
+        }
+        return;
+    }
     let heading = match selected {
         Some(Artifact::Plant { plant }) => format!(
             "{} · рост: {:.0} лет",
@@ -5028,6 +5084,22 @@ fn scene_overlay_key(
                 .push((b, "Конец профиля", Color::srgb(0.35, 0.83, 1.)));
         }
         if !key.segments.is_empty() || !key.composition_markers.is_empty() {
+            return Some(key);
+        }
+    }
+    if let Some(visual::living_author::Draft::Group(g)) = &s.detail_author.living.draft {
+        let color = Color::srgb(0.35, 0.83, 1.);
+        for point in g.points.iter().take(128) {
+            if let Some(at) = to_screen(*point) {
+                key.composition_markers.push((at, "Посадка / штрих", color));
+            }
+        }
+        for pair in g.points.windows(2).take(127) {
+            if let (Some(a), Some(b)) = (to_screen(pair[0]), to_screen(pair[1])) {
+                key.segments.push((a, b));
+            }
+        }
+        if !key.composition_markers.is_empty() {
             return Some(key);
         }
     }

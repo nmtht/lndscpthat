@@ -5552,7 +5552,9 @@ dependencies = [
 name = "vegetation"
 version = "0.1.0"
 dependencies = [
+ "asset-format",
  "geometry",
+ "hardscape",
  "serde",
  "spatial",
  "terrain",

@@ -8,3 +8,5 @@ geometry = { path = "../geometry" }
 terrain = { path = "../terrain" }
 serde.workspace = true
 spatial = { path = "../spatial" }
+asset-format = { path = "../asset-format" }
+hardscape = { path = "../hardscape" }

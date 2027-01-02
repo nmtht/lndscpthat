@@ -154,6 +154,8 @@ pub(in crate::spaces) struct Coordinator {
     replaced_faces: Arc<BTreeSet<project::geometry_v2::TopologyFaceId>>,
     last_log: Option<(Option<u64>, bool, bool, Option<String>)>,
     unresolved: Option<String>,
+    schematic_materials: Vec<Handle<StandardMaterial>>,
+    schematic_lighting: bool,
 }
 #[derive(Component)]
 pub(in crate::spaces) struct P5SurfacePart {
@@ -1246,6 +1248,7 @@ fn clear(commands: &mut Commands, cache: &mut Coordinator, legacy: &mut LegacyQu
         }
     }
     cache.installed = None;
+    cache.schematic_materials.clear();
     cache.hits = default();
     cache.replaced_owners = default();
     cache.replaced_faces = default();
@@ -1288,8 +1291,12 @@ fn legacy_finish_color(name: &str) -> Color {
         material_color(name)
     }
 }
+fn schematic(material: &ConstructionMaterial) -> bool {
+    matches!(material,ConstructionMaterial::Legacy{name,..} if name.starts_with("p5-visual-concept-tint:"))
+}
 fn material_handle(
     material: &ConstructionMaterial,
+    lighting_preview: bool,
     runtime: &mut AssetRuntime,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -1310,7 +1317,7 @@ fn material_handle(
             });
             Ok(Some(materials.add(StandardMaterial {
                 base_color: concept.unwrap_or_else(|| legacy_finish_color(name)),
-                unlit: concept.is_some(),
+                unlit: concept.is_some() && !lighting_preview,
                 perceptual_roughness: 0.88,
                 ..default()
             })))
@@ -1376,6 +1383,15 @@ pub(in crate::spaces) fn update(
         .map(|(_, candidate)| candidate.preview_project())
         .unwrap_or(&e.doc.model);
     let mode = projection.terrain_view;
+    let lighting_preview = super::living_lighting_preview(project, e.doc.active, &state);
+    if cache.schematic_lighting != lighting_preview {
+        for handle in &cache.schematic_materials {
+            if let Some(mut material) = materials.get_mut(handle) {
+                material.unlit = !lighting_preview;
+            }
+        }
+        cache.schematic_lighting = lighting_preview;
+    }
     let mut key = Key {
         epoch: e.load_epoch,
         revision: e.doc.model.revision(),
@@ -1581,6 +1597,7 @@ pub(in crate::spaces) fn update(
             } {
                 match material_handle(
                     &draw.material,
+                    lighting_preview,
                     &mut runtime,
                     &mut meshes,
                     &mut materials,
@@ -1618,6 +1635,7 @@ pub(in crate::spaces) fn update(
             }
             match material_handle(
                 &draw.material,
+                lighting_preview,
                 &mut runtime,
                 &mut meshes,
                 &mut materials,
@@ -1652,6 +1670,7 @@ pub(in crate::spaces) fn update(
             .iter_mut()
             .find_map(|(_, _, _, _, _, _, _, ground, mat)| Some((ground?.clone(), mat?.0.clone())));
         let mut draws = Vec::new();
+        let mut schematic_materials = vec![];
         let mut hits = BTreeMap::<EntityId, Arc<Vec<[DVec3; 3]>>>::new();
         let mut handles = handles.into_iter();
         let plan = cache.plan.as_mut().expect("plan ready");
@@ -1709,6 +1728,9 @@ pub(in crate::spaces) fn update(
                 })
                 .clone();
             let (handle, diagnostic) = handles.next().expect("remainder material");
+            if !diagnostic && schematic(&draw.material) {
+                schematic_materials.push(handle.clone());
+            }
             draws.push((
                 draw.owner,
                 false,
@@ -1734,6 +1756,7 @@ pub(in crate::spaces) fn update(
         let ground = plan.ground_handle.clone();
         let delta = plan.delta_handle.clone();
         clear(&mut commands, &mut cache, &mut legacy);
+        cache.schematic_materials = schematic_materials;
         for (owner, near, triangles, mesh, material, pickable, package, mapping, diagnostic) in
             draws
         {
@@ -1946,12 +1969,29 @@ pub(in crate::spaces) fn update(
                 .map_or(maf_note.clone(), |note| format!("{note}; {maf_note}")),
         );
     }
-    let ready = !array_pending && !maf_pending && issue.is_none();
-    let pending = (array_pending || maf_pending) && issue.is_none();
+    // P6 actual mesh/package/light readiness is scheduled before this gate.
+    let issue = issue.or_else(|| projection.living_status.issue.clone());
+    let living_pending = projection.living_status.pending;
+    let living_note = projection
+        .living_status
+        .note
+        .clone()
+        .or_else(|| projection.living_status.issue.clone());
+    if let Some(note) = living_note {
+        projection.detail_render_note = Some(
+            projection
+                .detail_render_note
+                .as_ref()
+                .map_or(note.clone(), |old| format!("{old}; {note}")),
+        );
+    }
+    let ready = !array_pending && !maf_pending && !living_pending && issue.is_none();
+    let pending = (array_pending || maf_pending || living_pending) && issue.is_none();
     let log = (request, pending, ready, issue.clone());
     status(&mut projection, request, pending, ready, issue);
-    projection.detail_ready_revision =
-        (ready || request.is_none() && !pending && !maf_pending).then_some(e.doc.model.revision());
+    projection.detail_ready_revision = (ready
+        || request.is_none() && !pending && !maf_pending && !living_pending)
+        .then_some(e.doc.model.revision());
     if cache.last_log.as_ref() != Some(&log) {
         cache.last_log = Some(log);
         info!(

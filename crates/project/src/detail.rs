@@ -605,6 +605,12 @@ impl Project {
                 manifest: &p.manifest,
             }));
         }
+        if let Some(s) = self.living_view() {
+            refs.extend(s.plant_pins.iter().map(|p| PackageDependencyRef {
+                identity: &p.identity,
+                manifest: &p.manifest,
+            }));
+        }
         refs.sort_by(|a, b| a.identity.package_sha256.cmp(&b.identity.package_sha256));
         refs
     }

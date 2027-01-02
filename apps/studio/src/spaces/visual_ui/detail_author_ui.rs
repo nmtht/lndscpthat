@@ -1,4 +1,6 @@
-//! Native contextual P5 inspector; one scene, one active draft and fixed footer.
+//! Native contextual Detail inspector; one scene, one active draft and fixed footer.
+#[path = "living_author_ui.rs"]
+mod living_ui;
 use super::*;
 use crate::spaces::{
     detail_scene::TerrainView,
@@ -1377,7 +1379,14 @@ pub(super) fn panel(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f
             true
         }
         Discipline::Maf => maf_panel(p, parent, e, s, w),
+        Discipline::Planting | Discipline::Lighting => {
+            living_ui::panel(p, parent, e, s, w);
+            true
+        }
         Discipline::Overview => {
+            if living_ui::overview(p, parent, e, s, w) {
+                return true;
+            }
             if s.scene_choice_record(Space::Detail).is_some_and(|id| {
                 matches!(e.doc.model.record(id), Some(Artifact::Paving { .. }))
                     || e.doc.model.construction_assignment(id).is_some()
@@ -1412,6 +1421,7 @@ pub(super) fn footer(p: &mut Painter, parent: Entity, s: &State, w: f32, h: f32)
                     Pick::ArrayPath => "Выберите авторскую дорожку",
                     Pick::ProfileStart => "Выберите начало профиля",
                     Pick::ProfileEnd => "Выберите конец профиля",
+                    Pick::Living(p) => p.label(),
                 }
                 .into()
             } else if d.busy {
@@ -1428,6 +1438,12 @@ pub(super) fn footer(p: &mut Painter, parent: Entity, s: &State, w: f32, h: f32)
                     )
                 } else if matches!(d.candidate, Some(PreviewCandidate::Construction(_))) {
                     "Расчёт готов · детали 3D упрощаются вдали".into()
+                } else if let Some(PreviewCandidate::Living(q))=&d.candidate {
+                    match q.as_ref() {
+                        visual::living_author::Prepared::Group(g) => format!("Посадка: {} принято · {} отклонено",g.result().accepted.len(),g.result().rejected_counts.values().sum::<u64>()),
+                        visual::living_author::Prepared::Study(st) => format!("Прямой свет: {} полных / {} неполных · не норматив",st.result().complete_count,st.result().incomplete_count),
+                        _=> "3D предпросмотр готов".into(),
+                    }
                 } else if let Some(poses) = match &d.candidate {
                     Some(PreviewCandidate::Array(p)) => Some(p.poses()),
                     Some(PreviewCandidate::Alignment(p)) => Some(p.poses()),
@@ -1454,7 +1470,10 @@ pub(super) fn footer(p: &mut Painter, parent: Entity, s: &State, w: f32, h: f32)
         LIGHT,
     );
     let half = (w - 34.) / 2.;
-    let has_draft = d.construction.is_some() || d.grade.is_some() || d.array.is_some();
+    let has_draft = d.construction.is_some()
+        || d.grade.is_some()
+        || d.array.is_some()
+        || d.living.draft.is_some();
     if has_draft && !d.busy && d.pick.is_none() {
         p.button(
             parent,

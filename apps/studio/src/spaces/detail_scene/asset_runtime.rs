@@ -113,6 +113,38 @@ impl AssetRuntime {
             .get(identity)
             .map_or(AssetAvailability::Pending, Resolved::availability)
     }
+    /// Immutable resolved P4 package for P6 static vegetation and photometry.
+    pub(super) fn living_package(
+        &self,
+        id: &AssetVersionIdentity,
+    ) -> Result<Option<Arc<ValidatedPackage>>, String> {
+        match self.resolved.get(id) {
+            Some(Resolved::Ready(package)) => Ok(Some(package.clone())),
+            Some(Resolved::Unavailable(status)) => {
+                Err(format!("Пакет {} · {status:?}", id.asset_id))
+            }
+            None => Ok(None),
+        }
+    }
+    pub(super) fn living_model(
+        &mut self,
+        package: &Arc<ValidatedPackage>,
+        lod: usize,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Result<Option<GpuModel>, String> {
+        if package.models().get(lod).is_none() {
+            return Err("Нет проверенной 3D модели растения".into());
+        }
+        if !self.gpu.request_textures(package, lod) {
+            return Ok(None);
+        }
+        self.gpu
+            .prepare(package, lod, meshes, materials, images)
+            .map(Some)
+            .ok_or_else(|| "Не удалось подготовить закреплённую модель растения".into())
+    }
     /// Exact material-only P4 pin. The immutable dry library material is
     /// shared by native paving; no weather mutation of this handle.
     pub(super) fn construction_material(
@@ -413,6 +445,20 @@ pub(in crate::spaces) fn sync(
                     .or_insert_with(|| pin.manifest.clone());
             }
         }
+        for (id, artifact) in project.records() {
+            if !matches!(artifact, project::Artifact::Plant { .. }) {
+                continue;
+            }
+            if let Some(spec) = project.plant_spec(*id)
+                && let project::living::PlantVisual::StaticPackage { identity } = &spec.visual
+                && let Some(pin) = project.pinned_plant(identity)
+            {
+                pins.insert(*id, pin.identity.clone());
+                manifests
+                    .entry(pin.identity.clone())
+                    .or_insert_with(|| pin.manifest.clone());
+            }
+        }
         if let Some(detail) = project.detail_view() {
             for assignment in &detail.assignments {
                 for material in assignment
@@ -443,15 +489,15 @@ pub(in crate::spaces) fn sync(
 }
 
 #[derive(Clone)]
-struct GpuPart {
-    mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
-    triangles: usize,
+pub(super) struct GpuPart {
+    pub(super) mesh: Handle<Mesh>,
+    pub(super) material: Handle<StandardMaterial>,
+    pub(super) triangles: usize,
 }
 #[derive(Clone)]
-struct GpuModel {
-    parts: Vec<GpuPart>,
-    bounds: [[f32; 3]; 2],
+pub(super) struct GpuModel {
+    pub(super) parts: Vec<GpuPart>,
+    pub(super) bounds: [[f32; 3]; 2],
     texture_keys: BTreeSet<(String, bool)>,
     bytes: usize,
 }

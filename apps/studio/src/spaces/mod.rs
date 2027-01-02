@@ -272,11 +272,13 @@ fn run_internal_with_qa(
             detail_scene::asset_runtime::sync,
             detail_scene::update.before(crate::grove::EnvironmentStage),
             detail_scene::asset_runtime::update_placed,
+            detail_scene::living_render::update,
             detail_scene::hardscape_render::update,
             detail_scene::asset_runtime::update_preview,
             visual_ui::draw,
             detail_scene::asset_runtime::native_witness,
             detail_scene::hardscape_render::native_witness,
+            detail_scene::living_render::native_witness,
         )
             .chain(),
     )

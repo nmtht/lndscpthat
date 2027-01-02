@@ -397,3 +397,95 @@ mod tests {
         );
     }
 }
+
+// P6 pure native kernels. Legacy scatter remains unchanged.
+mod architecture;
+mod living_layout;
+mod photometry;
+pub use architecture::*;
+pub use living_layout::*;
+pub use photometry::*;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LivingLimits {
+    pub max_branches: usize,
+    pub max_leaves: usize,
+    pub max_candidates: usize,
+    pub max_checks: usize,
+    pub max_samples: usize,
+    pub max_lights: usize,
+}
+impl Default for LivingLimits {
+    fn default() -> Self {
+        Self {
+            max_branches: 4096,
+            max_leaves: 80_000,
+            max_candidates: 2_000_000,
+            max_checks: 40_000_000,
+            max_samples: 100_000,
+            max_lights: 128,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LivingError {
+    Invalid(String),
+    Geometry(String),
+    Unsupported(String),
+    Precision(String),
+    Budget,
+    Cancelled,
+}
+impl fmt::Display for LivingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(s) => write!(f, "Параметры: {s}"),
+            Self::Geometry(s) => write!(f, "Геометрия: {s}"),
+            Self::Unsupported(s) => write!(f, "Недоступно: {s}"),
+            Self::Precision(s) => write!(f, "Точность: {s}"),
+            Self::Budget => write!(f, "Превышен бюджет вычислений"),
+            Self::Cancelled => write!(f, "Отменено"),
+        }
+    }
+}
+impl Error for LivingError {}
+type LivingResult<T> = std::result::Result<T, LivingError>;
+impl LivingLimits {
+    fn validate(self) -> LivingResult<()> {
+        let d = Self::default();
+        if self.max_branches > d.max_branches
+            || self.max_leaves > d.max_leaves
+            || self.max_candidates > d.max_candidates
+            || self.max_checks > d.max_checks
+            || self.max_samples > d.max_samples
+            || self.max_lights > d.max_lights
+        {
+            return Err(LivingError::Budget);
+        }
+        Ok(())
+    }
+}
+fn living_check(cancel: &hardscape::CancelToken) -> LivingResult<()> {
+    if cancel.is_cancelled() {
+        Err(LivingError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+fn living_budget(
+    n: &mut usize,
+    add: usize,
+    l: LivingLimits,
+    c: &hardscape::CancelToken,
+) -> LivingResult<()> {
+    *n = n
+        .checked_add(add)
+        .filter(|q| *q <= l.max_checks)
+        .ok_or(LivingError::Budget)?;
+    living_check(c)
+}
+fn living_rng(seed: u64, keys: &[u64]) -> f64 {
+    let h = keys.iter().fold(seed, |h, k| mix(h ^ mix(*k)));
+    (mix(h) >> 11) as f64 / 9_007_199_254_740_992.
+}
+#[cfg(test)]
+mod living_tests;

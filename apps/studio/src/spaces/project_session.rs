@@ -103,6 +103,7 @@ pub(super) enum MigrationKind {
     Composition,
     AssetStudio,
     Detail,
+    Living,
 }
 impl MigrationKind {
     fn for_model(model: &project::Project) -> Result<Self, String> {
@@ -114,8 +115,10 @@ impl MigrationKind {
             Ok(Self::AssetStudio)
         } else if model.detail_view().is_none() {
             Ok(Self::Detail)
+        } else if model.living_view().is_none() {
+            Ok(Self::Living)
         } else {
-            Err("Проект уже поддерживает Детализацию 3D".into())
+            Err("Проект уже поддерживает Озеленение и свет".into())
         }
     }
     pub(super) fn title(self) -> &'static str {
@@ -124,6 +127,7 @@ impl MigrationKind {
             Self::Composition => "Композиция 3D",
             Self::AssetStudio => "Студия ассетов",
             Self::Detail => "Детализация 3D",
+            Self::Living => "Озеленение и свет",
         }
     }
     fn suffix(self) -> &'static str {
@@ -132,6 +136,7 @@ impl MigrationKind {
             Self::Composition => "composition3d",
             Self::AssetStudio => "assetstudio",
             Self::Detail => "detail3d",
+            Self::Living => "living3d",
         }
     }
 }
@@ -485,7 +490,7 @@ fn replace(e: &mut Editor, s: &mut State, after: After) -> Result<(), String> {
             install(
                 e,
                 s,
-                Document::new_v5()?,
+                Document::new_v6()?,
                 None,
                 false,
                 "Новый проект · сохраните его в свою папку",
@@ -717,6 +722,30 @@ fn begin_migration(e: &Editor, s: &mut State) -> Result<(), String> {
                 report.warnings,
             )
         }
+        MigrationKind::Living => {
+            let (_, report) = e
+                .doc
+                .model
+                .migrate_living_copy_with_receipt(project::living::LivingMigrationReceipt {
+                    source_schema,
+                    source_sha256: digest_text(&sha),
+                    source_size_bytes: bytes.len() as u64,
+                })
+                .map_err(|e| format!("Конвертация невозможна: {e}"))?;
+            (
+                format!(
+                    "Формат {version} → {} · {} дорожек, {} областей, {} записей.\nСохранены {} композиций, {} версий ассетов и {} привязок.\nРастения и свет P6 добавляются отдельно; исходная съёмка, рельеф, покрытия и авторские объекты не меняются.",
+                    report.to_schema,
+                    report.preserved_paths,
+                    report.preserved_regions,
+                    report.preserved_records,
+                    report.preserved_compositions,
+                    report.preserved_asset_versions,
+                    report.preserved_asset_bindings
+                ),
+                report.warnings,
+            )
+        }
     };
     let summary = format!("{summary}\nПредупреждений: {}.", warnings.len());
     let summary = if warnings.is_empty() {
@@ -854,6 +883,15 @@ fn save_migration(e: &mut Editor, s: &mut State, path: PathBuf) -> Result<(), St
                 source_size_bytes: plan.source_size_bytes,
             })
             .map(|(project, _)| project),
+        MigrationKind::Living => e
+            .doc
+            .model
+            .migrate_living_copy_with_receipt(project::living::LivingMigrationReceipt {
+                source_schema: plan.source_schema,
+                source_sha256: digest_text(&plan.source_digest),
+                source_size_bytes: plan.source_size_bytes,
+            })
+            .map(|(project, _)| project),
     }
     .map_err(|e| format!("Конвертация невозможна: {e}"))?;
     let json = candidate.to_json().map_err(|e| e.to_string())?;
@@ -888,6 +926,7 @@ fn save_migration(e: &mut Editor, s: &mut State, path: PathBuf) -> Result<(), St
             MigrationKind::Composition => "Копия Композиция 3D сохранена · исходник не изменён",
             MigrationKind::AssetStudio => "Копия Студия ассетов сохранена · исходник не изменён",
             MigrationKind::Detail => "Копия Детализация 3D сохранена · исходник не изменён",
+            MigrationKind::Living => "Копия Озеленение и свет сохранена · исходник не изменён",
         },
     );
     Ok(())
@@ -1752,6 +1791,64 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn p6_migration_checks_source_and_preserves_every_v19_field() {
+        let (mut e, mut s, dir) = fixture();
+        let source = dir.join("source19.lndscp.json");
+        let target = dir.join("copy20.lndscp.json");
+        let occupied = dir.join("occupied.lndscp.json");
+        let raw18 = include_bytes!("../../../../tests/p4/fixtures/portable-small.json");
+        let old = project::Project::from_json(std::str::from_utf8(raw18).unwrap()).unwrap();
+        let (old, _) = old
+            .migrate_detail_copy_with_receipt(project::detail::DetailMigrationReceipt {
+                source_schema: 18,
+                source_sha256: digest_text(&digest(raw18)),
+                source_size_bytes: raw18.len() as u64,
+            })
+            .unwrap();
+        let raw = old.to_json().unwrap();
+        std::fs::write(&source, &raw).unwrap();
+        std::fs::write(&occupied, b"unchanged").unwrap();
+        path(&mut e, &mut s, Purpose::Open, &source).unwrap();
+        dispatch(&mut e, &mut s, Action::Migrate).unwrap();
+        assert!(matches!(
+            s.session.modal,
+            Modal::Migration {
+                kind: MigrationKind::Living,
+                ..
+            }
+        ));
+        dispatch(&mut e, &mut s, Action::Cancel).unwrap();
+        assert_eq!(e.doc.model.to_json().unwrap(), raw);
+        dispatch(&mut e, &mut s, Action::Migrate).unwrap();
+        dispatch(&mut e, &mut s, Action::ConfirmMigration).unwrap();
+        assert!(path(&mut e, &mut s, Purpose::Migrate, &source).is_err());
+        assert!(path(&mut e, &mut s, Purpose::Migrate, &occupied).is_err());
+        path(&mut e, &mut s, Purpose::Migrate, &target).unwrap();
+        let actual = std::fs::read_to_string(&target).unwrap();
+        let mut reduced: serde_json::Value = serde_json::from_str(&actual).unwrap();
+        let living = reduced
+            .as_object_mut()
+            .unwrap()
+            .remove("living_v1")
+            .expect("schema20 envelope");
+        assert_eq!(living["migration_receipt"]["source_schema"], 19);
+        assert_eq!(
+            living["migration_receipt"]["source_sha256"],
+            digest_text(&digest(raw.as_bytes()))
+        );
+        reduced["schema_version"] = serde_json::json!(19);
+        assert_eq!(
+            reduced,
+            serde_json::from_str::<serde_json::Value>(&raw).unwrap()
+        );
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), raw);
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"unchanged");
+        path(&mut e, &mut s, Purpose::Open, &target).unwrap();
+        assert_eq!(e.doc.model.to_json().unwrap(), actual);
+        assert_eq!(e.doc.model.schema_version(), 20);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn p5_complete_bundle_file_session_refuses_existing_destination_and_roundtrips_exact_saved_json()
      {
         let (mut e, mut s, dir) = fixture();
@@ -1808,11 +1905,12 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn p5_native_new_creates_detail_without_changing_legacy_constructor() {
+    fn p6_native_new_creates_living_without_changing_legacy_constructor() {
         let (mut e, mut s, dir) = fixture();
         assert!(e.doc.model.geometry_v2_view().is_none());
         dispatch(&mut e, &mut s, Action::New).unwrap();
-        assert_eq!(e.doc.model.schema_version(), 19);
+        assert_eq!(e.doc.model.schema_version(), 20);
+        assert!(e.doc.model.living_view().is_some());
         assert!(e.doc.model.detail_view().is_some());
         assert!(e.doc.model.geometry_v2_view().is_some());
         assert!(e.doc.model.composition_view().is_some());
