@@ -137,7 +137,11 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
                 "Растения, покрытия и МАФ",
                 "",
                 "library assets растения маф каталог",
-                Action::Library(super::asset_editor::Edit::Open),
+                if space == Space::Detail {
+                    Action::AssetStudio(super::visual::asset_studio::Edit::Open)
+                } else {
+                    Action::Library(super::asset_editor::Edit::Open)
+                },
                 no_draft,
             );
         } else {

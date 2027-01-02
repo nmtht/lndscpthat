@@ -16,6 +16,7 @@ render-3d = { path = "../../crates/render-3d" }
 geometry = { path = "../../crates/geometry" }
 spatial = { path = "../../crates/spatial" }
 project = { path = "../../crates/project" }
+asset-format = { path = "../../crates/asset-format" }
 terrain = { path = "../../crates/terrain" }
 vegetation = { path = "../../crates/vegetation" }
 procedural = { path = "../../crates/procedural" }

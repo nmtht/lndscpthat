@@ -201,7 +201,12 @@ impl ProjectFile {
     }
     // Preserve older wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.geometry_v2.is_some() && self.composition_v1.is_some() {
+        self.schema_version = if self.asset_catalog_v1.is_some()
+            && self.geometry_v2.is_some()
+            && self.composition_v1.is_some()
+        {
+            ASSET_CATALOG_SCHEMA
+        } else if self.geometry_v2.is_some() && self.composition_v1.is_some() {
             COMPOSITION_SCHEMA
         } else if self.geometry_v2.is_some() {
             GEOMETRY_SCHEMA
@@ -270,6 +275,9 @@ impl ProjectFile {
         let mut bound = std::collections::BTreeSet::new();
         if self.records.iter().any(|(_, a)| matches!(a, Artifact::CatalogBinding{binding} if !bound.insert(binding.object_id))) {
             return Err(ProjectError::InvalidMetadata);
+        }
+        if let Some(state) = &self.asset_catalog_v1 {
+            state.validate_in(self)?;
         }
         if !self.vision.valid(self) {
             return Err(ProjectError::InvalidMetadata);

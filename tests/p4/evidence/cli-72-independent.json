@@ -1,0 +1,763 @@
+{
+  "actual_cli_sha256": "0e516393f251706215862c9400b5af56ecc56dd2e5c98b231f6cb47426779612",
+  "tests": [
+    {
+      "case": "bench-v1-collision",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "320dbbae91f6fa144606adfa96ff9b9945e4d6e786dac71c70e45eb9d156b337",
+      "bytes": 23485,
+      "resources": 2,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "bench-v1",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "6c788e65240095022cb9a5fbe2e50a3d86c681715e9a63715583aa8dc8b5595a",
+      "bytes": 23445,
+      "resources": 2,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "bench-v2",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "e15dc090dc0699770bd61cf3bfd4f3dafeb3006d6fde2e6de68f3aef3dffb8ae",
+      "bytes": 23449,
+      "resources": 2,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "bench-v3-priced",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "2e037f376f68d8e304e71a5e4803e16eb821788350f4f22d3f3d4b59cf47cf7e",
+      "bytes": 23697,
+      "resources": 2,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "qa-lamp-feet",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "9ce51955edaf61d4c6053821c13503a201eb9526032160440bbb760351b5da3a",
+      "bytes": 9413,
+      "resources": 2,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "qa-lamp-no-ies",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "7d797a5cf3b7b62b9dec9694a8db73f39743e59644f2213d16d27878753467f1",
+      "bytes": 9021,
+      "resources": 1,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "qa-lamp",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "d4d9f81c23c29a1179aae6601d9436cb9a2bc80501ba29759c0b6a7e22312105",
+      "bytes": 9441,
+      "resources": 2,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "qa-material",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "d47b415e5d5841cfcd61ee78e7342574c0691a968eedf3e74bea6f295f4b5213",
+      "bytes": 1609,
+      "resources": 3,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "qa-metadata",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "e004d432531aed75ca8180ba7c798ee3f9aafc945d138e50b765cf43683b684d",
+      "bytes": 682,
+      "resources": 0,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "qa-unknown-license",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "ba3ae9bbc51c60f1652d920dfd4d9addf2d24248a722b762d8180a97564ff81c",
+      "bytes": 23297,
+      "resources": 2,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "real-lantern",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "94d2bdc64033682f8d7c548eaeb9980fd059cc4c58a51a836ac1c13b96ffc3a7",
+      "bytes": 9565937,
+      "resources": 2,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "real-paving",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "536e4881719a2ec4c569c5a9da1469ef81c87d903d268f31989b315b6f1f0de2",
+      "bytes": 2263974,
+      "resources": 3,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "real-picnic",
+      "category": "positive",
+      "status": "PASS",
+      "sha256": "419ddcd77c9ffe143bc2e6290d5c77be450a0cb1621f8a952e7d9d0a0d72cb8d",
+      "bytes": 4427973,
+      "resources": 1,
+      "assertions": [
+        "independent exact manifest/payload",
+        "actual validate digest",
+        "repeated pack byte-identical",
+        "existing destination unchanged/no-clobber"
+      ]
+    },
+    {
+      "case": "resource-traversal",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.002699365999433212,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "resource-encoded-traversal",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.0025926259986590594,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "resource-backslash-traversal",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.003880348001985112,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "resource-posix-root",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.002323517001059372,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "resource-windows-drive",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.004156797996984096,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "resource-unc-root",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.0028082060016458854,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "resource-reserved-win",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.006989869001699844,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "resource-case",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.0024133689985319506,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "resource-unicode-name",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.00236664799740538,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "resource-nul-name",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.012427128000126686,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "resource-trailing-dot",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимое имя ресурса\n",
+      "wall_s": 0.003029263996722875,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "duplicate-resource",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Повтор ресурса\n",
+      "wall_s": 0.006183579000207828,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "wrong-role",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Расширение ресурса не соответствует роли\n",
+      "wall_s": 0.004834716000914341,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "unknown-schema",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Некорректная карточка или версия формата\n",
+      "wall_s": 0.006203168999491027,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "invalid-id",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Некорректная карточка или версия формата\n",
+      "wall_s": 0.0027212770000915043,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "bad-date",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Некорректная цена, валюта или дата\n",
+      "wall_s": 0.003848170999845024,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "bad-price",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Некорректная цена, валюта или дата\n",
+      "wall_s": 0.013793449001241243,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "bad-source-url",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Некорректная карточка или версия формата\n",
+      "wall_s": 0.00732501200036495,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "wrong-dimension",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: LOD 0: заявленные габариты не совпадают с измеренными\n",
+      "wall_s": 0.018628951998834964,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "wrong-pivot",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Pivot должен быть в центре основания измеренного объёма\n",
+      "wall_s": 0.006816543998866109,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "bad-lod-threshold",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: LOD пороги должны убывать до нуля\n",
+      "wall_s": 0.017208370998559985,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "missing-resource",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "No such file or directory (os error 2)\n",
+      "wall_s": 0.005771176001871936,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "symlink-resource",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Символические ссылки не поддерживаются\n",
+      "wall_s": 0.014547440001479117,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "oversize-resource",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Недопустимый файл\n",
+      "size": 33554433
+    },
+    {
+      "case": "glb-index-oob",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB несогласованные атрибуты/индексы\n",
+      "wall_s": 0.008538319998478983,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-nan-pos",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB не конечная позиция\n",
+      "wall_s": 0.006643667999014724,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-missing-normal",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB требует NORMAL\n",
+      "wall_s": 0.01364224499775446,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-missing-tangent",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB текстурированная сетка требует UV0, normal map требует TANGENT\n",
+      "wall_s": 0.008487483999488177,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-no-uv0",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB текстурированная сетка требует UV0, normal map требует TANGENT\n",
+      "wall_s": 0.006532204002724029,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-oversize-accessor",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB accessor вне буфера или несовместимое выравнивание\n",
+      "wall_s": 0.00378297399947769,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-view-oob",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB bufferView вне BIN\n",
+      "wall_s": 0.006553613999130903,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-cycle",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB цикл, повторный родитель или глубина\n",
+      "wall_s": 0.007599694999953499,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-required-extension",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB: не поддерживается extensionsUsed\n",
+      "wall_s": 0.0045897470008640084,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-external-buffer",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB: не поддерживается URI, расширения, sparse, morph, skin или camera\n",
+      "wall_s": 0.0041565159990568645,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-external-image",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB: не поддерживается URI, расширения, sparse, morph, skin или camera\n",
+      "wall_s": 0.004588095998769859,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-nontriangles",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB: не поддерживается только индексированные TRIANGLES, ≤64 primitives\n",
+      "wall_s": 0.018158384002163075,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-invalid-scale",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB вырожденная/неаффинная трансформация\n",
+      "wall_s": 0.004414127997733885,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-deep-node",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: GLB цикл, повторный родитель или глубина\n",
+      "wall_s": 0.006203764001838863,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "glb-truncated",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Неверный GLB или превышен размер\n",
+      "wall_s": 0.002555380000558216,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "ies-tilt-external",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: IES поддерживает только TILT=NONE\n",
+      "wall_s": 0.00478632500016829,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "ies-type-b",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: IES только фотометрия Type C\n",
+      "wall_s": 0.007328282998059876,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "ies-huge-count",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: IES неверный размер таблицы\n",
+      "wall_s": 0.004751160002342658,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "ies-nan",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: IES не конечное число\n",
+      "wall_s": 0.0051790109973808285,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "ies-nonmonotonic",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: IES углы, диапазоны, симметрия или candela вне поддерживаемого Type C\n",
+      "wall_s": 0.007010236997302854,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "ies-mismatched-seam",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: IES значения на 0 и 360° не совпадают\n",
+      "wall_s": 0.006113801999163115,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "ies-truncated",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: IES неполная таблица\n",
+      "wall_s": 0.005185353998967912,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "ies-extra-data",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: IES лишние значения\n",
+      "wall_s": 0.02263764000235824,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "png-oversize-header",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Заголовок текстуры: Image size exceeds limit\n",
+      "wall_s": 0.0050699140010692645,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "png-truncated",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Обрезанный PNG chunk\n",
+      "wall_s": 0.0034504249997553416,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "png-mime-mismatch",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Формат текстуры не соответствует MIME\n",
+      "wall_s": 0.003650281003501732,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "png-trailing-data",
+      "category": "negative pack",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Некорректное окончание PNG\n",
+      "wall_s": 0.005458319999888772,
+      "no_output": true,
+      "unchanged": true
+    },
+    {
+      "case": "lta-wrong-magic",
+      "category": "negative validate",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Неизвестный формат или превышен размер LTA\n",
+      "wall_s": 0.0032140229996002745
+    },
+    {
+      "case": "lta-truncated-header",
+      "category": "negative validate",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Обрезанный заголовок\n",
+      "wall_s": 0.014305600998341106
+    },
+    {
+      "case": "lta-manifest-length-overflow",
+      "category": "negative validate",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Неверная длина манифеста\n",
+      "wall_s": 0.0038560829998459667
+    },
+    {
+      "case": "lta-truncated-payload",
+      "category": "negative validate",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Обрезанные данные ресурса\n",
+      "wall_s": 0.0024157339976227377
+    },
+    {
+      "case": "lta-trailing-byte",
+      "category": "negative validate",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Лишние байты пакета\n",
+      "wall_s": 0.014994174001913052
+    },
+    {
+      "case": "lta-tampered-payload",
+      "category": "negative validate",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: SHA256 ресурса не совпадает\n",
+      "wall_s": 0.008778733001236105
+    },
+    {
+      "case": "lta-noncanonical-json",
+      "category": "negative validate",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Неканоническое представление манифеста\n",
+      "wall_s": 0.02148489100000006
+    },
+    {
+      "case": "lta-duplicate-key",
+      "category": "negative validate",
+      "status": "PASS",
+      "exit": 1,
+      "stderr": "Ассет: Манифест: duplicate field `schema` at line 1 column 20\n",
+      "wall_s": 0.004854825001530116
+    }
+  ],
+  "counts": {
+    "PASS": 72
+  },
+  "note": "Actual lta CLI, negative outcomes must fail cleanly (positive exit, no destination/source mutation); only own isolated sentinel used. Timing includes concurrent compile, not hardware/UI claim."
+}

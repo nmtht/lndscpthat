@@ -244,7 +244,7 @@ pub(super) fn update(
     q: Res<graphics::GraphicsSettings>,
     simulation: Res<atmosphere::Simulation>,
     garden: Res<planting::Garden>,
-    mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+    mut cam: Single<(&mut Transform, &mut Projection), (With<Camera3d>, Without<NonProjectCamera>)>,
     mut previous_hide: Local<Option<(bool, bool)>>,
     mut previous_wet: Local<Option<i32>>,
     mut values: Query<(&Readout, &mut Text), Without<Datum>>,

@@ -69,12 +69,32 @@ pub(super) fn home(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: V
             i == 0,
         );
     }
-    p.text(root, x, 330., w, 34., "Недавние проекты", 19., LIGHT);
+    p.button(
+        root,
+        x,
+        319.,
+        cw,
+        36.,
+        "Студия ассетов",
+        Action::AssetStudio(crate::spaces::visual::asset_studio::Edit::Open),
+        false,
+    );
+    p.button(
+        root,
+        x + cw + 16.,
+        319.,
+        cw,
+        36.,
+        "Открыть полный комплект…",
+        act(P::OpenBundle),
+        false,
+    );
+    p.text(root, x, 375., w, 34., "Недавние проекты", 19., LIGHT);
     if s.session.recents.is_empty() {
         p.text(
             root,
             x,
-            373.,
+            418.,
             w,
             52.,
             "Здесь появятся проекты после первого сохранения или открытия.",
@@ -82,9 +102,9 @@ pub(super) fn home(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: V
             MUTE,
         );
     }
-    let max = ((size.y - 414.) / 58.).floor().max(1.) as usize;
+    let max = ((size.y - 459.) / 58.).floor().max(1.) as usize;
     for (i, path) in s.session.recents.iter().take(max.min(8)).enumerate() {
-        let y = 365. + i as f32 * 58.;
+        let y = 410. + i as f32 * 58.;
         let row = p.panel(root, bounds(x, y, w, 50.), PANEL, true);
         p.text(
             row,
@@ -133,18 +153,12 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
     );
     p.cmd.entity(overlay).insert(GlobalZIndex(1000));
     let (w, h): (f32, f32) = match s.session.modal {
-        Modal::Menu => (
-            480.,
-            if e.doc.model.composition_view().is_none() {
-                470.
-            } else {
-                424.
-            },
-        ),
+        Modal::Menu => (520., 528.),
         Modal::Path { .. } => (720., 276.),
         Modal::Dirty(_) => (600., 246.),
         Modal::Migration { .. } => (740., 355.),
         Modal::Overwrite { .. } => (620., 246.),
+        Modal::BundleBusy { .. } => (620., 190.),
         Modal::None => unreachable!(),
     };
     let w = w.min(size.x - 40.);
@@ -156,26 +170,33 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
         Color::srgb(0.09, 0.09, 0.09),
         true,
     );
-    p.button(panel, w - 48., 10., 34., 32., "×", act(P::Cancel), false);
+    if !matches!(s.session.modal, Modal::BundleBusy { .. }) {
+        p.button(panel, w - 48., 10., 34., 32., "×", act(P::Cancel), false);
+    }
     match &s.session.modal {
         Modal::Menu => {
             p.text(panel, 22., 12., w - 90., 38., "Файл проекта", 23., LIGHT);
             let mut list = vec![
                 ("Новый проект", "Ctrl/⌘ N", P::New),
                 ("Открыть…", "Ctrl/⌘ O", P::Open),
+                ("Открыть полный комплект…", ".ltp", P::OpenBundle),
                 ("Сохранить", "Ctrl/⌘ S", P::Save),
                 ("Сохранить как…", "Ctrl/⌘ ⇧ S", P::SaveAs),
                 ("Перечитать с диска", "Текущий файл", P::Reload),
                 ("На главный экран", "Недавние проекты", P::Home),
                 ("Закрыть приложение", "", P::Close),
             ];
-            if e.doc.model.composition_view().is_none() {
+            if e.doc.model.asset_catalog_view().is_none() {
                 let label = if e.doc.model.geometry_v2_view().is_none() {
                     "Создать копию Geometry 2.0"
-                } else {
+                } else if e.doc.model.composition_view().is_none() {
                     "Создать копию Композиция 3D"
+                } else {
+                    "Создать копию Студия ассетов"
                 };
-                list.insert(4, (label, "Новый формат", P::Migrate));
+                list.insert(5, (label, "Новый формат", P::Migrate));
+            } else {
+                list.insert(5, ("Экспорт полного комплекта…", ".ltp", P::ExportBundle));
             }
             for (i, (name, shortcut, action)) in list.into_iter().enumerate() {
                 let y = 65. + i as f32 * 46.;
@@ -205,6 +226,7 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
             let next = match after {
                 crate::spaces::project_session::After::New => "созданием нового проекта",
                 crate::spaces::project_session::After::Open
+                | crate::spaces::project_session::After::OpenBundle
                 | crate::spaces::project_session::After::Recent(_) => "открытием другого проекта",
                 crate::spaces::project_session::After::Home => "выходом на главный экран",
                 crate::spaces::project_session::After::Reload => "перечитыванием с диска",
@@ -289,20 +311,24 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
             select_all,
             browsing,
         } => {
-            let opening = *purpose == Purpose::Open;
-            let migrating = *purpose == Purpose::Migrate;
+            let opening = matches!(*purpose, Purpose::Open | Purpose::BundleSource);
+            let exclusive = matches!(
+                *purpose,
+                Purpose::Migrate | Purpose::BundleExport | Purpose::BundleDestination
+            );
             p.text(
                 panel,
                 22.,
                 12.,
                 w - 90.,
                 38.,
-                if opening {
-                    "Открыть проект"
-                } else if migrating {
-                    "Сохранить новую копию проекта"
-                } else {
-                    "Сохранить проект как"
+                match purpose {
+                    Purpose::Open => "Открыть проект",
+                    Purpose::Migrate => "Сохранить новую копию проекта",
+                    Purpose::BundleSource => "Открыть полный комплект .ltp",
+                    Purpose::BundleDestination => "Восстановить в новый проект",
+                    Purpose::BundleExport => "Сохранить полный комплект .ltp",
+                    Purpose::Save(_) => "Сохранить проект как",
                 },
                 23.,
                 LIGHT,
@@ -315,7 +341,7 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 34.,
                 if *browsing {
                     "Открывается системное окно выбора файла…"
-                } else if migrating {
+                } else if exclusive {
                     "Укажите новый файл. Перезапись любого существующего файла запрещена."
                 } else {
                     "Выберите файл или введите полный путь вручную"
@@ -333,7 +359,11 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 p.block(input, 7., 7., w - 58., 39., Color::srgb(0.30, 0.30, 0.30));
             }
             let shown = if text.is_empty() {
-                "C:/Проекты/Участок.lndscp.json   или   /…/Участок.lndscp.json".to_owned()
+                if matches!(*purpose, Purpose::BundleSource | Purpose::BundleExport) {
+                    "C:/Проекты/Участок.ltp   или   /…/Участок.ltp".to_owned()
+                } else {
+                    "C:/Проекты/Участок.lndscp.json   или   /…/Участок.lndscp.json".to_owned()
+                }
             } else {
                 let n = ((w - 66.) / 7.5) as usize;
                 if text.chars().count() > n {
@@ -438,6 +468,29 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 "Заменить",
                 act(P::Overwrite),
                 true,
+            );
+        }
+        Modal::BundleBusy { label } => {
+            p.text(
+                panel,
+                22.,
+                20.,
+                w - 44.,
+                42.,
+                "Полный комплект проекта",
+                22.,
+                LIGHT,
+            );
+            p.text(panel, 22., 74., w - 44., 64., label.clone(), 16., LIGHT);
+            p.text(
+                panel,
+                22.,
+                144.,
+                w - 44.,
+                28.,
+                "Дождитесь проверки · исходный файл не заменяется",
+                13.,
+                MUTE,
             );
         }
         Modal::None => {}

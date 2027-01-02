@@ -230,19 +230,30 @@ fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
             detail_scene::verify_project_render.after(crate::grove::EnvironmentStage),
         );
     }
-    app.add_systems(Startup, (setup, detail_scene::setup))
-        .add_systems(
-            Update,
-            (
-                visual::input,
-                demo_tick,
-                detail_scene::resize_native,
-                detail_scene::update.before(crate::grove::EnvironmentStage),
-                visual_ui::draw,
-            )
-                .chain(),
+    app.add_systems(
+        Startup,
+        (
+            setup,
+            detail_scene::setup,
+            detail_scene::asset_runtime::setup,
+        ),
+    )
+    .add_systems(
+        Update,
+        (
+            visual::input,
+            demo_tick,
+            detail_scene::resize_native,
+            detail_scene::asset_runtime::sync,
+            detail_scene::update.before(crate::grove::EnvironmentStage),
+            detail_scene::asset_runtime::update_placed,
+            detail_scene::asset_runtime::update_preview,
+            visual_ui::draw,
+            detail_scene::asset_runtime::native_witness,
         )
-        .run()
+            .chain(),
+    )
+    .run()
 }
 #[derive(Resource)]
 struct Capture {

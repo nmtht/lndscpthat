@@ -80,7 +80,7 @@ pub(crate) fn install(app: &mut App, layer: usize, headless: bool) {
         );
 }
 
-fn viewport_active(camera: Query<&Camera, With<Camera3d>>) -> bool {
+fn viewport_active(camera: Query<&Camera, (With<Camera3d>, Without<NonProjectCamera>)>) -> bool {
     camera.iter().any(|c| c.is_active)
 }
 

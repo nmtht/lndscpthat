@@ -175,7 +175,7 @@ pub(super) fn apply(
     mut cmd: Commands,
     s: Res<GraphicsSettings>,
     weather: Res<Weather>,
-    camera: Single<Entity, With<Camera3d>>,
+    camera: Single<Entity, (With<Camera3d>, Without<NonProjectCamera>)>,
     sun: Single<Entity, With<DirectionalLight>>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
     mut ranges: Query<(Entity, &mut VisibilityRange)>,

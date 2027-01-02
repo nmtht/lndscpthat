@@ -1,0 +1,230 @@
+{
+  "status": "PASS",
+  "decoded": [
+    {
+      "case": "bench-v1-collision",
+      "status": "PASS",
+      "vertices": 360,
+      "triangles": 180,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 5.9604643443123e-10,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "Present",
+      "photometry_status": "NotApplicable"
+    },
+    {
+      "case": "bench-v1",
+      "status": "PASS",
+      "vertices": 360,
+      "triangles": 180,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 5.9604643443123e-10,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "Present",
+      "photometry_status": "NotApplicable"
+    },
+    {
+      "case": "bench-v2",
+      "status": "PASS",
+      "vertices": 360,
+      "triangles": 180,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 5.9604643443123e-10,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "Present",
+      "photometry_status": "NotApplicable"
+    },
+    {
+      "case": "bench-v3-priced",
+      "status": "PASS",
+      "vertices": 360,
+      "triangles": 180,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 5.9604643443123e-10,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "Present",
+      "photometry_status": "NotApplicable"
+    },
+    {
+      "case": "qa-lamp-feet",
+      "status": "PASS",
+      "vertices": 120,
+      "triangles": 60,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 7.450580596923828e-09,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "Present",
+      "photometry_status": "Present"
+    },
+    {
+      "case": "qa-lamp-no-ies",
+      "status": "PASS",
+      "vertices": 120,
+      "triangles": 60,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 7.450580596923828e-09,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "Present",
+      "photometry_status": "Missing"
+    },
+    {
+      "case": "qa-lamp",
+      "status": "PASS",
+      "vertices": 120,
+      "triangles": 60,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 7.450580596923828e-09,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "Present",
+      "photometry_status": "Present"
+    },
+    {
+      "case": "qa-material",
+      "status": "PASS",
+      "vertices": 0,
+      "triangles": 0,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 0.0,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "NotApplicable",
+      "photometry_status": "NotApplicable"
+    },
+    {
+      "case": "qa-metadata",
+      "status": "PASS",
+      "vertices": 0,
+      "triangles": 0,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 0.0,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "Missing",
+      "photometry_status": "NotApplicable"
+    },
+    {
+      "case": "qa-unknown-license",
+      "status": "PASS",
+      "vertices": 360,
+      "triangles": 180,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 5.9604643443123e-10,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "Present",
+      "photometry_status": "NotApplicable"
+    },
+    {
+      "case": "real-lantern",
+      "status": "PASS",
+      "vertices": 4145,
+      "triangles": 5394,
+      "source_degenerate_triangles": 1,
+      "max_errors": {
+        "positions_m": 9.93594170495271e-07,
+        "normals": 2.9795159339762733e-08,
+        "tangents": 5.6291099781446974e-08,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "Present",
+      "photometry_status": "Present"
+    },
+    {
+      "case": "real-paving",
+      "status": "PASS",
+      "vertices": 0,
+      "triangles": 0,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 0.0,
+        "normals": 0.0,
+        "tangents": 0.0,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 0.0
+      },
+      "model_status": "NotApplicable",
+      "photometry_status": "NotApplicable"
+    },
+    {
+      "case": "real-picnic",
+      "status": "PASS",
+      "vertices": 7040,
+      "triangles": 10210,
+      "source_degenerate_triangles": 0,
+      "max_errors": {
+        "positions_m": 5.960464477539063e-08,
+        "normals": 2.9798951084458736e-08,
+        "tangents": 5.7142129028520117e-08,
+        "uv": 0.0,
+        "jpeg_sample_lsb": 1.0
+      },
+      "model_status": "Present",
+      "photometry_status": "NotApplicable"
+    }
+  ],
+  "transactions": {
+    "status": "PASS",
+    "source_p3_sha256": "a2e592b9c7d99554d52f56fc23401caaa807d796f09b9faf87b9ac567c0ff74f",
+    "migrated_fields_exact": true,
+    "source_existing_records_exact": 121,
+    "original_paths_regions_compositions_exact": true,
+    "undo_redo_values_exact_except_next_id_highwater": true,
+    "native_manual_pose_dims_ids_and_price_exact": true,
+    "complete_bundle_sha256": "07be9cdd356523d3810bfc8f439df2796ee84b5f2f096501874f217d1bd4ca21",
+    "complete_dependencies": 5,
+    "clean_install_exact_closure": true,
+    "conflict_library_unchanged": true,
+    "small_bundle_sha256": "1481397fc48fff1ff53398c5383e90e5b4037ef4df30e27eb3ab001504548fe7",
+    "small_dependencies": 3,
+    "native_failure_assertions": "PASS metadata/outside/collision/wrong-class/stale/required conflict/missing/tampered/unknown license/conflicting restore",
+    "read_only": "PASS actual Unix permission"
+  }
+}

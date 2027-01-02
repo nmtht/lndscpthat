@@ -4,6 +4,11 @@ use crate::grove::{
     Environment, PlantPart, ProjectGround, ProjectLodPolicy, ProjectPlantModel, ProjectWetSurface,
 };
 mod asset_render;
+pub(in crate::spaces) mod asset_runtime;
+pub(in crate::spaces) use asset_runtime::{
+    AssetAvailability, AssetPreviewImage, AssetPreviewRequest, AssetPreviewState,
+    AssetPreviewStatus, AssetRuntime,
+};
 mod canonical;
 mod composition_preview;
 mod concept_render;
@@ -2209,6 +2214,11 @@ pub(super) fn update(
                     if let Some(base) = asset.base(preview, anchor, &terrain) {
                         Arc::make_mut(&mut cache.asset_bounds).insert(id, (asset.clone(), base));
                     }
+                    // P4 pinned resources have their own exact mesh lifecycle;
+                    // never fall through to a generic model when unavailable.
+                    if asset.pinned {
+                        continue;
+                    }
                     cache.asset_library.spawn(
                         &mut commands,
                         &mut meshes,
@@ -2982,9 +2992,10 @@ pub(super) fn verify_project_render(
     }
     for object in &expected {
         if let DetailObject::Asset(id, asset) = object {
-            let count = if asset
-                .base(asset.position, projection.anchor, &projection.terrain)
-                .is_some()
+            let count = if !asset.pinned
+                && asset
+                    .base(asset.position, projection.anchor, &projection.terrain)
+                    .is_some()
             {
                 asset_render::part_count(asset)
             } else {

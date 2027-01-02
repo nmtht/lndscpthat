@@ -18,6 +18,7 @@ pub(super) struct AssetObject {
     pub model_key: String,
     pub source: EntityId,
     pub proxy: bool,
+    pub pinned: bool,
 }
 impl AssetObject {
     pub fn corners(&self, position: Point2) -> [Point2; 4] {
@@ -83,6 +84,7 @@ pub(super) fn objects(project: &Project, concept: bool) -> BTreeMap<EntityId, As
                     model_key: asset.snapshot.model_key.clone(),
                     source: asset.source_concept,
                     proxy: false,
+                    pinned: project.pinned_asset(*id).is_some(),
                 },
                 Artifact::ConceptAsset { asset } if concept && !detailed.contains(id) => {
                     let profile = &project.asset_catalog(asset.catalog_id)?.profile;
@@ -93,6 +95,7 @@ pub(super) fn objects(project: &Project, concept: bool) -> BTreeMap<EntityId, As
                         model_key: profile.model_key.clone(),
                         source: *id,
                         proxy: true,
+                        pinned: false,
                     }
                 }
                 _ => return None,
@@ -322,6 +325,7 @@ mod tests {
             model_key: "generic/bench".into(),
             source: 1,
             proxy: false,
+            pinned: false,
         };
         let base = object
             .base(anchor, anchor, &TerrainFrame::default())

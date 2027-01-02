@@ -7,3 +7,9 @@
 # P3 immutable independent scenario and native QA evidence.
 /tests/p3/reference.json -text
 /tests/p3/evidence/** -text
+
+# P4 independently authored packages and exact portable project witness.
+/tests/p4/fixtures/** -text
+
+# P4 exact package and independent evidence bytes.
+/tests/p4/evidence/** -text

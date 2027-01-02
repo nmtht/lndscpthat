@@ -1,0 +1,17 @@
+test result: ok. 127 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.62s
+test result: ok. 103 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 18.23s
+=== ACTUAL bench-v1 ===
+P4 package 6c788e65240095022cb9a5fbe2e50a3d86c681715e9a63715583aa8dc8b5595a LOD 0: 1 actual meshes, 108 triangles, 3 texture channels; 100 shared placements exact
+P4 package 6c788e65240095022cb9a5fbe2e50a3d86c681715e9a63715583aa8dc8b5595a LOD 1: 1 actual meshes, 72 triangles, 3 texture channels; 100 shared placements exact
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 126 filtered out; finished in 0.02s
+=== ACTUAL qa-lamp ===
+P4 package d4d9f81c23c29a1179aae6601d9436cb9a2bc80501ba29759c0b6a7e22312105 LOD 0: 1 actual meshes, 60 triangles, 3 texture channels; 100 shared placements exact
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 126 filtered out; finished in 0.02s
+=== ACTUAL real-picnic ===
+P4 package 419ddcd77c9ffe143bc2e6290d5c77be450a0cb1621f8a952e7d9d0a0d72cb8d LOD 0: 2 actual meshes, 10210 triangles, 6 texture channels; 100 shared placements exact
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 126 filtered out; finished in 4.74s
+=== ACTUAL real-paving ===
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 126 filtered out; finished in 1.62s
+=== ACTUAL real-lantern ===
+P4 package 94d2bdc64033682f8d7c548eaeb9980fd059cc4c58a51a836ac1c13b96ffc3a7 LOD 0: 3 actual meshes, 5394 triangles, 4 texture channels; 100 shared placements exact
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 126 filtered out; finished in 8.20s

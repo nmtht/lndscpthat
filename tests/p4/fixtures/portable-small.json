@@ -1,0 +1,541 @@
+{
+  "schema_version": 18,
+  "units": "metre",
+  "crs": {
+    "kind": "local",
+    "name": "P4 small portable QA"
+  },
+  "frame": {
+    "origin": {
+      "x": 0.0,
+      "y": 0.0
+    }
+  },
+  "next_id": 10,
+  "entities": {},
+  "site": null,
+  "records": [
+    [
+      1,
+      {
+        "kind": "asset_catalog",
+        "entry": {
+          "revision": 1,
+          "profile": {
+            "category": "other",
+            "name": "Тестовая асимметричная скамейка",
+            "model_key": "package/6c788e65240095022cb9a5fbe2e50a3d86c681715e9a63715583aa8dc8b5595a",
+            "width_m": 1.7999999523162842,
+            "depth_m": 0.5,
+            "height_m": 0.8999999761581422,
+            "description": "Synthetic QA asset; not a real product.",
+            "specification": "Паспорт ассета сохранён отдельно. Не является подтверждением производителя.",
+            "license": "CC0-1.0",
+            "version": "1.0.0",
+            "asset_reference": "6c788e65240095022cb9a5fbe2e50a3d86c681715e9a63715583aa8dc8b5595a"
+          }
+        }
+      }
+    ],
+    [
+      2,
+      {
+        "kind": "concept_asset",
+        "asset": {
+          "catalog_id": 1,
+          "position": {
+            "x": 1.0,
+            "y": 2.0
+          },
+          "yaw_deg": 90.0,
+          "width_m": 1.7999999523162842,
+          "depth_m": 0.5
+        }
+      }
+    ],
+    [
+      3,
+      {
+        "kind": "detailed_asset",
+        "asset": {
+          "source_concept": 2,
+          "catalog_id": 9,
+          "catalog_revision": 1,
+          "snapshot": {
+            "category": "other",
+            "name": "Тестовая асимметричная скамейка",
+            "model_key": "package/e15dc090dc0699770bd61cf3bfd4f3dafeb3006d6fde2e6de68f3aef3dffb8ae",
+            "width_m": 2.0999999046325684,
+            "depth_m": 0.6499999761581421,
+            "height_m": 1.0,
+            "description": "Synthetic QA asset; not a real product.",
+            "specification": "Паспорт ассета сохранён отдельно. Не является подтверждением производителя.",
+            "license": "CC0-1.0",
+            "version": "2.0.0",
+            "asset_reference": "e15dc090dc0699770bd61cf3bfd4f3dafeb3006d6fde2e6de68f3aef3dffb8ae"
+          },
+          "position": {
+            "x": 1.0,
+            "y": 2.0
+          },
+          "yaw_deg": 90.0,
+          "width_m": 2.0,
+          "depth_m": 0.6,
+          "height_m": 0.95
+        }
+      }
+    ],
+    [
+      4,
+      {
+        "kind": "concept_asset",
+        "asset": {
+          "catalog_id": 1,
+          "position": {
+            "x": 4.0,
+            "y": 2.0
+          },
+          "yaw_deg": 0.0,
+          "width_m": 1.7999999523162842,
+          "depth_m": 0.5
+        }
+      }
+    ],
+    [
+      5,
+      {
+        "kind": "detailed_asset",
+        "asset": {
+          "source_concept": 4,
+          "catalog_id": 1,
+          "catalog_revision": 1,
+          "snapshot": {
+            "category": "other",
+            "name": "Тестовая асимметричная скамейка",
+            "model_key": "package/6c788e65240095022cb9a5fbe2e50a3d86c681715e9a63715583aa8dc8b5595a",
+            "width_m": 1.7999999523162842,
+            "depth_m": 0.5,
+            "height_m": 0.8999999761581422,
+            "description": "Synthetic QA asset; not a real product.",
+            "specification": "Паспорт ассета сохранён отдельно. Не является подтверждением производителя.",
+            "license": "CC0-1.0",
+            "version": "1.0.0",
+            "asset_reference": "6c788e65240095022cb9a5fbe2e50a3d86c681715e9a63715583aa8dc8b5595a"
+          },
+          "position": {
+            "x": 4.0,
+            "y": 2.0
+          },
+          "yaw_deg": 0.0,
+          "width_m": 1.7999999523162842,
+          "depth_m": 0.5,
+          "height_m": 0.8999999761581422
+        }
+      }
+    ],
+    [
+      6,
+      {
+        "kind": "asset_catalog",
+        "entry": {
+          "revision": 1,
+          "profile": {
+            "category": "lighting",
+            "name": "Тестовый светильник (синтетический профиль)",
+            "model_key": "package/d4d9f81c23c29a1179aae6601d9436cb9a2bc80501ba29759c0b6a7e22312105",
+            "width_m": 0.7099999934434891,
+            "depth_m": 0.3799999952316284,
+            "height_m": 2.7200000286102295,
+            "description": "Synthetic QA asset; not a real product.",
+            "specification": "Паспорт ассета сохранён отдельно. Не является подтверждением производителя.",
+            "license": "CC0-1.0",
+            "version": "1.0.0",
+            "asset_reference": "d4d9f81c23c29a1179aae6601d9436cb9a2bc80501ba29759c0b6a7e22312105"
+          }
+        }
+      }
+    ],
+    [
+      7,
+      {
+        "kind": "concept_asset",
+        "asset": {
+          "catalog_id": 6,
+          "position": {
+            "x": 8.0,
+            "y": 3.0
+          },
+          "yaw_deg": 90.0,
+          "width_m": 0.7099999934434891,
+          "depth_m": 0.3799999952316284
+        }
+      }
+    ],
+    [
+      8,
+      {
+        "kind": "detailed_asset",
+        "asset": {
+          "source_concept": 7,
+          "catalog_id": 6,
+          "catalog_revision": 1,
+          "snapshot": {
+            "category": "lighting",
+            "name": "Тестовый светильник (синтетический профиль)",
+            "model_key": "package/d4d9f81c23c29a1179aae6601d9436cb9a2bc80501ba29759c0b6a7e22312105",
+            "width_m": 0.7099999934434891,
+            "depth_m": 0.3799999952316284,
+            "height_m": 2.7200000286102295,
+            "description": "Synthetic QA asset; not a real product.",
+            "specification": "Паспорт ассета сохранён отдельно. Не является подтверждением производителя.",
+            "license": "CC0-1.0",
+            "version": "1.0.0",
+            "asset_reference": "d4d9f81c23c29a1179aae6601d9436cb9a2bc80501ba29759c0b6a7e22312105"
+          },
+          "position": {
+            "x": 8.0,
+            "y": 3.0
+          },
+          "yaw_deg": 90.0,
+          "width_m": 0.7099999934434891,
+          "depth_m": 0.3799999952316284,
+          "height_m": 2.7200000286102295
+        }
+      }
+    ],
+    [
+      9,
+      {
+        "kind": "asset_catalog",
+        "entry": {
+          "revision": 1,
+          "profile": {
+            "category": "other",
+            "name": "Тестовая асимметричная скамейка",
+            "model_key": "package/e15dc090dc0699770bd61cf3bfd4f3dafeb3006d6fde2e6de68f3aef3dffb8ae",
+            "width_m": 2.0999999046325684,
+            "depth_m": 0.6499999761581421,
+            "height_m": 1.0,
+            "description": "Synthetic QA asset; not a real product.",
+            "specification": "Паспорт ассета сохранён отдельно. Не является подтверждением производителя.",
+            "license": "CC0-1.0",
+            "version": "2.0.0",
+            "asset_reference": "e15dc090dc0699770bd61cf3bfd4f3dafeb3006d6fde2e6de68f3aef3dffb8ae"
+          }
+        }
+      }
+    ]
+  ],
+  "geometry_v2": {
+    "kernel_version": 1,
+    "paths": {},
+    "regions": {},
+    "network": {
+      "nodes": [],
+      "edges": [],
+      "faces": [],
+      "node_lineage": [],
+      "edge_lineage": [],
+      "face_lineage": []
+    },
+    "site_region": null,
+    "exclusions": [],
+    "counters": {
+      "next_segment": 1,
+      "next_node": 1,
+      "next_edge": 1,
+      "next_face": 1
+    },
+    "segment_lineage": [],
+    "modified_ids": []
+  },
+  "composition_v1": {
+    "next_id": 1,
+    "next_variant_id": 1,
+    "compositions": [],
+    "migration_receipt": null
+  },
+  "asset_catalog_v1": {
+    "versions": [
+      {
+        "identity": {
+          "asset_id": "qa-bench",
+          "variant_id": "default",
+          "version": {
+            "major": 1,
+            "minor": 0,
+            "patch": 0
+          },
+          "package_sha256": "6c788e65240095022cb9a5fbe2e50a3d86c681715e9a63715583aa8dc8b5595a"
+        },
+        "manifest": {
+          "schema": 1,
+          "asset_id": "qa-bench",
+          "variant_id": "default",
+          "version": {
+            "major": 1,
+            "minor": 0,
+            "patch": 0
+          },
+          "kind": "maf",
+          "name": "Тестовая асимметричная скамейка",
+          "description": "Synthetic QA asset; not a real product.",
+          "manufacturer": null,
+          "supplier": null,
+          "supplier_url": null,
+          "sku": null,
+          "source_url": null,
+          "license": {
+            "name": "CC0-1.0",
+            "author": "Independent synthetic QA",
+            "url": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "attribution": "Own mathematical fixture, CC0-1.0; no real manufacturer or product.",
+            "redistribution_permitted": true
+          },
+          "price": null,
+          "model": {
+            "dimensions_m": [
+              1.7999999523162842,
+              0.5,
+              0.8999999761581422
+            ],
+            "pivot_m": [
+              3.0,
+              0.14,
+              -2.0
+            ],
+            "lods": [
+              {
+                "resource": "models/bench-high.glb",
+                "min_screen_fraction": 0.15
+              },
+              {
+                "resource": "models/bench-low.glb",
+                "min_screen_fraction": 0.0
+              }
+            ],
+            "material_overrides": {}
+          },
+          "material": null,
+          "photometry": null,
+          "plant": null,
+          "resources": [
+            {
+              "name": "models/bench-high.glb",
+              "role": "model",
+              "sha256": "b966ab5f85e8b6be59b6d6b43c2631023a8706116434f7193e9d92061023a0fa",
+              "bytes": 12976
+            },
+            {
+              "name": "models/bench-low.glb",
+              "role": "model",
+              "sha256": "c85c93e19f6c40f98dfbe22d315a459a30585e3162f930d0fd541baa56806cf6",
+              "bytes": 9296
+            }
+          ]
+        },
+        "manifest_sha256": "3d159ea396efd87c21de55dc0c173c20ec52ebaec7ef3536d45a77d1755112da",
+        "proxy_catalog_id": 1
+      },
+      {
+        "identity": {
+          "asset_id": "qa-lamp",
+          "variant_id": "default",
+          "version": {
+            "major": 1,
+            "minor": 0,
+            "patch": 0
+          },
+          "package_sha256": "d4d9f81c23c29a1179aae6601d9436cb9a2bc80501ba29759c0b6a7e22312105"
+        },
+        "manifest": {
+          "schema": 1,
+          "asset_id": "qa-lamp",
+          "variant_id": "default",
+          "version": {
+            "major": 1,
+            "minor": 0,
+            "patch": 0
+          },
+          "kind": "lamp",
+          "name": "Тестовый светильник (синтетический профиль)",
+          "description": "Synthetic QA asset; not a real product.",
+          "manufacturer": null,
+          "supplier": null,
+          "supplier_url": null,
+          "sku": null,
+          "source_url": null,
+          "license": {
+            "name": "CC0-1.0",
+            "author": "Independent synthetic QA",
+            "url": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "attribution": "Own mathematical fixture, CC0-1.0; no real manufacturer or product.",
+            "redistribution_permitted": true
+          },
+          "price": null,
+          "model": {
+            "dimensions_m": [
+              0.7099999934434891,
+              0.3799999952316284,
+              2.7200000286102295
+            ],
+            "pivot_m": [
+              0.1249999925494194,
+              0.0,
+              0.0
+            ],
+            "lods": [
+              {
+                "resource": "models/lamp.glb",
+                "min_screen_fraction": 0.0
+              }
+            ],
+            "material_overrides": {}
+          },
+          "material": null,
+          "photometry": {
+            "resource": "light/asym.ies"
+          },
+          "plant": null,
+          "resources": [
+            {
+              "name": "light/asym.ies",
+              "role": "photometry",
+              "sha256": "043b713fe217977e3456281771106f2d04eae4ace9d91d7ad334ca709d0ede91",
+              "bytes": 240
+            },
+            {
+              "name": "models/lamp.glb",
+              "role": "model",
+              "sha256": "d1b1823043902cd0f1f1b4b7d4df0e75d45c79f0dea56f13f3109dc16280e1b6",
+              "bytes": 8032
+            }
+          ]
+        },
+        "manifest_sha256": "8db62a49cf19f67af433c91d188c4c66b3c082a60f713e0d8401b6f2b8c06225",
+        "proxy_catalog_id": 6
+      },
+      {
+        "identity": {
+          "asset_id": "qa-bench",
+          "variant_id": "default",
+          "version": {
+            "major": 2,
+            "minor": 0,
+            "patch": 0
+          },
+          "package_sha256": "e15dc090dc0699770bd61cf3bfd4f3dafeb3006d6fde2e6de68f3aef3dffb8ae"
+        },
+        "manifest": {
+          "schema": 1,
+          "asset_id": "qa-bench",
+          "variant_id": "default",
+          "version": {
+            "major": 2,
+            "minor": 0,
+            "patch": 0
+          },
+          "kind": "maf",
+          "name": "Тестовая асимметричная скамейка",
+          "description": "Synthetic QA asset; not a real product.",
+          "manufacturer": null,
+          "supplier": null,
+          "supplier_url": null,
+          "sku": null,
+          "source_url": null,
+          "license": {
+            "name": "CC0-1.0",
+            "author": "Independent synthetic QA",
+            "url": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "attribution": "Own mathematical fixture, CC0-1.0; no real manufacturer or product.",
+            "redistribution_permitted": true
+          },
+          "price": null,
+          "model": {
+            "dimensions_m": [
+              2.0999999046325684,
+              0.6499999761581421,
+              1.0
+            ],
+            "pivot_m": [
+              3.0,
+              0.14,
+              -2.0
+            ],
+            "lods": [
+              {
+                "resource": "models/bench-high.glb",
+                "min_screen_fraction": 0.15
+              },
+              {
+                "resource": "models/bench-low.glb",
+                "min_screen_fraction": 0.0
+              }
+            ],
+            "material_overrides": {}
+          },
+          "material": null,
+          "photometry": null,
+          "plant": null,
+          "resources": [
+            {
+              "name": "models/bench-high.glb",
+              "role": "model",
+              "sha256": "55f52814ef3209260691abac02cd7ebccfa8e279ba1e8571827d30665cdd35b1",
+              "bytes": 12976
+            },
+            {
+              "name": "models/bench-low.glb",
+              "role": "model",
+              "sha256": "cc1139a7dfb465e520c964e14d03bece504b1772fccff96343ad22725165cb6c",
+              "bytes": 9300
+            }
+          ]
+        },
+        "manifest_sha256": "f8741c28190156936d4e184892ab2f543fcdfd30fb5f947725c25fbe698c4924",
+        "proxy_catalog_id": 9
+      }
+    ],
+    "bindings": [
+      {
+        "object_id": 3,
+        "identity": {
+          "asset_id": "qa-bench",
+          "variant_id": "default",
+          "version": {
+            "major": 2,
+            "minor": 0,
+            "patch": 0
+          },
+          "package_sha256": "e15dc090dc0699770bd61cf3bfd4f3dafeb3006d6fde2e6de68f3aef3dffb8ae"
+        }
+      },
+      {
+        "object_id": 5,
+        "identity": {
+          "asset_id": "qa-bench",
+          "variant_id": "default",
+          "version": {
+            "major": 1,
+            "minor": 0,
+            "patch": 0
+          },
+          "package_sha256": "6c788e65240095022cb9a5fbe2e50a3d86c681715e9a63715583aa8dc8b5595a"
+        }
+      },
+      {
+        "object_id": 8,
+        "identity": {
+          "asset_id": "qa-lamp",
+          "variant_id": "default",
+          "version": {
+            "major": 1,
+            "minor": 0,
+            "patch": 0
+          },
+          "package_sha256": "d4d9f81c23c29a1179aae6601d9436cb9a2bc80501ba29759c0b6a7e22312105"
+        }
+      }
+    ]
+  }
+}

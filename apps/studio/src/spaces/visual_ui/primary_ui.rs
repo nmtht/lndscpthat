@@ -317,8 +317,12 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
                 tool("Выбор", Tool::Pick),
                 c(
                     "Библиотека",
-                    Action::Library(super::super::asset_editor::Edit::Open),
-                    s.library.open,
+                    if e.native {
+                        Action::AssetStudio(super::super::visual::asset_studio::Edit::Open)
+                    } else {
+                        Action::Library(super::super::asset_editor::Edit::Open)
+                    },
+                    s.asset_studio.open || s.library.open,
                 ),
                 c("Берёза", Action::DetailBirch, false).enabled(matches!(
                     source, Some(Artifact::Symbol { symbol }) if symbol.kind != ConceptKind::Shrub
@@ -595,7 +599,7 @@ pub(super) fn detail_inspector(p: &mut Painter, parent: Entity, w: f32) {
         ("Покрытия", "Назначьте покрытие на область"),
         ("Озеленение", "Выберите замысел растения"),
         ("МАФ", "Объекты из библиотеки"),
-        ("Освещение", "Проектный раздел · позже"),
+        ("Освещение", "Светильники из библиотеки · расчёт позже"),
         ("Автополив", "Проектный раздел · позже"),
     ];
     for (i, (name, hint)) in groups.into_iter().enumerate() {
@@ -608,7 +612,7 @@ pub(super) fn detail_inspector(p: &mut Painter, parent: Entity, w: f32) {
             22.,
             name,
             16.,
-            if i < 4 { LIGHT } else { MUTE },
+            if i < 5 { LIGHT } else { MUTE },
         );
         p.text(parent, 14., y + 23., w - 28., 23., hint, 12., MUTE);
     }
@@ -618,7 +622,7 @@ pub(super) fn detail_inspector(p: &mut Painter, parent: Entity, w: f32) {
         w,
         456.,
         "Открыть библиотеку",
-        Action::Library(super::super::asset_editor::Edit::Open),
+        Action::AssetStudio(super::super::visual::asset_studio::Edit::Open),
     );
 }
 

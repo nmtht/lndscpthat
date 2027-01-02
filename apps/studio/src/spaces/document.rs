@@ -27,8 +27,8 @@ impl Document {
             drafts: Default::default(),
         })
     }
-    /// Only the native editor creates Composition documents. Legacy diagnostic entry
-    /// points deliberately continue using the original schema.
+    /// Explicit previous-generation constructor retained for P3 regression tests.
+    #[cfg(test)]
     pub fn new_v3() -> Result<Self, String> {
         Ok(Self {
             model: Project::new_v3(
@@ -42,9 +42,24 @@ impl Document {
             drafts: Default::default(),
         })
     }
+    /// The native editor creates new P4 documents; legacy constructors and
+    /// opening an existing project retain their original wire schema.
+    pub fn new_v4() -> Result<Self, String> {
+        Ok(Self {
+            model: Project::new_v4(
+                Crs::Local {
+                    name: "Local metres".into(),
+                },
+                Point2::default(),
+            )
+            .map_err(|e| e.to_string())?,
+            active: Space::Vision,
+            drafts: Default::default(),
+        })
+    }
     pub fn open_native(path: &Path) -> Result<Self, String> {
         match std::fs::metadata(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::new_v3(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::new_v4(),
             Err(e) => Err(e.to_string()),
             Ok(_) => Self::open(path),
         }

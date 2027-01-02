@@ -110,7 +110,14 @@ pub(super) fn clouds(
     weather: Res<Weather>,
     quality: Res<graphics::GraphicsSettings>,
     simulation: Res<Simulation>,
-    camera: Single<(&Transform, &Exposure, &Projection), (With<Camera3d>, Without<CloudDome>)>,
+    camera: Single<
+        (&Transform, &Exposure, &Projection),
+        (
+            With<Camera3d>,
+            Without<NonProjectCamera>,
+            Without<CloudDome>,
+        ),
+    >,
     mut dome: Single<
         (
             &mut Transform,

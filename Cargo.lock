@@ -311,6 +311,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "asset-format"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "gltf",
+ "image",
+ "serde",
+ "serde_json",
+ "sha2",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4381,6 +4395,7 @@ name = "project"
 version = "0.1.0"
 dependencies = [
  "acadrust",
+ "asset-format",
  "base64 0.22.1",
  "geo",
  "geometry",
@@ -5047,6 +5062,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 name = "studio"
 version = "0.1.0"
 dependencies = [
+ "asset-format",
  "bevy",
  "documentation",
  "geometry",

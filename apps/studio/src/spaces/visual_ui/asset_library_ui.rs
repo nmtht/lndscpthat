@@ -763,14 +763,34 @@ pub(super) fn instance(
         );
         y += 41.;
     }
-    full_edit(
-        p,
-        parent,
-        w,
-        y,
-        "Открыть библиотеку МАФ",
-        Edit::Open,
-        s.library.open,
-    );
-    y + 44.
+    if m.pinned_asset(id).is_some() {
+        full(
+            p,
+            parent,
+            w,
+            y,
+            "Заменить из библиотеки",
+            Action::AssetStudio(visual::asset_studio::Edit::Open),
+        );
+        full(
+            p,
+            parent,
+            w,
+            y + 42.,
+            "Удалить детальный ассет",
+            Action::AssetStudio(visual::asset_studio::Edit::Remove(id)),
+        );
+        y + 88.
+    } else {
+        full_edit(
+            p,
+            parent,
+            w,
+            y,
+            "Открыть библиотеку МАФ",
+            Edit::Open,
+            s.library.open,
+        );
+        y + 44.
+    }
 }

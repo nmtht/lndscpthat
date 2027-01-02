@@ -1,4 +1,5 @@
 //! Versioned project model and reversible commands. Renderers consume revisions/deltas, not ECS state.
+pub mod asset_catalog;
 pub mod asset_library;
 pub mod catalog;
 pub mod composition;
@@ -43,7 +44,8 @@ pub use workflow::Artifact;
 pub const LEGACY_SCHEMA_MAX: u32 = 15;
 pub const GEOMETRY_SCHEMA: u32 = 16;
 pub const COMPOSITION_SCHEMA: u32 = 17;
-pub const SCHEMA_VERSION: u32 = COMPOSITION_SCHEMA;
+pub const ASSET_CATALOG_SCHEMA: u32 = 18;
+pub const SCHEMA_VERSION: u32 = ASSET_CATALOG_SCHEMA;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -93,6 +95,8 @@ pub struct ProjectFile {
     geometry_v2: Option<geometry_v2::GeometryV2>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     composition_v1: Option<composition::CompositionStateV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asset_catalog_v1: Option<asset_catalog::AssetCatalogStateV1>,
 }
 fn unique_entities<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -125,6 +129,7 @@ pub enum ProjectError {
     InvalidSite(String),
     GeometryV2(String),
     Composition(String),
+    AssetCatalog(String),
     UnsupportedVersion(u32),
     Missing(EntityId),
     IdExhausted,
@@ -133,7 +138,10 @@ pub enum ProjectError {
 }
 impl fmt::Display for ProjectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Self::GeometryV2(message) | Self::Composition(message) = self {
+        if let Self::GeometryV2(message)
+        | Self::Composition(message)
+        | Self::AssetCatalog(message) = self
+        {
             return f.write_str(message);
         }
         write!(f, "{self:?}")
@@ -185,6 +193,10 @@ enum Edit {
         id: EntityId,
     },
     Batch(Vec<Edit>),
+    AssetPackageState {
+        before: Box<asset_catalog::AssetCatalogPatch>,
+        after: Box<asset_catalog::AssetCatalogPatch>,
+    },
     DesignGraph {
         before: Box<design_graph::GraphPatch>,
         after: Box<design_graph::GraphPatch>,
@@ -194,6 +206,7 @@ enum Edit {
         after: LocalFrame,
     },
     Record(EntityId, Box<Artifact>),
+    RecordRemove(EntityId, Box<Artifact>),
     EntityRecord {
         geometry_id: EntityId,
         geometry: Entity,
@@ -256,6 +269,7 @@ impl Project {
             design_graph: design_graph::DesignGraph::default(),
             geometry_v2: None,
             composition_v1: None,
+            asset_catalog_v1: None,
         };
         Self::from_file(file)
     }
@@ -370,7 +384,8 @@ impl Project {
         }
         let mut file: ProjectFile = serde_json::from_str(s)?;
         if (file.schema_version >= GEOMETRY_SCHEMA) != file.geometry_v2.is_some()
-            || (file.schema_version == COMPOSITION_SCHEMA) != file.composition_v1.is_some()
+            || (file.schema_version >= COMPOSITION_SCHEMA) != file.composition_v1.is_some()
+            || (file.schema_version == ASSET_CATALOG_SCHEMA) != file.asset_catalog_v1.is_some()
         {
             return Err(ProjectError::InvalidMetadata);
         }
@@ -434,6 +449,21 @@ impl Project {
                     id: *id,
                     entity: self.get(*id).cloned(),
                     site_changed: true,
+                }
+            }
+            Edit::AssetPackageState { before, after } => {
+                (if forward { after } else { before }).apply(
+                    self.file
+                        .asset_catalog_v1
+                        .as_mut()
+                        .expect("package history state"),
+                );
+                self.file.sync_schema();
+                Delta {
+                    revision: rev,
+                    id: 0,
+                    entity: None,
+                    site_changed: false,
                 }
             }
             Edit::Batch(edits) => {
@@ -514,6 +544,26 @@ impl Project {
                     site_changed: false,
                 }
             }
+            Edit::RecordRemove(id, item) => {
+                let index = self.file.records.binary_search_by_key(id, |r| r.0);
+                if forward {
+                    self.file
+                        .records
+                        .remove(index.expect("valid record removal"));
+                } else {
+                    self.file.records.insert(
+                        index.expect_err("valid record restore"),
+                        (*id, item.as_ref().clone()),
+                    );
+                }
+                self.file.sync_schema();
+                Delta {
+                    revision: rev,
+                    id: *id,
+                    entity: None,
+                    site_changed: false,
+                }
+            }
             Edit::RecordReplace { id, before, after } => {
                 let index = self
                     .file
@@ -581,6 +631,7 @@ impl Project {
         }
     }
     pub fn execute(&mut self, cmd: Command) -> Result<Delta, ProjectError> {
+        self.guard_package_legacy_command(&cmd)?;
         if let Command::Delete(id) = &cmd
             && self
                 .file

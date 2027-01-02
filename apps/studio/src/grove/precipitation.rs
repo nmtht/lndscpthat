@@ -293,7 +293,15 @@ pub(super) fn update(
     quality: Res<graphics::GraphicsSettings>,
     simulation: Res<atmosphere::Simulation>,
     fx: Res<RainFx>,
-    camera: Single<&Transform, (With<Camera3d>, Without<RainField>, Without<Ripple>)>,
+    camera: Single<
+        &Transform,
+        (
+            With<Camera3d>,
+            Without<NonProjectCamera>,
+            Without<RainField>,
+            Without<Ripple>,
+        ),
+    >,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut precipitation: Query<
         (&RainField, &mut Transform, &mut Visibility),

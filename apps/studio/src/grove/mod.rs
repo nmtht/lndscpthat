@@ -434,6 +434,11 @@ struct SkyState {
     applied: Option<(i32, i32, i32)>,
     pending: Option<((i32, i32, i32), f64)>,
 }
+/// Asset Studio's independent preview camera must never be captured by
+/// project weather/quality/navigation systems expecting one Camera3d.
+#[derive(Component)]
+pub(crate) struct NonProjectCamera;
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn lighting(
     mut commands: Commands,
@@ -449,7 +454,7 @@ fn lighting(
             Option<&mut GeneratedEnvironmentMapLight>,
             &mut Exposure,
         ),
-        With<Camera3d>,
+        (With<Camera3d>, Without<NonProjectCamera>),
     >,
     mut sky_state: Local<SkyState>,
     mut sun: Single<(&mut DirectionalLight, &mut Transform)>,
@@ -618,7 +623,10 @@ fn capture(
              mut state: ResMut<CaptureState>,
              mut w: ResMut<Weather>,
              mut graphics: ResMut<graphics::GraphicsSettings>,
-             mut taa: Query<&mut bevy::anti_alias::taa::TemporalAntiAliasing, With<Camera3d>>,
+             mut taa: Query<
+                &mut bevy::anti_alias::taa::TemporalAntiAliasing,
+                (With<Camera3d>, Without<NonProjectCamera>),
+            >,
              mut exit: MessageWriter<AppExit>| {
                 if state.stage + 1 == config.stages.len() {
                     exit.write(AppExit::Success);

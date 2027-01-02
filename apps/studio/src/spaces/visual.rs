@@ -19,6 +19,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent},
 };
 use geometry::{Point2, Shape, Similarity2};
+#[path = "asset_studio.rs"]
+pub(in crate::spaces) mod asset_studio;
 #[path = "composition_author.rs"]
 pub(super) mod composition_author;
 #[path = "geometry_author.rs"]
@@ -68,6 +70,7 @@ pub(super) enum TextKind {
     ZoneName(EntityId),
     ZoneDescription(EntityId),
     LibrarySearch,
+    AssetStudio(asset_studio::Field),
     AssetField(EntityId, asset_editor::Field),
     AssetInstanceSize(EntityId, u8),
     ContourCoordinate(Selection, Grip, u64),
@@ -192,6 +195,7 @@ pub(super) struct State {
     pub detail_preview_world: Option<(EntityId, Point2)>,
     pub catalog: catalog_editor::State,
     pub library: asset_editor::State,
+    pub asset_studio: asset_studio::State,
     pub design: graph_editor::State,
     pub guided: guided_editor::State,
     pub vision: super::vision_media::State,
@@ -257,6 +261,7 @@ impl Default for State {
             detail_preview_world: None,
             catalog: catalog_editor::State::default(),
             library: Default::default(),
+            asset_studio: Default::default(),
             design: graph_editor::State::default(),
             guided: Default::default(),
             vision: Default::default(),
@@ -394,6 +399,7 @@ pub(super) enum Action {
     EditPlantText(u8),
     Catalog(CatalogEdit),
     Library(asset_editor::Edit),
+    AssetStudio(asset_studio::Edit),
     DesignGraph(DesignEdit),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,6 +502,31 @@ impl State {
     }
     pub fn view(&self, space: Space) -> View {
         self.views[space as usize]
+    }
+    pub(in crate::spaces) fn asset_library_root(&self) -> Option<&std::path::Path> {
+        self.asset_studio.root.as_deref()
+    }
+    pub(in crate::spaces) fn set_asset_library_root(&mut self, path: std::path::PathBuf) {
+        self.asset_studio.root = Some(path);
+        self.asset_library_changed();
+    }
+    pub(in crate::spaces) fn asset_library_generation(&self) -> u64 {
+        self.asset_studio.generation
+    }
+    pub(in crate::spaces) fn asset_library_changed(&mut self) {
+        self.asset_studio.invalidate_library();
+    }
+    pub(in crate::spaces) fn asset_preview_request(
+        &self,
+        epoch: u64,
+    ) -> Option<super::detail_scene::AssetPreviewRequest> {
+        self.asset_studio.preview(epoch)
+    }
+    pub(in crate::spaces) fn asset_studio_operation_active(&self) -> bool {
+        self.asset_studio.active()
+    }
+    pub(in crate::spaces) fn cancel_asset_studio(&mut self) {
+        self.asset_studio.cancel();
     }
     pub(super) fn geometry_operation_active(&self) -> bool {
         self.author.active()
@@ -1049,6 +1080,7 @@ impl State {
                 Some(Artifact::Sheet { title, .. }) => title.clone(),
                 _ => return,
             },
+            TextKind::AssetStudio(field) => self.asset_studio.value(field),
             TextKind::LibrarySearch
             | TextKind::AssetField(..)
             | TextKind::AssetInstanceSize(..) => {
@@ -1184,6 +1216,7 @@ impl State {
                     | TextKind::ContourCoordinate(..)
                     | TextKind::Geometry(..)
                     | TextKind::Composition(..)
+                    | TextKind::AssetStudio(..)
             ),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
@@ -1203,6 +1236,11 @@ impl State {
             .clone()
             .ok_or("Поле редактирования не открыто")?;
         let value = edit.buffer.trim().to_owned();
+        if let TextKind::AssetStudio(field) = edit.kind {
+            self.asset_studio.write(field, value)?;
+            self.editing = None;
+            return Ok(());
+        }
         if let TextKind::Composition(field) = edit.kind {
             composition_author::text(self, e, field, &value)?;
             self.editing = None;
@@ -1472,7 +1510,8 @@ impl State {
             | TextKind::ZoneDescription(_)
             | TextKind::ContourCoordinate(..)
             | TextKind::Geometry(..)
-            | TextKind::Composition(..) => {
+            | TextKind::Composition(..)
+            | TextKind::AssetStudio(..) => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -2866,12 +2905,42 @@ impl State {
     }
     pub fn action(&mut self, e: &mut Editor, a: Action, size: Vec2) {
         if let Err(err) = self.apply(e, a, size) {
+            if self.asset_studio.open && matches!(a, Action::AssetStudio(_) | Action::ApplyText) {
+                self.asset_studio.message = err.clone();
+            }
             e.status = err;
         }
     }
     pub(super) fn apply(&mut self, e: &mut Editor, a: Action, size: Vec2) -> Result<(), String> {
         if let Action::Project(action) = a {
             return super::project_session::dispatch(e, self, action);
+        }
+        if let Action::AssetStudio(edit) = a {
+            if !matches!(self.session.modal, super::project_session::Modal::None) {
+                return Ok(());
+            }
+            if self.editing.is_some() {
+                return Err("Сначала примените или отмените ввод".into());
+            }
+            return asset_studio::dispatch(e, self, edit);
+        }
+        if self.asset_studio.armed
+            && !matches!(
+                a,
+                Action::DetailView(_) | Action::Fit | Action::ToggleInspector
+            )
+        {
+            return Err("Выберите место размещения или нажмите Esc".into());
+        }
+        if self.asset_studio.open {
+            return match a {
+                Action::ApplyText => self.apply_text(e),
+                Action::CancelText => {
+                    self.editing = None;
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
         }
         if e.native && self.session.blocks_scene() {
             return Ok(());
@@ -3010,6 +3079,7 @@ impl State {
         }
         match a {
             Action::Project(_)
+            | Action::AssetStudio(_)
             | Action::PaletteOpen
             | Action::PaletteClose
             | Action::PaletteChoose(_) => unreachable!(),
@@ -5047,7 +5117,7 @@ impl State {
         text: Option<&str>,
         size: Vec2,
     ) {
-        if e.native && self.session.blocks_scene() {
+        if e.native && self.session.blocks_scene() && !self.asset_studio.open {
             use super::project_session::Action as P;
             if key == KeyCode::Escape {
                 self.action(e, Action::Project(P::Cancel), size);
@@ -5064,7 +5134,7 @@ impl State {
             }
             return;
         }
-        if ctrl && key == KeyCode::KeyK {
+        if ctrl && key == KeyCode::KeyK && !self.asset_studio.open {
             self.action(e, Action::PaletteOpen, size);
             return;
         }
@@ -5162,6 +5232,20 @@ impl State {
                         .take(8192usize.saturating_sub(edit.buffer.len())),
                 );
             }
+            return;
+        }
+        if self.asset_studio.open {
+            if key == KeyCode::Escape {
+                self.action(e, Action::AssetStudio(asset_studio::Edit::Close), size);
+            }
+            return;
+        }
+        if self.asset_studio.armed && key == KeyCode::Escape {
+            self.action(
+                e,
+                Action::AssetStudio(asset_studio::Edit::CancelPlacement),
+                size,
+            );
             return;
         }
         if ctrl && key == KeyCode::Period {
@@ -5633,6 +5717,7 @@ pub(super) struct PointerState {
     project_worker: super::project_session::Worker,
     guided_worker: guided_editor::Worker,
     composition_worker: composition_author::Worker,
+    asset_worker: asset_studio::Worker,
     vision_worker: super::vision_media::Worker,
     scene_fly: bool,
     scene_pan: bool,
@@ -5752,6 +5837,8 @@ pub(super) fn input(
     mut events: MessageReader<WindowEvent>,
     actions: Query<ActionHit<'_>>,
     projection: Res<DetailProjection>,
+    asset_preview: Res<super::detail_scene::AssetPreviewStatus>,
+    asset_runtime: Res<super::detail_scene::AssetRuntime>,
     mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
     mut pointer: Local<PointerState>,
     mut exit: MessageWriter<AppExit>,
@@ -5763,6 +5850,70 @@ pub(super) fn input(
         | pointer.vision_worker.poll(&mut e, &mut state);
     pointer.source_worker.poll(&mut e, &mut state);
     let composition_changed = pointer.composition_worker.poll(&mut e, &mut state);
+    let asset_changed = pointer.asset_worker.poll(&mut e, &mut state);
+    let exact_asset = state
+        .asset_studio
+        .candidate
+        .as_ref()
+        .is_some_and(|p| p.0.identity().package_sha256 == asset_preview.package_sha256)
+        && asset_preview.serial == state.asset_studio.serial
+        && asset_preview.load_epoch == e.load_epoch;
+    let asset_ready = (exact_asset
+        && asset_preview.state == super::detail_scene::AssetPreviewState::Ready)
+        .then_some(asset_preview.serial);
+    let asset_details = if exact_asset {
+        match asset_preview.state {
+            super::detail_scene::AssetPreviewState::Ready => format!(
+                "{} мешей · {} треугольников · {} текстур{}{}",
+                asset_preview.mesh_count,
+                asset_preview.triangle_count,
+                asset_preview.texture_count,
+                if asset_preview.ies_available {
+                    " · IES"
+                } else {
+                    ""
+                },
+                asset_preview
+                    .measured_bounds_m
+                    .map(|[lo, hi]| format!(
+                        " · измерено {:.3}×{:.3}×{:.3} м",
+                        hi[0] - lo[0],
+                        hi[2] - lo[2],
+                        hi[1] - lo[1]
+                    ))
+                    .unwrap_or_default()
+            ),
+            super::detail_scene::AssetPreviewState::Failed => asset_preview
+                .error
+                .clone()
+                .unwrap_or_else(|| "Предпросмотр не доступен".into()),
+            _ => "Подготовка 3D…".into(),
+        }
+    } else {
+        String::new()
+    };
+    if state.asset_studio.ready_serial != asset_ready {
+        state.asset_studio.ready_serial = asset_ready;
+    }
+    if state.asset_studio.preview_details != asset_details {
+        state.asset_studio.preview_details = asset_details;
+    }
+    let instance_status = state
+        .choice_record(Space::Detail)
+        .and_then(|id| e.doc.model.pinned_asset(id).map(|p| (id, p)))
+        .map_or_else(String::new, |(id, p)| {
+            use super::detail_scene::AssetAvailability as S;
+            match asset_runtime.availability(id, &p.identity.package_sha256) {
+                S::Pending => "Проверка точной версии…".into(),
+                S::Ready => "Точная версия пакета проверена".into(),
+                S::Missing => "Пакет отсутствует · только диагностический контур".into(),
+                S::Invalid(reason) => format!("Пакет не прошёл проверку: {reason}"),
+                S::Unsupported(reason) => format!("Ресурс не поддержан: {reason}"),
+            }
+        });
+    if state.asset_studio.instance_status != instance_status {
+        state.asset_studio.instance_status = instance_status;
+    }
     let visible = state
         .preview_candidate(e.load_epoch, e.doc.model.revision())
         .map(|(id, _)| id);
@@ -5785,7 +5936,7 @@ pub(super) fn input(
     };
     let window_size = Vec2::new(w.width(), w.height());
     let (layout, mut stale_actions) = sync_layout(&mut state, &mut pointer, window_size);
-    stale_actions |= project_changed || composition_changed;
+    stale_actions |= project_changed || composition_changed || asset_changed;
     sync_inspector(&mut state, &e, &mut pointer);
     let space = e.doc.active;
     let canvas_size = layout.canvas.size();
@@ -5827,6 +5978,7 @@ pub(super) fn input(
                         && state.scene_visible(e.doc.active)
                         && !state.session.blocks_scene()
                         && !state.palette.open
+                        && !state.asset_studio.open
                         && state.editing.is_none()
                     {
                         // X11 and other backends may synthesize a fresh-looking
@@ -5838,6 +5990,7 @@ pub(super) fn input(
                         && state.scene_visible(e.doc.active)
                         && !state.session.blocks_scene()
                         && !state.palette.open
+                        && !state.asset_studio.open
                         && state.editing.is_none()
                         && pointer.scene_drag.is_none()
                         && !pointer.mods[..4].iter().any(|b| *b)
@@ -5934,6 +6087,7 @@ pub(super) fn input(
                     && state.scene_visible(e.doc.active)
                     && !state.session.blocks_scene()
                     && !state.palette.open
+                    && !state.asset_studio.open
                     && state.editing.is_none() =>
             {
                 state.engage_camera(&projection);
@@ -5942,7 +6096,11 @@ pub(super) fn input(
             WindowEvent::CursorMoved(ev) => {
                 let prev = pointer.cursor.replace(ev.position);
                 let local = ev.position - layout.canvas.min;
-                if state.session.blocks_scene() || state.palette.open || state.editing.is_some() {
+                if state.session.blocks_scene()
+                    || state.palette.open
+                    || state.asset_studio.open
+                    || state.editing.is_some()
+                {
                     continue;
                 }
                 if e.doc.active == Space::Concept && state.design.open && !state.design.plan {
@@ -5986,6 +6144,9 @@ pub(super) fn input(
                     continue;
                 }
                 if state.scene_visible(e.doc.active) {
+                    if state.asset_studio.armed && !pointer.scene_pan && !pointer.scene_fly {
+                        state.cursor = viewport.contains(local).then_some(local);
+                    }
                     if let Some(drag) = &pointer.scene_drag {
                         if state.author.drag.is_some() {
                             let delta = drag.delta(local, viewport, e.doc.model.revision());
@@ -6066,6 +6227,30 @@ pub(super) fn input(
                     continue;
                 };
                 let local = cursor - layout.canvas.min;
+                if state.asset_studio.open {
+                    pointer.pan = false;
+                    pointer.canvas_press = false;
+                    pointer.scene_drag = None;
+                    stop_camera_input(&mut pointer);
+                    if !stale_actions && ev.button == MouseButton::Left && ev.state.is_pressed() {
+                        let physical = cursor * w.scale_factor();
+                        if let Some((a, _, _, _, _)) = actions
+                            .iter()
+                            .filter(|(a, n, t, clip, _)| {
+                                (matches!(**a, Action::AssetStudio(_)) && state.editing.is_none()
+                                    || matches!(**a, Action::ApplyText | Action::CancelText)
+                                        && state.editing.is_some())
+                                    && n.contains_point(**t, physical)
+                                    && clip.is_none_or(|c| c.contains_point(physical))
+                            })
+                            .max_by_key(|(_, _, _, _, stack)| stack.map_or(0, |s| s.0))
+                        {
+                            state.action(&mut e, *a, size);
+                            stale_actions = true;
+                        }
+                    }
+                    continue;
+                }
                 if e.native && state.session.blocks_scene() {
                     pointer.pan = false;
                     pointer.canvas_press = false;
@@ -6075,7 +6260,7 @@ pub(super) fn input(
                         if let Some((a, _, _, _, _)) = actions
                             .iter()
                             .filter(|(a, n, t, clip, _)| {
-                                matches!(**a, Action::Project(action) if state.session.accepts(action))
+                                (matches!(**a, Action::Project(action) if state.session.accepts(action)) || matches!(**a, Action::AssetStudio(asset_studio::Edit::Open))&&state.session.home&&matches!(state.session.modal,super::project_session::Modal::None))
                                     && n.contains_point(**t, physical)
                                     && clip.is_none_or(|c| c.contains_point(physical))
                             })
@@ -6207,6 +6392,7 @@ pub(super) fn input(
                                     | Action::VisionSources(_)
                                     | Action::VisionAlbum(_)
                                     | Action::Tab(_)
+                                    | Action::AssetStudio(_)
                             )
                         {
                             stale_actions = true;
@@ -6256,6 +6442,18 @@ pub(super) fn input(
                         pointer.scene_drag = None;
                         state.detail_preview_world = None;
                         if let Some(uv) = detail_uv(viewport, local) {
+                            if state.asset_studio.armed {
+                                if let Some(world) = projection.ground(uv) {
+                                    if let Err(err) = asset_studio::place(&mut e, &mut state, world)
+                                    {
+                                        e.status = err;
+                                    }
+                                } else {
+                                    e.status =
+                                        "Выберите точку на фактической поверхности участка".into();
+                                }
+                                continue;
+                            }
                             if state.composition.open {
                                 let candidates =
                                     projection.pick_candidates(uv, &e.doc.model, state.detail_age);
@@ -6598,6 +6796,16 @@ pub(super) fn input(
                 }
             }
             WindowEvent::MouseWheel(ev) => {
+                if state.asset_studio.open {
+                    if ev.y.is_finite() && ev.y != 0. {
+                        state.asset_studio.list_offset = if ev.y > 0. {
+                            state.asset_studio.list_offset.saturating_sub(1)
+                        } else {
+                            state.asset_studio.list_offset.saturating_add(1)
+                        };
+                    }
+                    continue;
+                }
                 if e.native && state.session.blocks_scene() {
                     continue;
                 }
@@ -6696,6 +6904,7 @@ pub(super) fn input(
                 ..
             }) if !state.session.blocks_scene()
                 && !state.palette.open
+                && !state.asset_studio.open
                 && !stale_actions
                 && e.doc.active == Space::Vision
                 && state.source.open
@@ -6763,6 +6972,7 @@ pub(super) fn input(
         && state.scene_visible(e.doc.active)
         && !state.session.blocks_scene()
         && !state.palette.open
+        && !state.asset_studio.open
         && state.editing.is_none()
         && pointer.scene_drag.is_none();
     if !navigating {

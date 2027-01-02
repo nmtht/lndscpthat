@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+asset-format = { path = "../asset-format" }
 geometry = { path = "../geometry" }
 geo = { version = "=0.32.0", default-features = false }
 spatial = { path = "../spatial" }

@@ -1,5 +1,6 @@
 //! Native graphical workspace presentation. The primary editor shares a scene; legacy demos retain their layout.
 mod asset_library_ui;
+mod asset_studio_ui;
 mod catalog_ui;
 mod composition_ui;
 mod design_graph_ui;
@@ -2296,6 +2297,7 @@ fn vision_inspector(
             TextKind::ZoneName(_) => "Название функциональной зоны",
             TextKind::ZoneDescription(_) => "Описание назначения",
             TextKind::LibrarySearch => "Поиск в библиотеке",
+            TextKind::AssetStudio(field) => field.label(),
             TextKind::AssetField(_, field) => field.label(),
             TextKind::AssetInstanceSize(_, _) => "Размер экземпляра (м, см, мм)",
         };
@@ -3194,7 +3196,11 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
             "Каталог"
         },
         if e.native {
-            Action::Library(super::asset_editor::Edit::Open)
+            if space == Space::Detail {
+                Action::AssetStudio(visual::asset_studio::Edit::Open)
+            } else {
+                Action::Library(super::asset_editor::Edit::Open)
+            }
         } else {
             Action::Catalog(super::catalog_editor::Edit::Open(catalog_ui::default_kind(
                 e, s,
@@ -3210,7 +3216,41 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
         )
     {
         p.text(parent, 14., 12., w - 112., 30., "МАФ", 20., LIGHT);
-        asset_library_ui::instance(p, parent, e, s, w, 50., id);
+        if let Some(pin) = m.pinned_asset(id) {
+            p.text(
+                parent,
+                14.,
+                50.,
+                w - 28.,
+                24.,
+                format!("{} · v{}", pin.manifest.name, pin.identity.version),
+                14.,
+                LIGHT,
+            );
+            p.text(
+                parent,
+                14.,
+                75.,
+                w - 28.,
+                25.,
+                format!("SHA256 {}…", &pin.identity.package_sha256[..12]),
+                12.,
+                MUTE,
+            );
+            p.text(
+                parent,
+                14.,
+                101.,
+                w - 28.,
+                42.,
+                s.asset_studio.instance_status.clone(),
+                12.,
+                LIGHT,
+            );
+            asset_library_ui::instance(p, parent, e, s, w, 145., id);
+        } else {
+            asset_library_ui::instance(p, parent, e, s, w, 50., id);
+        }
         return;
     }
 
@@ -4881,7 +4921,11 @@ fn scene_overlay_key(
     layout: Layout,
     memo: &mut SceneMemo,
 ) -> Option<SceneOverlayKey> {
-    if !s.scene_visible(e.doc.active) || s.session.blocks_scene() || s.palette.open {
+    if !s.scene_visible(e.doc.active)
+        || s.session.blocks_scene()
+        || s.palette.open
+        || s.asset_studio.open
+    {
         return None;
     }
     let viewport = visual::scene_rect(s, layout.canvas.size());
@@ -4911,6 +4955,61 @@ fn scene_overlay_key(
         invalid: false,
         error: None,
     };
+    if s.asset_studio.armed {
+        key.grips.clear();
+        let cursor = s.cursor.filter(|at| viewport.contains(*at))?;
+        let center = projection.ground((cursor - viewport.min) / viewport.size())?;
+        let [w, d, h] = s
+            .asset_studio
+            .candidate
+            .as_ref()?
+            .0
+            .manifest()
+            .model
+            .as_ref()?
+            .dimensions_m;
+        let corners = [
+            (-w / 2., -d / 2.),
+            (w / 2., -d / 2.),
+            (w / 2., d / 2.),
+            (-w / 2., d / 2.),
+        ]
+        .map(|(x, y)| center.offset(x, y));
+        let z = projection
+            .tin()
+            .and_then(|tin| tin.sample(center))
+            .map_or(0., |sample| sample.elevation);
+        let screen = |at: geometry::Point2, height: f64| {
+            let base = projection
+                .tin()
+                .and_then(|tin| tin.sample(at))
+                .map_or(z, |sample| sample.elevation);
+            projection
+                .project(at, (z - base + height) as f32)
+                .map(|uv| uv * viewport.size())
+        };
+        let bottom = corners.map(|pt| screen(pt, 0.));
+        let top = corners.map(|pt| screen(pt, h));
+        key.invalid = bottom.iter().any(Option::is_none);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            for (a, b) in [
+                (bottom[i], bottom[j]),
+                (top[i], top[j]),
+                (bottom[i], top[i]),
+            ] {
+                if let (Some(a), Some(b)) = (a, b) {
+                    key.segments.push((a, b));
+                }
+            }
+        }
+        key.composition_markers.push((
+            cursor - viewport.min,
+            "Габариты ассета",
+            Color::srgb(0.72, 0.9, 0.85),
+        ));
+        return Some(key);
+    }
     if s.composition.open {
         key.grips.clear();
         use procedural::composition::AnchorRole;
@@ -5187,6 +5286,7 @@ pub(super) fn draw(
     mut state: ResMut<State>,
     font: Res<StudioFont>,
     detail_image: Res<DetailImage>,
+    asset_preview_image: Res<super::detail_scene::AssetPreviewImage>,
     projection: Res<super::detail_scene::DetailProjection>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     camera: Single<Entity, With<Camera2d>>,
@@ -5272,6 +5372,7 @@ pub(super) fn draw(
     };
     if e.native && state.session.home {
         project_ui::home(&mut p, root, &e, &state, size);
+        asset_studio_ui::draw(&mut p, root, &e, &state, size, &asset_preview_image.0);
         project_ui::modal(&mut p, root, &e, &state, size);
         return;
     }
@@ -5614,6 +5715,7 @@ pub(super) fn draw(
         12.,
         MUTE,
     );
+    asset_studio_ui::draw(&mut p, root, &e, &state, size, &asset_preview_image.0);
     if state.palette.open {
         draw_command_palette(&mut p, root, &e, &state, size);
     }

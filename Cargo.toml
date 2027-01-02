@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/render-core", "crates/render-3d", "apps/studio", "crates/geometry", "crates/spatial", "crates/project", "crates/terrain", "crates/vegetation", "crates/procedural", "crates/documentation"]
+members = ["crates/render-core", "crates/render-3d", "apps/studio", "crates/geometry", "crates/spatial", "crates/project", "crates/terrain", "crates/vegetation", "crates/procedural", "crates/documentation", "crates/asset-format"]
 
 [workspace.package]
 edition = "2024"
