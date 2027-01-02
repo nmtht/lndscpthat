@@ -1,0 +1,5 @@
+# These fixtures and reports are identified by an exact SHA-256 of their raw
+# bytes. Never let checkout core.autocrlf alter their content on Windows.
+/tests/p0/** -text
+/tests/p2/reference.json -text
+/tests/p2/evidence/** -text
