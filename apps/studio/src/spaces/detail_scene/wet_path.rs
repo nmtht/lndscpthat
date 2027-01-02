@@ -109,6 +109,7 @@ pub(super) fn spawn(
                         Name::new(format!("Project path {id} wet sheen")),
                         DetailMesh,
                         ProjectRainPatch,
+                        super::composition_preview::WetPathOwner(canonical.path_owner(*id)),
                         Mesh3d(meshes.add(mesh)),
                         MeshMaterial3d(water.clone()),
                         Transform::from_translation(pos),

@@ -1,0 +1,808 @@
+{
+  "source_revision": "79a5fa783a395bb357ecf7b018136e9fe1b99323",
+  "binary_sha256": "c8cca18515ffffde1606835b38c0cd6524665656b7acacfc4388a5b8b84bf33b",
+  "profile": "optimized, model diagnostic; NOT physical UI FPS",
+  "scope": "actual exact model fast9 baseline subset; full60+transaction gate separate",
+  "results": [
+    {
+      "case": "A",
+      "seed": 42,
+      "recipe": "bioflow",
+      "wall_ms": 468.66257099999996,
+      "phase_ms": {
+        "canonical_stage_ms": 75.22004799999999,
+        "evaluate_ms": 219.265976,
+        "ledger_ms": 2.90882,
+        "source_ms": 0.222004,
+        "validate_ms": 170.968241
+      },
+      "status": "PASS",
+      "candidate_sha256": "2f5ac98d40ffccf23c182a3cac8761a6d5db4b3a9bdc58a203bda851004f6b98",
+      "footprint_metrics": {
+        "path_area_m2": 332.58151117292783,
+        "zone_area_m2": 4426.376367386853,
+        "available_area_m2": 6091.8206826612595,
+        "unallocated_area_m2": 1332.86280410148,
+        "path_length_m": 143.2606012770791
+      },
+      "path_partition": {
+        "area_reference": 332.58151117292783,
+        "area_native": 332.58151103222707,
+        "delta": -1.4070076304051327e-07,
+        "missing": 3.4494887119634555e-06,
+        "outside": 3.3087889217576603e-06,
+        "symdiff": 6.758277633721116e-06
+      },
+      "max_face_overlap": 5.8261831317848774e-08,
+      "max_zone_overlap": 0,
+      "max_membership_error_m2": 1.915265802382582e-06,
+      "omitted_membership_sum_m2": 1.0786354267520143e-07,
+      "native_membership_residual_m2": 0.0,
+      "native_membership_residual_events": 0,
+      "min_mask_clearance_m": 15.244206373726351,
+      "boundary_clearance_m": 0.9133265584395505,
+      "topology": {
+        "generated_nodes": 13,
+        "generated_edges": 12,
+        "reachable_entrances": 3,
+        "branch_nodes": 1,
+        "components": 1
+      },
+      "grade": null,
+      "generated_paths": 3,
+      "generated_zones": 27,
+      "visual_diagnostics": {
+        "curve_segment_types": {
+          "Cubic": 12
+        },
+        "zone_area_min_m2": 13.762130772716267,
+        "zone_area_median_m2": 114.57440417814507,
+        "zone_area_max_m2": 537.9207807133546,
+        "largest_zone_fraction": 0.12152621830278758,
+        "zone_circularity_median": 0.4992575404964906,
+        "zone_function_areas_m2": {
+          "composition:planting": 4010.0573654550158,
+          "composition:recreation": 416.3190019318373
+        },
+        "activity_recreation_max_nearest_path_distance_m": 0.05656853434545716
+      }
+    },
+    {
+      "case": "A",
+      "seed": 43,
+      "recipe": "green_rooms",
+      "wall_ms": 299.63052400000004,
+      "phase_ms": {
+        "canonical_stage_ms": 30.394918999999998,
+        "evaluate_ms": 227.264294,
+        "ledger_ms": 0.268359,
+        "source_ms": 0.479124,
+        "validate_ms": 41.219167
+      },
+      "status": "PASS",
+      "candidate_sha256": "8c1573092ac2cb94bdedf6be836dd84387a24c13ce296a41bca675ef88ad4a94",
+      "footprint_metrics": {
+        "path_area_m2": 331.99959850578387,
+        "zone_area_m2": 5566.172207127544,
+        "available_area_m2": 6091.8206826612595,
+        "unallocated_area_m2": 193.6488770279316,
+        "path_length_m": 142.80844501286344
+      },
+      "path_partition": {
+        "area_reference": 331.99959850578387,
+        "area_native": 331.99959728513744,
+        "delta": -1.2206464248265547e-06,
+        "missing": 4.73777692424852e-06,
+        "outside": 3.5171298928612404e-06,
+        "symdiff": 8.254906817109761e-06
+      },
+      "max_face_overlap": 8.383070137863909e-09,
+      "max_zone_overlap": 0,
+      "max_membership_error_m2": 2.788058561134152e-06,
+      "omitted_membership_sum_m2": 3.774604837728445e-08,
+      "native_membership_residual_m2": 0.0,
+      "native_membership_residual_events": 0,
+      "min_mask_clearance_m": 14.4030513647737,
+      "boundary_clearance_m": 0.7312392942342639,
+      "topology": {
+        "generated_nodes": 22,
+        "generated_edges": 21,
+        "reachable_entrances": 3,
+        "branch_nodes": 1,
+        "components": 1
+      },
+      "grade": null,
+      "generated_paths": 3,
+      "generated_zones": 25,
+      "visual_diagnostics": {
+        "curve_segment_types": {
+          "Line": 13,
+          "Cubic": 8
+        },
+        "zone_area_min_m2": 11.970934370018085,
+        "zone_area_median_m2": 166.66973793331158,
+        "zone_area_max_m2": 520.6439092047585,
+        "largest_zone_fraction": 0.09353715440892545,
+        "zone_circularity_median": 0.3917553323163951,
+        "zone_function_areas_m2": {
+          "composition:planting": 3787.4122301298194,
+          "composition:recreation": 1678.8812040061443,
+          "composition:activity": 99.87877299158275
+        },
+        "activity_recreation_max_nearest_path_distance_m": 0.5670457168524592
+      }
+    },
+    {
+      "case": "A",
+      "seed": 44,
+      "recipe": "radial",
+      "wall_ms": 323.531181,
+      "phase_ms": {
+        "canonical_stage_ms": 84.43508,
+        "evaluate_ms": 177.820005,
+        "ledger_ms": 0.19572599999999998,
+        "source_ms": 0.790811,
+        "validate_ms": 60.28402
+      },
+      "status": "PASS",
+      "candidate_sha256": "3cb83242745840d342fdc3376ecbaf4878b2c1d5cefed37b9718db5de7f1e8f3",
+      "footprint_metrics": {
+        "path_area_m2": 331.89338108553096,
+        "zone_area_m2": 5624.619552475206,
+        "available_area_m2": 6091.8206826612595,
+        "unallocated_area_m2": 135.30774910052423,
+        "path_length_m": 142.8099036049388
+      },
+      "path_partition": {
+        "area_reference": 331.89338108553096,
+        "area_native": 331.8933815047279,
+        "delta": 4.1919696514014504e-07,
+        "missing": 2.8747129598592157e-06,
+        "outside": 3.2939116842304408e-06,
+        "symdiff": 6.1686246440896565e-06
+      },
+      "max_face_overlap": 3.203122705701225e-08,
+      "max_zone_overlap": 0,
+      "max_membership_error_m2": 1.7869085119433692e-06,
+      "omitted_membership_sum_m2": 1.1975518848336393e-07,
+      "native_membership_residual_m2": 0.0,
+      "native_membership_residual_events": 0,
+      "min_mask_clearance_m": 14.415852275135281,
+      "boundary_clearance_m": 0.7927725298275725,
+      "topology": {
+        "generated_nodes": 14,
+        "generated_edges": 13,
+        "reachable_entrances": 3,
+        "branch_nodes": 1,
+        "components": 1
+      },
+      "grade": null,
+      "generated_paths": 3,
+      "generated_zones": 8,
+      "visual_diagnostics": {
+        "curve_segment_types": {
+          "Cubic": 13
+        },
+        "zone_area_min_m2": 21.937227480738947,
+        "zone_area_median_m2": 882.3225704783056,
+        "zone_area_max_m2": 1213.905822463355,
+        "largest_zone_fraction": 0.21582007656485067,
+        "zone_circularity_median": 0.17620604407954982,
+        "zone_function_areas_m2": {
+          "composition:recreation": 5276.2419409262775,
+          "composition:planting": 348.3776115489279
+        },
+        "activity_recreation_max_nearest_path_distance_m": 0.05656857925179174
+      }
+    },
+    {
+      "case": "B",
+      "seed": 42,
+      "recipe": "bioflow",
+      "wall_ms": 1207.389105,
+      "phase_ms": {
+        "canonical_stage_ms": 105.809369,
+        "evaluate_ms": 961.666633,
+        "ledger_ms": 0.383196,
+        "source_ms": 0.23396699999999998,
+        "validate_ms": 139.251138
+      },
+      "status": "PASS",
+      "candidate_sha256": "eca1c7d1559adb71a04fb6d4ef82d72eeb98e9bb2e4fc47e2c7c3433b48f75ed",
+      "footprint_metrics": {
+        "path_area_m2": 530.7063902596325,
+        "zone_area_m2": 4056.5949854096098,
+        "available_area_m2": 5800.131628709221,
+        "unallocated_area_m2": 1212.8302530399822,
+        "path_length_m": 221.48052600576077
+      },
+      "path_partition": {
+        "area_reference": 530.7063902596325,
+        "area_native": 530.706390264435,
+        "delta": 4.802473085874226e-09,
+        "missing": 6.126071175344846e-06,
+        "outside": 6.1308747586806775e-06,
+        "symdiff": 1.2256945934025524e-05
+      },
+      "max_face_overlap": 2.110781291469835e-07,
+      "max_zone_overlap": 0,
+      "max_membership_error_m2": 5.101350705044003e-06,
+      "omitted_membership_sum_m2": 7.684894728445402e-07,
+      "native_membership_residual_m2": 0.0,
+      "native_membership_residual_events": 0,
+      "min_mask_clearance_m": 0.6159849138402462,
+      "boundary_clearance_m": 0.5743071379477271,
+      "topology": {
+        "generated_nodes": 20,
+        "generated_edges": 19,
+        "reachable_entrances": 4,
+        "branch_nodes": 3,
+        "components": 1
+      },
+      "grade": null,
+      "generated_paths": 4,
+      "generated_zones": 30,
+      "visual_diagnostics": {
+        "curve_segment_types": {
+          "Cubic": 15,
+          "Line": 4
+        },
+        "zone_area_min_m2": 15.44998292623897,
+        "zone_area_median_m2": 110.3288729680834,
+        "zone_area_max_m2": 503.1767053457427,
+        "largest_zone_fraction": 0.12403917747655924,
+        "zone_circularity_median": 0.43368853533695984,
+        "zone_function_areas_m2": {
+          "composition:planting": 3121.6083163606586,
+          "composition:recreation": 789.9066630757904,
+          "composition:activity": 145.08000597315936
+        },
+        "activity_recreation_max_nearest_path_distance_m": 0.771454311010959
+      }
+    },
+    {
+      "case": "B",
+      "seed": 43,
+      "recipe": "green_rooms",
+      "wall_ms": 1266.799517,
+      "phase_ms": {
+        "canonical_stage_ms": 80.27798999999999,
+        "evaluate_ms": 1047.7558760000002,
+        "ledger_ms": 0.758731,
+        "source_ms": 1.61301,
+        "validate_ms": 136.230712
+      },
+      "status": "PASS",
+      "candidate_sha256": "6d6de9c47bd6aa1e56f41a4b0ccdaa542660883fa5e8a32c4282074f91767071",
+      "footprint_metrics": {
+        "path_area_m2": 573.7553769453722,
+        "zone_area_m2": 5029.718597238076,
+        "available_area_m2": 5800.131628709221,
+        "unallocated_area_m2": 196.657654525773,
+        "path_length_m": 236.47784834181132
+      },
+      "path_partition": {
+        "area_reference": 573.7553769453722,
+        "area_native": 573.7553769523671,
+        "delta": 6.994923751335591e-09,
+        "missing": 6.623525279623393e-06,
+        "outside": 6.630518954197898e-06,
+        "symdiff": 1.325404423382129e-05
+      },
+      "max_face_overlap": 9.607984942955895e-08,
+      "max_zone_overlap": 0,
+      "max_membership_error_m2": 5.101350705044003e-06,
+      "omitted_membership_sum_m2": 4.3381543684271495e-07,
+      "native_membership_residual_m2": 0.0,
+      "native_membership_residual_events": 0,
+      "min_mask_clearance_m": 0.7271857377106367,
+      "boundary_clearance_m": 0.5679862724432212,
+      "topology": {
+        "generated_nodes": 38,
+        "generated_edges": 37,
+        "reachable_entrances": 4,
+        "branch_nodes": 2,
+        "components": 1
+      },
+      "grade": null,
+      "generated_paths": 4,
+      "generated_zones": 37,
+      "visual_diagnostics": {
+        "curve_segment_types": {
+          "Line": 22,
+          "Cubic": 15
+        },
+        "zone_area_min_m2": 9.946847626796558,
+        "zone_area_median_m2": 111.45576566877017,
+        "zone_area_max_m2": 461.5111968870574,
+        "largest_zone_fraction": 0.09175686233032657,
+        "zone_circularity_median": 0.43404858119747153,
+        "zone_function_areas_m2": {
+          "composition:planting": 4112.75505531117,
+          "composition:recreation": 825.7108244000169,
+          "composition:activity": 91.25271752688948
+        },
+        "activity_recreation_max_nearest_path_distance_m": 0.07999991554649687
+      }
+    },
+    {
+      "case": "B",
+      "seed": 44,
+      "recipe": "radial",
+      "wall_ms": 480.725748,
+      "phase_ms": {
+        "canonical_stage_ms": 23.393708999999998,
+        "evaluate_ms": 425.365004,
+        "ledger_ms": 0.299111,
+        "source_ms": 0.251755,
+        "validate_ms": 31.412101999999997
+      },
+      "status": "PASS",
+      "candidate_sha256": "d263708d168618e72ca58f85b1de7e41f1b2107d6e3a9fa46cdce72ec2e91307",
+      "footprint_metrics": {
+        "path_area_m2": 528.2207058054589,
+        "zone_area_m2": 5131.67697264498,
+        "available_area_m2": 5800.131628709221,
+        "unallocated_area_m2": 140.23395025878648,
+        "path_length_m": 218.84459168194653
+      },
+      "path_partition": {
+        "area_reference": 528.2207058054589,
+        "area_native": 528.2207007018762,
+        "delta": -5.1035826800216455e-06,
+        "missing": 8.328830802927045e-06,
+        "outside": 3.2252437105051497e-06,
+        "symdiff": 1.1554074513432195e-05
+      },
+      "max_face_overlap": 9.117548116499563e-08,
+      "max_zone_overlap": 0,
+      "max_membership_error_m2": 5.101350705044003e-06,
+      "omitted_membership_sum_m2": 3.0815213948908947e-07,
+      "native_membership_residual_m2": 0.0,
+      "native_membership_residual_events": 0,
+      "min_mask_clearance_m": 0.6856684505376199,
+      "boundary_clearance_m": 0.5742211349790978,
+      "topology": {
+        "generated_nodes": 19,
+        "generated_edges": 18,
+        "reachable_entrances": 4,
+        "branch_nodes": 2,
+        "components": 1
+      },
+      "grade": null,
+      "generated_paths": 4,
+      "generated_zones": 10,
+      "visual_diagnostics": {
+        "curve_segment_types": {
+          "Line": 7,
+          "Cubic": 11
+        },
+        "zone_area_min_m2": 38.15361058003182,
+        "zone_area_median_m2": 307.4152413969448,
+        "zone_area_max_m2": 2782.8621363978177,
+        "largest_zone_fraction": 0.5422909803622085,
+        "zone_circularity_median": 0.33005562000079147,
+        "zone_function_areas_m2": {
+          "composition:recreation": 4516.846489851093,
+          "composition:planting": 614.8304827938896
+        },
+        "activity_recreation_max_nearest_path_distance_m": 0.07999697840831446
+      }
+    },
+    {
+      "case": "C",
+      "seed": 42,
+      "recipe": "bioflow",
+      "wall_ms": 1938.0095050000002,
+      "phase_ms": {
+        "canonical_stage_ms": 125.596516,
+        "evaluate_ms": 1298.677126,
+        "ledger_ms": 0.600278,
+        "source_ms": 0.532686,
+        "validate_ms": 512.5990270000001
+      },
+      "status": "PASS",
+      "candidate_sha256": "a2e592b9c7d99554d52f56fc23401caaa807d796f09b9faf87b9ac567c0ff74f",
+      "footprint_metrics": {
+        "path_area_m2": 725.4807089831247,
+        "zone_area_m2": 5998.2289909061665,
+        "available_area_m2": 8685.967450084328,
+        "unallocated_area_m2": 1962.2577501950261,
+        "path_length_m": 301.3326941402057
+      },
+      "path_partition": {
+        "area_reference": 725.4807089831247,
+        "area_native": 725.4807120395519,
+        "delta": 3.0564272037736373e-06,
+        "missing": 1.1668143962801059e-05,
+        "outside": 1.4724580472508188e-05,
+        "symdiff": 2.6392724435309247e-05
+      },
+      "max_face_overlap": 1.7618630353007584e-07,
+      "max_zone_overlap": 0,
+      "max_membership_error_m2": 1.0644841221457622e-05,
+      "omitted_membership_sum_m2": 4.0450588661847134e-07,
+      "native_membership_residual_m2": 0.0,
+      "native_membership_residual_events": 0,
+      "min_mask_clearance_m": 0.578305682942978,
+      "boundary_clearance_m": 1.2499999848746342,
+      "topology": {
+        "generated_nodes": 39,
+        "generated_edges": 38,
+        "reachable_entrances": 3,
+        "branch_nodes": 2,
+        "components": 1
+      },
+      "grade": {
+        "max_longitudinal_grade_percent": 17.81039342929975,
+        "max_surface_slope_deg": 10.177855289800947,
+        "covered_chord_m": 301.33269414020566
+      },
+      "generated_paths": 3,
+      "generated_zones": 37,
+      "visual_diagnostics": {
+        "curve_segment_types": {
+          "Cubic": 22,
+          "Line": 16
+        },
+        "zone_area_min_m2": 19.390489532827438,
+        "zone_area_median_m2": 102.19334782767201,
+        "zone_area_max_m2": 595.3728403955074,
+        "largest_zone_fraction": 0.09925810456688866,
+        "zone_circularity_median": 0.3986824494049382,
+        "zone_function_areas_m2": {
+          "composition:planting": 4649.112112589759,
+          "composition:recreation": 922.172672975162,
+          "composition:activity": 426.94420534124606
+        },
+        "activity_recreation_max_nearest_path_distance_m": 0.06949514857719569
+      }
+    },
+    {
+      "case": "C",
+      "seed": 43,
+      "recipe": "green_rooms",
+      "wall_ms": 1876.138518,
+      "phase_ms": {
+        "canonical_stage_ms": 78.840614,
+        "evaluate_ms": 1469.526486,
+        "ledger_ms": 1.459032,
+        "source_ms": 0.9932829999999999,
+        "validate_ms": 325.199562
+      },
+      "status": "PASS",
+      "candidate_sha256": "29af51da8de015178d0bc0a9cfeaec790c962fe4867a6325026f6a3a8077f396",
+      "footprint_metrics": {
+        "path_area_m2": 707.1577694043932,
+        "zone_area_m2": 7705.977249998636,
+        "available_area_m2": 8685.967450084328,
+        "unallocated_area_m2": 272.83243068128274,
+        "path_length_m": 292.37743096028396
+      },
+      "path_partition": {
+        "area_reference": 707.1577694043932,
+        "area_native": 707.1577679998037,
+        "delta": -1.4045895113667939e-06,
+        "missing": 1.9791174141930928e-05,
+        "outside": 1.838658434038564e-05,
+        "symdiff": 3.817775848231657e-05
+      },
+      "max_face_overlap": 5.7537405506735695e-08,
+      "max_zone_overlap": 0,
+      "max_membership_error_m2": 1.511741085637275e-05,
+      "omitted_membership_sum_m2": 2.5797983107059025e-07,
+      "native_membership_residual_m2": 0.0,
+      "native_membership_residual_events": 0,
+      "min_mask_clearance_m": 0.6549686161991882,
+      "boundary_clearance_m": 1.5593589911266292,
+      "topology": {
+        "generated_nodes": 38,
+        "generated_edges": 37,
+        "reachable_entrances": 3,
+        "branch_nodes": 1,
+        "components": 1
+      },
+      "grade": {
+        "max_longitudinal_grade_percent": 11.015073229480759,
+        "max_surface_slope_deg": 9.927737478396898,
+        "covered_chord_m": 292.377430960284
+      },
+      "generated_paths": 3,
+      "generated_zones": 38,
+      "visual_diagnostics": {
+        "curve_segment_types": {
+          "Line": 21,
+          "Cubic": 16
+        },
+        "zone_area_min_m2": 8.002877666387413,
+        "zone_area_median_m2": 121.63820923442066,
+        "zone_area_max_m2": 648.7139826014353,
+        "largest_zone_fraction": 0.0841832205774485,
+        "zone_circularity_median": 0.3417420589058209,
+        "zone_function_areas_m2": {
+          "composition:planting": 5335.58455659629,
+          "composition:recreation": 1827.078236946695,
+          "composition:activity": 543.3144564556536
+        },
+        "activity_recreation_max_nearest_path_distance_m": 0.08000008019097948
+      }
+    },
+    {
+      "case": "C",
+      "seed": 44,
+      "recipe": "radial",
+      "wall_ms": 2994.5679370000003,
+      "phase_ms": {
+        "canonical_stage_ms": 543.916822,
+        "evaluate_ms": 1496.5396420000002,
+        "ledger_ms": 4.994686,
+        "source_ms": 1.230253,
+        "validate_ms": 947.8807449999999
+      },
+      "status": "PASS",
+      "candidate_sha256": "9e526eca5206afbf088c6da4bc1b436efe2a5cf6f566f275c33d9a374a0a3e43",
+      "footprint_metrics": {
+        "path_area_m2": 703.5911558355854,
+        "zone_area_m2": 7773.7822453909885,
+        "available_area_m2": 8685.967450084328,
+        "unallocated_area_m2": 208.59404885775047,
+        "path_length_m": 291.36483128302103
+      },
+      "path_partition": {
+        "area_reference": 703.5911558355854,
+        "area_native": 703.5911551004178,
+        "delta": -7.351675321842777e-07,
+        "missing": 7.236595673530143e-06,
+        "outside": 6.50143410943011e-06,
+        "symdiff": 1.3738029782960254e-05
+      },
+      "max_face_overlap": 1.7261221385567183e-07,
+      "max_zone_overlap": 0,
+      "max_membership_error_m2": 4.915828491218934e-06,
+      "omitted_membership_sum_m2": 3.919594704525396e-07,
+      "native_membership_residual_m2": 0.0,
+      "native_membership_residual_events": 0,
+      "min_mask_clearance_m": 0.5290217575090549,
+      "boundary_clearance_m": 1.2499999848746342,
+      "topology": {
+        "generated_nodes": 41,
+        "generated_edges": 40,
+        "reachable_entrances": 3,
+        "branch_nodes": 2,
+        "components": 1
+      },
+      "grade": {
+        "max_longitudinal_grade_percent": 10.995681859545448,
+        "max_surface_slope_deg": 9.927737478396898,
+        "covered_chord_m": 291.3648312830214
+      },
+      "generated_paths": 3,
+      "generated_zones": 12,
+      "visual_diagnostics": {
+        "curve_segment_types": {
+          "Cubic": 23,
+          "Line": 17
+        },
+        "zone_area_min_m2": 23.866497417811946,
+        "zone_area_median_m2": 558.118658784848,
+        "zone_area_max_m2": 1484.3722390448863,
+        "largest_zone_fraction": 0.19094595039949297,
+        "zone_circularity_median": 0.20942966869929674,
+        "zone_function_areas_m2": {
+          "composition:recreation": 4089.3833819228084,
+          "composition:planting": 3684.398863468178
+        },
+        "activity_recreation_max_nearest_path_distance_m": 0.07930993202412043
+      }
+    },
+    {
+      "case": "A-blocked",
+      "seed": 42,
+      "recipe": "bioflow",
+      "wall_ms": 211.439194,
+      "phase_ms": null,
+      "status": "EXPECTED_INFEASIBLE",
+      "error": "\u041d\u0435\u0442 \u0434\u043e\u043f\u0443\u0441\u0442\u0438\u043c\u043e\u0433\u043e \u0440\u0435\u0448\u0435\u043d\u0438\u044f: \u041e\u0431\u044f\u0437\u0430\u0442\u0435\u043b\u044c\u043d\u044b\u0439 \u0432\u0445\u043e\u0434 \u043d\u0435 \u0441\u043e\u0435\u0434\u0438\u043d\u044f\u0435\u0442\u0441\u044f \u0441 \u0441\u0435\u0442\u044c\u044e \u043f\u0440\u0438 \u0437\u0430\u0434\u0430\u043d\u043d\u043e\u0439 \u0448\u0438\u0440\u0438\u043d\u0435 \u0438 \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0435\u043d\u0438\u044f\u0445"
+    }
+  ],
+  "diversity_baseline": {
+    "A": {
+      "valid_count": 3,
+      "materially_distinct_three": [
+        {
+          "seed": 42,
+          "recipe": "bioflow"
+        },
+        {
+          "seed": 43,
+          "recipe": "green_rooms"
+        },
+        {
+          "seed": 44,
+          "recipe": "radial"
+        }
+      ],
+      "pairwise_selected": [
+        {
+          "first": {
+            "seed": 42,
+            "recipe": "bioflow"
+          },
+          "second": {
+            "seed": 43,
+            "recipe": "green_rooms"
+          },
+          "path_union_symdiff_ratio": 0.42791913864422854,
+          "internal_zone_boundary_symdiff_ratio": 2.338640536707572,
+          "zone_geometry_correspondence_loss": null,
+          "distinct": true
+        },
+        {
+          "first": {
+            "seed": 42,
+            "recipe": "bioflow"
+          },
+          "second": {
+            "seed": 44,
+            "recipe": "radial"
+          },
+          "path_union_symdiff_ratio": 0.34195746868566557,
+          "internal_zone_boundary_symdiff_ratio": 4.14165909477698,
+          "zone_geometry_correspondence_loss": null,
+          "distinct": true
+        },
+        {
+          "first": {
+            "seed": 43,
+            "recipe": "green_rooms"
+          },
+          "second": {
+            "seed": 44,
+            "recipe": "radial"
+          },
+          "path_union_symdiff_ratio": 0.32687969431621694,
+          "internal_zone_boundary_symdiff_ratio": 3.1329558634143186,
+          "zone_geometry_correspondence_loss": null,
+          "distinct": true
+        }
+      ],
+      "min_path_symdiff_ratio": 0.32687969431621694,
+      "max_path_symdiff_ratio": 0.42791913864422854,
+      "min_zone_boundary_symdiff_ratio": 2.338640536707572,
+      "max_zone_boundary_symdiff_ratio": 4.14165909477698,
+      "status": "PASS"
+    },
+    "B": {
+      "valid_count": 3,
+      "materially_distinct_three": [
+        {
+          "seed": 42,
+          "recipe": "bioflow"
+        },
+        {
+          "seed": 43,
+          "recipe": "green_rooms"
+        },
+        {
+          "seed": 44,
+          "recipe": "radial"
+        }
+      ],
+      "pairwise_selected": [
+        {
+          "first": {
+            "seed": 42,
+            "recipe": "bioflow"
+          },
+          "second": {
+            "seed": 43,
+            "recipe": "green_rooms"
+          },
+          "path_union_symdiff_ratio": 1.2413568353710789,
+          "internal_zone_boundary_symdiff_ratio": 2.206663332139083,
+          "zone_geometry_correspondence_loss": null,
+          "distinct": true
+        },
+        {
+          "first": {
+            "seed": 42,
+            "recipe": "bioflow"
+          },
+          "second": {
+            "seed": 44,
+            "recipe": "radial"
+          },
+          "path_union_symdiff_ratio": 0.686938738512785,
+          "internal_zone_boundary_symdiff_ratio": 4.353993189752571,
+          "zone_geometry_correspondence_loss": null,
+          "distinct": true
+        },
+        {
+          "first": {
+            "seed": 43,
+            "recipe": "green_rooms"
+          },
+          "second": {
+            "seed": 44,
+            "recipe": "radial"
+          },
+          "path_union_symdiff_ratio": 1.238548683963269,
+          "internal_zone_boundary_symdiff_ratio": 3.4216453275781746,
+          "zone_geometry_correspondence_loss": null,
+          "distinct": true
+        }
+      ],
+      "min_path_symdiff_ratio": 0.686938738512785,
+      "max_path_symdiff_ratio": 1.2413568353710789,
+      "min_zone_boundary_symdiff_ratio": 2.206663332139083,
+      "max_zone_boundary_symdiff_ratio": 4.353993189752571,
+      "status": "PASS"
+    },
+    "C": {
+      "valid_count": 3,
+      "materially_distinct_three": [
+        {
+          "seed": 42,
+          "recipe": "bioflow"
+        },
+        {
+          "seed": 43,
+          "recipe": "green_rooms"
+        },
+        {
+          "seed": 44,
+          "recipe": "radial"
+        }
+      ],
+      "pairwise_selected": [
+        {
+          "first": {
+            "seed": 42,
+            "recipe": "bioflow"
+          },
+          "second": {
+            "seed": 43,
+            "recipe": "green_rooms"
+          },
+          "path_union_symdiff_ratio": 0.6586193125886176,
+          "internal_zone_boundary_symdiff_ratio": 2.2815979497771863,
+          "zone_geometry_correspondence_loss": null,
+          "distinct": true
+        },
+        {
+          "first": {
+            "seed": 42,
+            "recipe": "bioflow"
+          },
+          "second": {
+            "seed": 44,
+            "recipe": "radial"
+          },
+          "path_union_symdiff_ratio": 0.650319037293147,
+          "internal_zone_boundary_symdiff_ratio": 4.171419868927814,
+          "zone_geometry_correspondence_loss": null,
+          "distinct": true
+        },
+        {
+          "first": {
+            "seed": 43,
+            "recipe": "green_rooms"
+          },
+          "second": {
+            "seed": 44,
+            "recipe": "radial"
+          },
+          "path_union_symdiff_ratio": 0.3301218412842314,
+          "internal_zone_boundary_symdiff_ratio": 3.290237466211318,
+          "zone_geometry_correspondence_loss": null,
+          "distinct": true
+        }
+      ],
+      "min_path_symdiff_ratio": 0.3301218412842314,
+      "max_path_symdiff_ratio": 0.6586193125886176,
+      "min_zone_boundary_symdiff_ratio": 2.2815979497771863,
+      "max_zone_boundary_symdiff_ratio": 4.171419868927814,
+      "status": "PASS"
+    }
+  }
+}

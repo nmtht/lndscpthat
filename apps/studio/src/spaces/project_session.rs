@@ -53,6 +53,7 @@ pub(super) enum Modal {
     Menu,
     Dirty(After),
     Migration {
+        kind: MigrationKind,
         summary: String,
         source_digest: String,
     },
@@ -85,8 +86,39 @@ struct Request {
     purpose: Purpose,
     suggested: PathBuf,
 }
+/// A distinct explicit copy step for each irreversible wire-format upgrade.
+/// A source is never upgraded automatically by open or save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MigrationKind {
+    Geometry,
+    Composition,
+}
+impl MigrationKind {
+    fn for_model(model: &project::Project) -> Result<Self, String> {
+        if model.geometry_v2_view().is_none() {
+            Ok(Self::Geometry)
+        } else if model.composition_view().is_none() {
+            Ok(Self::Composition)
+        } else {
+            Err("Проект уже поддерживает композиции".into())
+        }
+    }
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Geometry => "Geometry 2.0",
+            Self::Composition => "Композиция 3D",
+        }
+    }
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Geometry => "geometry2",
+            Self::Composition => "composition3d",
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 struct MigrationPlan {
+    kind: MigrationKind,
     source: PathBuf,
     source_digest: [u8; 32],
     source_schema: u32,
@@ -337,6 +369,7 @@ fn install(
     home: bool,
     status: &str,
 ) {
+    s.cancel_composition();
     let mut session = std::mem::take(&mut s.session);
     session.cancel();
     session.home = home;
@@ -380,7 +413,7 @@ fn replace(e: &mut Editor, s: &mut State, after: After) -> Result<(), String> {
             install(
                 e,
                 s,
-                Document::new_v2()?,
+                Document::new_v3()?,
                 None,
                 false,
                 "Новый проект · сохраните его в свою папку",
@@ -486,9 +519,7 @@ fn migration_source(e: &Editor, s: &State) -> Result<(PathBuf, Vec<u8>), String>
     if s.session.dirty(e) {
         return Err("Сначала сохраните изменения в отдельной копии исходного формата".into());
     }
-    if e.doc.model.geometry_v2_view().is_some() {
-        return Err("Проект уже в Geometry 2.0".into());
-    }
+    MigrationKind::for_model(&e.doc.model)?;
     let source = absolute(&e.path)?;
     let bytes =
         std::fs::read(&source).map_err(|e| format!("Не удалось прочитать исходный файл: {e}"))?;
@@ -512,36 +543,68 @@ fn begin_migration(e: &Editor, s: &mut State) -> Result<(), String> {
         .and_then(serde_json::Value::as_u64)
         .ok_or("У исходника нет версии формата")?;
     let source_schema = u32::try_from(version).map_err(|_| "Недопустимая версия исходника")?;
-    let (_, report) = e
-        .doc
-        .model
-        .migrate_geometry_copy()
-        .map_err(|e| format!("Конвертация невозможна: {e}"))?;
+    let kind = MigrationKind::for_model(&e.doc.model)?;
     let sha = digest(&bytes);
-    let summary = format!(
-        "Формат {version} → {} · {} дорожек, {} областей\n{} узлов · {} рёбер · {} граней · {} ссылок\nСохраняются {} геометрий и {} записей.\nПредупреждений: {}.",
-        report.to_schema,
-        report.paths,
-        report.regions,
-        report.nodes,
-        report.edges,
-        report.faces,
-        report.alias_count,
-        report.preserved_entities,
-        report.preserved_records,
-        report.warnings.len()
-    );
-    let summary = if report.warnings.is_empty() {
+    let (summary, warnings) = match kind {
+        MigrationKind::Geometry => {
+            let (_, report) = e
+                .doc
+                .model
+                .migrate_geometry_copy()
+                .map_err(|e| format!("Конвертация невозможна: {e}"))?;
+            (
+                format!(
+                    "Формат {version} → {} · {} дорожек, {} областей\n{} узлов · {} рёбер · {} граней · {} ссылок\nСохраняются {} геометрий и {} записей.",
+                    report.to_schema,
+                    report.paths,
+                    report.regions,
+                    report.nodes,
+                    report.edges,
+                    report.faces,
+                    report.alias_count,
+                    report.preserved_entities,
+                    report.preserved_records
+                ),
+                report.warnings,
+            )
+        }
+        MigrationKind::Composition => {
+            let (_, report) = e
+                .doc
+                .model
+                .migrate_composition_copy_with_receipt(
+                    project::composition::CompositionMigrationReceipt {
+                        source_schema,
+                        source_sha256: digest_text(&sha),
+                        source_size_bytes: bytes.len() as u64,
+                    },
+                )
+                .map_err(|e| format!("Конвертация невозможна: {e}"))?;
+            (
+                format!(
+                    "Формат {version} → {} · {} дорожек, {} областей, {} записей.\nСтарый граф: {} узлов, {} связей сохранены.\nНовые композиции отдельно; старый граф не пересчитывается.",
+                    report.to_schema,
+                    report.preserved_paths,
+                    report.preserved_regions,
+                    report.preserved_records,
+                    report.preserved_legacy_nodes,
+                    report.preserved_legacy_edges
+                ),
+                report.warnings,
+            )
+        }
+    };
+    let summary = format!("{summary}\nПредупреждений: {}.", warnings.len());
+    let summary = if warnings.is_empty() {
         summary
     } else {
-        // Full diagnostics stay in the application log; show the first concrete
-        // warning here as well as total number, never imply a clean conversion.
-        for warning in &report.warnings {
-            eprintln!("Geometry 2.0 migration warning: {warning}");
+        for warning in &warnings {
+            eprintln!("{} migration warning: {warning}", kind.title());
         }
-        format!("{summary}\nПервое: {}", report.warnings[0])
+        format!("{summary}\nПервое: {}", warnings[0])
     };
     s.session.migration = Some(MigrationPlan {
+        kind,
         source,
         source_digest: sha,
         source_schema,
@@ -549,17 +612,18 @@ fn begin_migration(e: &Editor, s: &mut State) -> Result<(), String> {
         revision: e.doc.model.revision(),
     });
     s.session.modal = Modal::Migration {
+        kind,
         summary,
         source_digest: digest_text(&sha),
     };
     Ok(())
 }
-fn migration_suggested(source: &Path) -> PathBuf {
+fn migration_suggested(source: &Path, kind: MigrationKind) -> PathBuf {
     let file = source.file_name().unwrap_or_default().to_string_lossy();
     let stem = file
         .trim_end_matches(".lndscp.json")
         .trim_end_matches(".json");
-    source.with_file_name(format!("{stem}-geometry2.lndscp.json"))
+    source.with_file_name(format!("{stem}-{}.lndscp.json", kind.suffix()))
 }
 fn write_migration_copy(path: &Path, json: &str, plan: &MigrationPlan) -> Result<(), String> {
     use std::{fs::OpenOptions, io::Write};
@@ -622,15 +686,32 @@ fn save_migration(e: &mut Editor, s: &mut State, path: PathBuf) -> Result<(), St
     {
         return Err("Исходник или модель изменились · начните конвертацию заново".into());
     }
-    let (candidate, _) = e
-        .doc
-        .model
-        .migrate_geometry_copy_with_receipt(project::geometry_v2::MigrationReceipt {
-            source_schema: plan.source_schema,
-            source_sha256: digest_text(&plan.source_digest),
-            source_size_bytes: plan.source_size_bytes,
-        })
-        .map_err(|e| format!("Конвертация невозможна: {e}"))?;
+    if MigrationKind::for_model(&e.doc.model)? != plan.kind {
+        return Err("Формат проекта изменился · начните конвертацию заново".into());
+    }
+    let candidate = match plan.kind {
+        MigrationKind::Geometry => e
+            .doc
+            .model
+            .migrate_geometry_copy_with_receipt(project::geometry_v2::MigrationReceipt {
+                source_schema: plan.source_schema,
+                source_sha256: digest_text(&plan.source_digest),
+                source_size_bytes: plan.source_size_bytes,
+            })
+            .map(|(project, _)| project),
+        MigrationKind::Composition => e
+            .doc
+            .model
+            .migrate_composition_copy_with_receipt(
+                project::composition::CompositionMigrationReceipt {
+                    source_schema: plan.source_schema,
+                    source_sha256: digest_text(&plan.source_digest),
+                    source_size_bytes: plan.source_size_bytes,
+                },
+            )
+            .map(|(project, _)| project),
+    }
+    .map_err(|e| format!("Конвертация невозможна: {e}"))?;
     let json = candidate.to_json().map_err(|e| e.to_string())?;
     let reopened = project::Project::from_json(&json)
         .map_err(|e| format!("Проверка копии не пройдена: {e}"))?;
@@ -658,7 +739,10 @@ fn save_migration(e: &mut Editor, s: &mut State, path: PathBuf) -> Result<(), St
         doc,
         Some(path),
         false,
-        "Копия Geometry 2.0 сохранена · исходник не изменён",
+        match plan.kind {
+            MigrationKind::Geometry => "Копия Geometry 2.0 сохранена · исходник не изменён",
+            MigrationKind::Composition => "Копия Композиция 3D сохранена · исходник не изменён",
+        },
     );
     Ok(())
 }
@@ -677,6 +761,7 @@ pub(super) fn dispatch(e: &mut Editor, s: &mut State, a: Action) -> Result<(), S
     // Explicit drafts remain non-persistent until Apply/Finish; don't silently
     // lose them even if the underlying project currently has no changes.
     let draft = s.geometry_operation_active()
+        || s.composition_operation_active()
         || s.editing.is_some()
         || s.drawing
         || !s.draft.is_empty()
@@ -729,7 +814,7 @@ pub(super) fn dispatch(e: &mut Editor, s: &mut State, a: Action) -> Result<(), S
                     .migration
                     .as_ref()
                     .ok_or("Сначала просмотрите отчёт")?;
-                let proposed = migration_suggested(&plan.source);
+                let proposed = migration_suggested(&plan.source, plan.kind);
                 s.session.prompt(Purpose::Migrate, proposed, true);
             }
         }
@@ -859,7 +944,7 @@ impl Worker {
                             d = d.set_file_name(n);
                         }
                         d.set_title(if req.purpose == Purpose::Migrate {
-                            "Создать новую копию Geometry 2.0"
+                            "Создать новую копию проекта"
                         } else {
                             "Сохранить проект landscapethat"
                         })
@@ -1074,12 +1159,91 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn p2_native_new_creates_geometry_v2_without_changing_legacy_constructor() {
+    fn p3_explicit_composition_copy_preserves_native_v16_geometry_and_raw_source() {
+        let (mut e, mut s, dir) = fixture();
+        let source = dir.join("native16.lndscp.json");
+        let occupied = dir.join("occupied.lndscp.json");
+        let target = dir.join("native17.lndscp.json");
+        let raw = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/p2/evidence/native-width-hole.lndscp.json"
+        ));
+        std::fs::write(&source, raw).unwrap();
+        std::fs::write(&occupied, b"sentinel").unwrap();
+        path(&mut e, &mut s, Purpose::Open, &source).unwrap();
+        let before = e.doc.model.to_json().unwrap();
+        assert_eq!(e.doc.model.schema_version(), 16);
+        assert!(e.doc.model.composition_view().is_none());
+        dispatch(&mut e, &mut s, Action::Migrate).unwrap();
+        assert!(matches!(
+            s.session.modal,
+            Modal::Migration {
+                kind: MigrationKind::Composition,
+                ..
+            }
+        ));
+        dispatch(&mut e, &mut s, Action::Cancel).unwrap();
+        assert_eq!(e.doc.model.to_json().unwrap(), before);
+        assert!(!target.exists());
+        dispatch(&mut e, &mut s, Action::Migrate).unwrap();
+        dispatch(&mut e, &mut s, Action::ConfirmMigration).unwrap();
+        assert!(path(&mut e, &mut s, Purpose::Migrate, &source).is_err());
+        assert!(path(&mut e, &mut s, Purpose::Migrate, &occupied).is_err());
+        let mut changed = raw.to_vec();
+        changed.push(b' ');
+        std::fs::write(&source, changed).unwrap();
+        assert!(path(&mut e, &mut s, Purpose::Migrate, &target).is_err());
+        assert!(!target.exists());
+        assert_eq!(e.doc.model.to_json().unwrap(), before);
+        std::fs::write(&source, raw).unwrap();
+        dispatch(&mut e, &mut s, Action::Cancel).unwrap();
+        dispatch(&mut e, &mut s, Action::Migrate).unwrap();
+        dispatch(&mut e, &mut s, Action::ConfirmMigration).unwrap();
+        path(&mut e, &mut s, Purpose::Migrate, &target).unwrap();
+        assert_eq!(e.doc.model.schema_version(), 17);
+        let receipt = e
+            .doc
+            .model
+            .composition_view()
+            .unwrap()
+            .migration_receipt
+            .as_ref()
+            .unwrap();
+        assert_eq!(receipt.source_schema, 16);
+        assert_eq!(receipt.source_size_bytes, raw.len() as u64);
+        assert_eq!(receipt.source_sha256, digest_text(&digest(raw)));
+        assert_eq!(
+            receipt.source_sha256,
+            "e704ab8adb91a5218bb5f6946ea97fa2524d647d1bd05baf0b228ee145b7a380"
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), raw);
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"sentinel");
+        let saved = std::fs::read_to_string(&target).unwrap();
+        let previous: serde_json::Value = serde_json::from_str(&before).unwrap();
+        let mut now: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        now.as_object_mut()
+            .unwrap()
+            .remove("composition_v1")
+            .expect("schema 17 composition envelope");
+        now["schema_version"] = serde_json::json!(16);
+        assert_eq!(
+            now, previous,
+            "all P2 authored geometry, topology, source and legacy data preserved"
+        );
+        path(&mut e, &mut s, Purpose::Open, &target).unwrap();
+        assert_eq!(e.doc.model.to_json().unwrap(), saved);
+        assert!(!s.dirty(&e));
+        assert!(dispatch(&mut e, &mut s, Action::Migrate).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn p3_native_new_creates_composition_without_changing_legacy_constructor() {
         let (mut e, mut s, dir) = fixture();
         assert!(e.doc.model.geometry_v2_view().is_none());
         dispatch(&mut e, &mut s, Action::New).unwrap();
-        assert_eq!(e.doc.model.schema_version(), 16);
+        assert_eq!(e.doc.model.schema_version(), 17);
         assert!(e.doc.model.geometry_v2_view().is_some());
+        assert!(e.doc.model.composition_view().is_some());
         assert!(!s.session.bound);
         assert!(!s.dirty(&e));
         std::fs::remove_dir_all(dir).unwrap();

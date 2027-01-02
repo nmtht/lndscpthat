@@ -5,8 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+geo = { version = "=0.32.0", default-features = false }
 geometry = { path = "../geometry" }
 spatial = { path = "../spatial" }
 terrain = { path = "../terrain" }
 vegetation = { path = "../vegetation" }
 serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

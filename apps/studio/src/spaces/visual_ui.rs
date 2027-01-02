@@ -1,6 +1,7 @@
 //! Native graphical workspace presentation. The primary editor shares a scene; legacy demos retain their layout.
 mod asset_library_ui;
 mod catalog_ui;
+mod composition_ui;
 mod design_graph_ui;
 mod guided_ui;
 mod primary_ui;
@@ -147,6 +148,7 @@ impl Painter<'_, '_, '_> {
             action,
             Action::ApplyText
                 | Action::Guided(super::guided_editor::Edit::Apply)
+                | Action::Composition(visual::composition_author::Edit::Apply)
                 | Action::PlantingConfirm
                 | Action::BrushApply
                 | Action::SourceCreateSite
@@ -2267,6 +2269,7 @@ fn vision_inspector(
             TextKind::LibrarySearch | TextKind::AssetField(..) | TextKind::AssetInstanceSize(..),
         ) => "Библиотека",
         Some(TextKind::GuidedParam(..)) => "Генерация",
+        Some(TextKind::Composition(..)) => "Композиция",
         Some(_) if e.doc.active != Space::Vision => "Свойства объекта",
         _ => "Карточка идеи",
     };
@@ -2288,6 +2291,7 @@ fn vision_inspector(
             TextKind::CatalogField(..) => "Свойства карточки",
             TextKind::GraphParam(..) => "Параметр узла",
             TextKind::GuidedParam(..) => "Параметр генерации",
+            TextKind::Composition(field) => field.label(),
             TextKind::VisionMediaPath(_) => "Путь к фото PNG/JPEG",
             TextKind::ZoneName(_) => "Название функциональной зоны",
             TextKind::ZoneDescription(_) => "Описание назначения",
@@ -4569,7 +4573,13 @@ fn draw_detail_preview(
             5.,
             hint_w - 16.,
             22.,
-            if s.scene_primary && s.tool == Tool::Brush {
+            if s.composition.open {
+                if s.composition.pick.is_some() {
+                    "ЛКМ: выбрать исходник · ПКМ: камера · Esc отменяет выбор"
+                } else {
+                    "Композиция · выбирайте исходники справа · камера свободна"
+                }
+            } else if s.scene_primary && s.tool == Tool::Brush {
                 if compact {
                     "ЛКМ: кисть · применить/отмена в свойствах"
                 } else {
@@ -4849,6 +4859,7 @@ pub(super) struct SceneOverlayKey {
     frame: Rect,
     grips: Vec<(Grip, Vec2)>,
     typed_grips: Vec<(visual::geometry_author::Handle, Vec2)>,
+    composition_markers: Vec<(Vec2, &'static str, Color)>,
     typed_selected: Option<visual::geometry_author::Handle>,
     selected: Option<Grip>,
     segments: Vec<(Vec2, Vec2)>,
@@ -4858,12 +4869,17 @@ pub(super) struct SceneOverlayKey {
     invalid: bool,
     error: Option<String>,
 }
+#[derive(Default)]
+pub(super) struct SceneMemo {
+    geometry: visual::geometry_author::GhostMemo,
+    composition: visual::composition_author::RingMemo,
+}
 fn scene_overlay_key(
     e: &Editor,
     s: &State,
     projection: &super::detail_scene::DetailProjection,
     layout: Layout,
-    memo: &mut visual::geometry_author::GhostMemo,
+    memo: &mut SceneMemo,
 ) -> Option<SceneOverlayKey> {
     if !s.scene_visible(e.doc.active) || s.session.blocks_scene() || s.palette.open {
         return None;
@@ -4876,12 +4892,16 @@ fn scene_overlay_key(
     let to_screen = |pt| visual::scene_point(projection, viewport, pt).map(|at| at - viewport.min);
     let mut key = SceneOverlayKey {
         frame,
-        grips: s
-            .scene_grips(&e.doc.model, e.doc.active, projection, viewport)
-            .into_iter()
-            .map(|(g, pt)| (g, pt - viewport.min))
-            .collect(),
+        grips: if s.composition.open {
+            vec![]
+        } else {
+            s.scene_grips(&e.doc.model, e.doc.active, projection, viewport)
+                .into_iter()
+                .map(|(g, pt)| (g, pt - viewport.min))
+                .collect()
+        },
         typed_grips: vec![],
+        composition_markers: vec![],
         typed_selected: None,
         selected: s.contour_grip.map(|(_, g)| g),
         segments: vec![],
@@ -4891,6 +4911,39 @@ fn scene_overlay_key(
         invalid: false,
         error: None,
     };
+    if s.composition.open {
+        key.grips.clear();
+        use procedural::composition::AnchorRole;
+        for anchor in &s.composition.anchors {
+            if let Some(at) = to_screen(anchor.at) {
+                let (label, tone) = match anchor.role {
+                    AnchorRole::Entrance => ("Вход", Color::srgb(0.4, 0.9, 0.7)),
+                    AnchorRole::Attractor => ("Притяжение", Color::srgb(0.4, 0.75, 1.)),
+                    AnchorRole::Repulsor => ("Отталкивание", Color::srgb(1., 0.62, 0.4)),
+                };
+                key.composition_markers.push((at, label, tone));
+            }
+        }
+        for (points, closed) in memo
+            .composition
+            .get(&s.composition, &e.doc.model, e.load_epoch)
+        {
+            let mut line = |a, b| {
+                if let (Some(a), Some(b)) = (to_screen(a), to_screen(b))
+                    && a.distance(b) > 0.5
+                {
+                    key.segments.push((a, b));
+                }
+            };
+            for pair in points.windows(2) {
+                line(pair[0], pair[1]);
+            }
+            if *closed && points.len() > 2 {
+                line(*points.last().unwrap(), points[0]);
+            }
+        }
+        return (!key.segments.is_empty() || !key.composition_markers.is_empty()).then_some(key);
+    }
     if visual::geometry_author::enabled(s, e) {
         use visual::geometry_author as ga;
         key.typed_grips = ga::screen_grips(s, e, projection, viewport)
@@ -4900,7 +4953,7 @@ fn scene_overlay_key(
         key.typed_selected = s.author.selected.map(|(_, h)| h);
         if s.author.active() && matches!(s.tool, Tool::Path | Tool::Area | Tool::Mask | Tool::Pick)
         {
-            let ghost = memo.get(s, e, projection, viewport);
+            let ghost = memo.geometry.get(s, e, projection, viewport);
             key.error = ghost.error.clone().or_else(|| s.author.error.clone());
             key.invalid = key.error.is_some();
             key.snap = ghost.snap.and_then(to_screen);
@@ -5082,6 +5135,10 @@ fn sync_scene_overlay(
     for &at in &key.dots {
         p.circle(root, at, 4.5, color, PANEL, 1.5);
     }
+    for &(at, label, tone) in &key.composition_markers {
+        p.circle(root, at, 7., tone, PANEL, 2.);
+        p.text(root, at.x + 10., at.y - 10., 118., 20., label, 12., LIGHT);
+    }
     if let Some(at) = key.snap {
         p.circle(root, at, 10., Color::srgba(0., 0., 0., 0.), color, 2.);
         if let Some(label) = key.snap_label {
@@ -5139,7 +5196,7 @@ pub(super) fn draw(
     mut thumbnails: Local<ThumbnailCache>,
     mut images: ResMut<Assets<Image>>,
     mut scene_overlay: Local<Option<(Entity, SceneOverlayKey)>>,
-    mut ghost_memo: Local<visual::geometry_author::GhostMemo>,
+    mut ghost_memo: Local<SceneMemo>,
 ) {
     let size = window.map_or(Vec2::new(1280., 800.), |w| Vec2::new(w.width(), w.height()));
     let layout = Layout::with_inspector(size, state.inspector_collapsed);
@@ -5220,22 +5277,61 @@ pub(super) fn draw(
     }
     header(&mut p, root, &e, &state, size);
     let canvas = p.panel(root, layout.canvas, BG, true);
+    let composition_panel = state.composition.open && e.doc.active == Space::Concept;
+    let fixed_footer = composition_panel && state.editing.is_none();
+    let inspector_height =
+        (layout.inspector.height() - if fixed_footer { 146. } else { 0. }).max(1.);
     let inspector = if state.inspector_collapsed {
         None
     } else {
         let outer = p.panel(root, layout.inspector, PANEL, true);
+        let body = if fixed_footer {
+            p.cmd
+                .spawn((
+                    ChildOf(outer),
+                    Node {
+                        overflow: Overflow::clip(),
+                        ..rect(0., 0., layout.inspector.width(), inspector_height)
+                    },
+                ))
+                .id()
+        } else {
+            outer
+        };
         // Only the inspector body scrolls. Clipped controls are excluded by input.
         let inner = p
             .cmd
             .spawn((
-                ChildOf(outer),
+                ChildOf(body),
                 rect(0., -state.inspector_scroll, layout.inspector.width(), 1.),
             ))
             .id();
         p.measured_parent = Some(inner);
         Some((outer, inner))
     };
-    if e.doc.active == Space::Concept && state.guided.open {
+    if composition_panel {
+        draw_detail_preview(
+            &mut p,
+            canvas,
+            &e,
+            &state,
+            layout.canvas.size(),
+            detail_image.0.clone(),
+            (projection.has_terrain(), projection.omitted_count()),
+            projection.canonical_coverage(),
+        );
+        if let Some((_, inner)) = inspector {
+            composition_ui::inspector(
+                &mut p,
+                inner,
+                &e,
+                &state,
+                layout.inspector.width(),
+                inspector_height,
+                &thumbnails,
+            );
+        }
+    } else if e.doc.active == Space::Concept && state.guided.open {
         draw_plan(
             &mut p,
             canvas,
@@ -5457,18 +5553,18 @@ pub(super) fn draw(
         }
     }
     if let Some((outer, inner)) = inspector {
-        let max = (p.measured_bottom + 12. - layout.inspector.height()).max(0.);
+        let max = (p.measured_bottom + 12. - inspector_height).max(0.);
         state.inspector_scroll_max = max;
         state.inspector_scroll = state.inspector_scroll.clamp(0., max);
         p.cmd.entity(inner).insert(rect(
             0.,
             -state.inspector_scroll,
             layout.inspector.width(),
-            (p.measured_bottom + 12.).max(layout.inspector.height()),
+            (p.measured_bottom + 12.).max(inspector_height),
         ));
         p.measured_parent = None;
         if max > 0. {
-            let h = layout.inspector.height();
+            let h = inspector_height;
             let thumb = (h * h / (h + max)).max(24.);
             let top = (h - thumb - 8.).max(0.) * (state.inspector_scroll / max);
             p.block(
@@ -5478,6 +5574,16 @@ pub(super) fn draw(
                 2.,
                 thumb,
                 Color::srgb(0.43, 0.43, 0.43),
+            );
+        }
+        if fixed_footer {
+            composition_ui::footer(
+                &mut p,
+                outer,
+                &e,
+                &state,
+                layout.inspector.width(),
+                layout.inspector.height(),
             );
         }
     } else {

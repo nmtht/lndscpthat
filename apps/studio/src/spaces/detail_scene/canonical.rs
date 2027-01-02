@@ -58,8 +58,21 @@ pub(super) struct Frame {
 }
 impl Frame {
     pub fn from_project(project: &Project, anchor: Point2, terrain: &TerrainFrame) -> Self {
+        // Live committed rebuild is synchronous and cannot be superseded.
+        Self::from_project_cancellable(project, anchor, terrain, || false)
+            .expect("non-cancelled canonical build")
+    }
+    pub fn from_project_cancellable(
+        project: &Project,
+        anchor: Point2,
+        terrain: &TerrainFrame,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Self> {
+        if cancelled() {
+            return None;
+        }
         let Some(v2) = project.geometry_v2_view() else {
-            return Self::default();
+            return Some(Self::default());
         };
         let faces = terrain.faces(anchor).collect::<Vec<_>>();
         let origin = project.frame().origin;
@@ -79,6 +92,9 @@ impl Frame {
             // face due to a single float32 collapsed sliver.
             const PRECISION_BUDGET_M2: f64 = 1e-4;
             for face in &network.faces {
+                if cancelled() {
+                    return None;
+                }
                 let expected = face.area_m2;
                 frame.coverage.plan_m2 += expected;
                 let mut footprint = DrapedFootprint::from_cached_region(
@@ -176,6 +192,9 @@ impl Frame {
         }
         frame.coverage.missing_m2 = (frame.coverage.plan_m2 - frame.coverage.rendered_m2).max(0.);
         for region in v2.regions.values() {
+            if cancelled() {
+                return None;
+            }
             // Construct detailed layered pavings only where the complete region
             // is surveyed as in P1. Conceptual zones can report visual clipping.
             let allow_partial = !matches!(&region.role, RegionRole::Paving)
@@ -210,7 +229,7 @@ impl Frame {
                 },
             );
         }
-        frame
+        (!cancelled()).then_some(frame)
     }
     pub fn region(&self, id: EntityId) -> Option<&Region> {
         self.regions.get(&id).or_else(|| {

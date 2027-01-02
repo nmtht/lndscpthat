@@ -135,7 +135,7 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
     let (w, h): (f32, f32) = match s.session.modal {
         Modal::Menu => (
             480.,
-            if e.doc.model.geometry_v2_view().is_none() {
+            if e.doc.model.composition_view().is_none() {
                 470.
             } else {
                 424.
@@ -169,11 +169,13 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 ("На главный экран", "Недавние проекты", P::Home),
                 ("Закрыть приложение", "", P::Close),
             ];
-            if e.doc.model.geometry_v2_view().is_none() {
-                list.insert(
-                    4,
-                    ("Создать копию Geometry 2.0", "Новый формат", P::Migrate),
-                );
+            if e.doc.model.composition_view().is_none() {
+                let label = if e.doc.model.geometry_v2_view().is_none() {
+                    "Создать копию Geometry 2.0"
+                } else {
+                    "Создать копию Композиция 3D"
+                };
+                list.insert(4, (label, "Новый формат", P::Migrate));
             }
             for (i, (name, shortcut, action)) in list.into_iter().enumerate() {
                 let y = 65. + i as f32 * 46.;
@@ -242,6 +244,7 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
             );
         }
         Modal::Migration {
+            kind,
             summary,
             source_digest,
         } => {
@@ -251,11 +254,11 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 14.,
                 w - 90.,
                 38.,
-                "Копия Geometry 2.0",
+                format!("Копия {}", kind.title()),
                 23.,
                 LIGHT,
             );
-            p.text(panel, 22., 58., w - 44., 50., "Новые кривые, узлы и контуры. Исходный файл останется неизменным; потребуется новое имя.", 15., LIGHT);
+            p.text(panel, 22., 58., w - 44., 50., "Исходный файл останется неизменным; потребуется новое имя. Существующая геометрия и записи сохраняются.", 15., LIGHT);
             p.text(panel, 22., 112., w - 44., 126., summary.clone(), 14., LIGHT);
             p.text(
                 panel,
@@ -297,7 +300,7 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 if opening {
                     "Открыть проект"
                 } else if migrating {
-                    "Сохранить копию Geometry 2.0"
+                    "Сохранить новую копию проекта"
                 } else {
                     "Сохранить проект как"
                 },

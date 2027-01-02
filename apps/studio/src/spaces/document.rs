@@ -27,11 +27,11 @@ impl Document {
             drafts: Default::default(),
         })
     }
-    /// Only the native editor creates V2 documents. Legacy diagnostic entry
+    /// Only the native editor creates Composition documents. Legacy diagnostic entry
     /// points deliberately continue using the original schema.
-    pub fn new_v2() -> Result<Self, String> {
+    pub fn new_v3() -> Result<Self, String> {
         Ok(Self {
-            model: Project::new_v2(
+            model: Project::new_v3(
                 Crs::Local {
                     name: "Local metres".into(),
                 },
@@ -44,7 +44,7 @@ impl Document {
     }
     pub fn open_native(path: &Path) -> Result<Self, String> {
         match std::fs::metadata(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::new_v2(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::new_v3(),
             Err(e) => Err(e.to_string()),
             Ok(_) => Self::open(path),
         }

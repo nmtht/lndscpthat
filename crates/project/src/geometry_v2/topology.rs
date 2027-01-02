@@ -128,6 +128,8 @@ type PartitionParts = (
     f64,
     f64,
     Vec<IdLineage<TopologyFaceId>>,
+    f64,
+    usize,
 );
 fn history_valid<I: Ord + Copy>(
     items: &[IdLineage<I>],
@@ -275,7 +277,15 @@ pub(super) fn derive(
     for n in &mut nodes {
         n.incident.sort_unstable();
     }
-    let (faces, area, authored, clipped, face_lineage) = partition(g, old)?;
+    let (
+        faces,
+        area,
+        authored,
+        clipped,
+        face_lineage,
+        membership_residual_m2,
+        membership_residual_events,
+    ) = partition(g, old)?;
     Ok(PathNetwork {
         nodes,
         edges,
@@ -283,6 +293,8 @@ pub(super) fn derive(
         area_m2: area,
         authored_area_m2: authored,
         clipped_area_m2: clipped,
+        membership_residual_m2,
+        membership_residual_events,
         node_lineage,
         edge_lineage,
         face_lineage,
@@ -849,6 +861,149 @@ fn audit_overlay_area(
     }
     Ok(result)
 }
+// Independent f64 triangle clipping upper bound, not the integer polygon
+// overlay used by the kernel. Each clip half-plane is expanded by a small
+// local-coordinate floating-point allowance, so exact point/line contacts and
+// roundoff-size derived membership intersections are distinguishable from a
+// meaningful missing area. Author rings and material coverage remain unchanged.
+const MAX_MEMBERSHIP_EVENT_M2: f64 = 1e-6;
+const MAX_MEMBERSHIP_RESIDUAL_M2: f64 = 1e-4;
+fn triangle_overlap_bound(a: [Point2; 3], b: [Point2; 3]) -> Option<f64> {
+    let minmax = |t: [Point2; 3]| {
+        t.iter().fold(
+            (
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |(x, y, mx, my), p| (x.min(p.x), y.min(p.y), mx.max(p.x), my.max(p.y)),
+        )
+    };
+    let (ax, ay, amx, amy) = minmax(a);
+    let (bx, by, bmx, bmy) = minmax(b);
+    if ax > bmx || bx > amx || ay > bmy || by > amy {
+        return Some(0.);
+    }
+    let origin = a[0];
+    let local = |p: Point2| Point2::new(p.x - origin.x, p.y - origin.y);
+    let a = a.map(local);
+    let b = b.map(local);
+    let scale = a
+        .iter()
+        .chain(&b)
+        .map(|p| p.x.abs().max(p.y.abs()))
+        .fold(1., f64::max);
+    let eps = 128. * f64::EPSILON * scale * scale;
+    if !eps.is_finite() || eps > MAX_MEMBERSHIP_EVENT_M2 {
+        return None;
+    }
+    let cross = |u: Point2, v: Point2, w: Point2| {
+        (v.x - u.x).mul_add(w.y - u.y, -(v.y - u.y) * (w.x - u.x))
+    };
+    let mut poly = a.to_vec();
+    let sign = cross(b[0], b[1], b[2]).signum();
+    if sign == 0. {
+        return None;
+    }
+    for j in 0..3 {
+        if poly.is_empty() {
+            return Some(eps);
+        }
+        let u = b[j];
+        let v = b[(j + 1) % 3];
+        let dist = |p| sign * cross(u, v, p) + eps;
+        let mut clipped = Vec::new();
+        let mut last = *poly.last()?;
+        let mut d0 = dist(last);
+        for &point in &poly {
+            let d1 = dist(point);
+            if (d0 >= 0.) != (d1 >= 0.) {
+                let denom = d0 - d1;
+                if !denom.is_finite() || denom == 0. {
+                    return None;
+                }
+                let t = (d0 / denom).clamp(0., 1.);
+                clipped.push(Point2::new(
+                    (point.x - last.x).mul_add(t, last.x),
+                    (point.y - last.y).mul_add(t, last.y),
+                ));
+            }
+            if d1 >= 0. {
+                clipped.push(point)
+            }
+            last = point;
+            d0 = d1;
+        }
+        poly = clipped;
+    }
+    let value = if poly.len() < 3 {
+        0.
+    } else {
+        (1..poly.len() - 1)
+            .map(|j| cross(poly[0], poly[j], poly[j + 1]))
+            .sum::<f64>()
+            .abs()
+            * 0.5
+    };
+    (value.is_finite()).then_some(value + eps)
+}
+fn overlay_sliver_bound(
+    a: &MultiRegion2,
+    b: &MultiRegion2,
+    work: &mut usize,
+) -> Result<Option<f64>, ProjectError> {
+    let at = kernel::triangulate(a).map_err(kerr)?;
+    let bt = kernel::triangulate(b).map_err(kerr)?;
+    let mut sum = 0.;
+    for &a in &at {
+        for &b in &bt {
+            budget(work)?;
+            let Some(area) = triangle_overlap_bound(a, b) else {
+                return Ok(None);
+            };
+            sum += area;
+            if sum > MAX_MEMBERSHIP_EVENT_M2 {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(sum))
+}
+
+#[cfg(test)]
+#[test]
+fn independent_triangle_sliver_bound_rejects_meaningful_membership_loss() {
+    let p = Point2::new;
+    let a = [p(0., 0.), p(10., 0.), p(0., 10.)];
+    let b = [p(10., 0.), p(20., 0.), p(10., 10.)];
+    let c = [p(1., 1.), p(2., 1.), p(1., 2.)];
+    let tiny = triangle_overlap_bound(a, b).unwrap();
+    assert!(tiny <= MAX_MEMBERSHIP_EVENT_M2);
+    assert!(triangle_overlap_bound(a, c).unwrap() >= 0.5);
+}
+
+#[cfg(test)]
+#[test]
+fn actual_curved_triple_membership_contact_has_independent_tiny_bound() {
+    #[derive(Deserialize)]
+    struct Contact {
+        prior: MultiRegion2,
+        next: MultiRegion2,
+        bound: f64,
+    }
+    let raw: Contact =
+        serde_json::from_str(include_str!("fixtures/p3-derived-membership-contact.json")).unwrap();
+    let mut work = 0;
+    let bound = overlay_sliver_bound(&raw.prior, &raw.next, &mut work)
+        .unwrap()
+        .unwrap();
+    assert!(bound > 0. && bound <= MAX_MEMBERSHIP_EVENT_M2);
+    assert!((bound - raw.bound).abs() < 1e-10);
+    assert!(kernel::intersection(&raw.prior, &raw.next).is_err());
+    assert!(audit_overlay_area(&raw.prior, &raw.next, false).unwrap() < 1e-8);
+}
+
 fn partition(g: &mut GeometryV2, old: &PathNetwork) -> Result<PartitionParts, ProjectError> {
     let clip = g.site_region.map(|id| multi(&g.regions[&id].region));
     let excludes = g
@@ -872,6 +1027,8 @@ fn partition(g: &mut GeometryV2, old: &PathNetwork) -> Result<PartitionParts, Pr
     let mut clipped = 0.;
     let mut footprints = Vec::new();
     let mut work = 0usize;
+    let mut membership_residual_m2 = 0.;
+    let mut membership_residual_events = 0;
     for p in ordered {
         let f = kernel::path_footprint(&p.curve, &p.width, &GeometryV2::policy())
             .map_err(|e| err(format!("Дорожка №{}: {e}", p.object_id)))?;
@@ -924,12 +1081,38 @@ fn partition(g: &mut GeometryV2, old: &PathNetwork) -> Result<PartitionParts, Pr
                 next.push(prior);
                 continue;
             }
-            let intersection = kernel::intersection(&prior.region, &poly).map_err(|e| {
-                err(format!(
-                    "Пересечение источников {:?} с №{}: {e}",
-                    prior.source, p.object_id
-                ))
-            })?;
+            let intersection = match kernel::intersection(&prior.region, &poly) {
+                Ok(value) => value,
+                Err(
+                    e @ kernel::V2Error::Precision(
+                        "boolean result lost or exceeded topologically expected area",
+                    ),
+                ) if prior.source.len() > 1 => {
+                    // A quantized pair-membership fragment can meet a third
+                    // ribbon at zero-area or sub-tolerance sliver. Only an
+                    // independent triangle bound may retain the prior face;
+                    // never change its region or skip coverage/overlap audit.
+                    let bound = overlay_sliver_bound(&prior.region, &poly, &mut work)?;
+                    if let Some(bound) =
+                        bound.filter(|v| membership_residual_m2 + v <= MAX_MEMBERSHIP_RESIDUAL_M2)
+                    {
+                        membership_residual_m2 += bound;
+                        membership_residual_events += 1;
+                        next.push(prior);
+                        continue;
+                    }
+                    return Err(err(format!(
+                        "Пересечение источников {:?} с №{}: {e}; независимая граница погрешности {bound:?}",
+                        prior.source, p.object_id
+                    )));
+                }
+                Err(e) => {
+                    return Err(err(format!(
+                        "Пересечение источников {:?} с №{}: {e}",
+                        prior.source, p.object_id
+                    )));
+                }
+            };
             if empty(&intersection) {
                 next.push(prior);
                 continue;
@@ -1146,5 +1329,13 @@ fn partition(g: &mut GeometryV2, old: &PathNetwork) -> Result<PartitionParts, Pr
     if faces.len() > MAX_FACES || !history_valid(&face_lineage, g.counters.next_face, |i| i.0) {
         return Err(err("История граней превышает бюджет"));
     }
-    Ok((faces, sum, authored, clipped, face_lineage))
+    Ok((
+        faces,
+        sum,
+        authored,
+        clipped,
+        face_lineage,
+        membership_residual_m2,
+        membership_residual_events,
+    ))
 }

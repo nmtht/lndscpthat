@@ -1,6 +1,7 @@
 //! Versioned project model and reversible commands. Renderers consume revisions/deltas, not ECS state.
 pub mod asset_library;
 pub mod catalog;
+pub mod composition;
 mod concept_path;
 pub mod design_graph;
 pub mod design_patterns;
@@ -40,7 +41,9 @@ use std::{collections::BTreeMap, error::Error, fmt};
 pub use workflow::Artifact;
 
 pub const LEGACY_SCHEMA_MAX: u32 = 15;
-pub const SCHEMA_VERSION: u32 = 16;
+pub const GEOMETRY_SCHEMA: u32 = 16;
+pub const COMPOSITION_SCHEMA: u32 = 17;
+pub const SCHEMA_VERSION: u32 = COMPOSITION_SCHEMA;
 pub type EntityId = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -88,6 +91,8 @@ pub struct ProjectFile {
     design_graph: design_graph::DesignGraph,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     geometry_v2: Option<geometry_v2::GeometryV2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    composition_v1: Option<composition::CompositionStateV1>,
 }
 fn unique_entities<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -119,6 +124,7 @@ pub enum ProjectError {
     InvalidMetadata,
     InvalidSite(String),
     GeometryV2(String),
+    Composition(String),
     UnsupportedVersion(u32),
     Missing(EntityId),
     IdExhausted,
@@ -127,7 +133,7 @@ pub enum ProjectError {
 }
 impl fmt::Display for ProjectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Self::GeometryV2(message) = self {
+        if let Self::GeometryV2(message) | Self::Composition(message) = self {
             return f.write_str(message);
         }
         write!(f, "{self:?}")
@@ -249,6 +255,7 @@ impl Project {
             vision: VisionLayout::default(),
             design_graph: design_graph::DesignGraph::default(),
             geometry_v2: None,
+            composition_v1: None,
         };
         Self::from_file(file)
     }
@@ -275,6 +282,9 @@ impl Project {
         if let Some(mut canonical) = file.geometry_v2.take() {
             canonical.hydrate_validate(&file)?;
             file.geometry_v2 = Some(canonical);
+        }
+        if let Some(state) = &file.composition_v1 {
+            state.validate_in(&file)?;
         }
         file.sync_schema();
         for e in file.entities.values() {
@@ -359,7 +369,9 @@ impl Project {
             ));
         }
         let mut file: ProjectFile = serde_json::from_str(s)?;
-        if (file.schema_version == SCHEMA_VERSION) != file.geometry_v2.is_some() {
+        if (file.schema_version >= GEOMETRY_SCHEMA) != file.geometry_v2.is_some()
+            || (file.schema_version == COMPOSITION_SCHEMA) != file.composition_v1.is_some()
+        {
             return Err(ProjectError::InvalidMetadata);
         }
         if file.schema_version == 1 && file.site.is_some() {
@@ -569,6 +581,44 @@ impl Project {
         }
     }
     pub fn execute(&mut self, cmd: Command) -> Result<Delta, ProjectError> {
+        if let Command::Delete(id) = &cmd
+            && self
+                .file
+                .composition_v1
+                .as_ref()
+                .is_some_and(|s| s.protects(*id, *id))
+        {
+            return Err(ProjectError::Composition(
+                "Объект используется композициями; сначала устраните связь".into(),
+            ));
+        }
+        if let Command::Replace { id, shape } = &cmd
+            && self
+                .file
+                .composition_v1
+                .as_ref()
+                .is_some_and(|s| !s.guide_accepts(*id, shape))
+        {
+            return Err(ProjectError::Composition(
+                "Направляющая композиции должна оставаться кривой".into(),
+            ));
+        }
+        let detailed_source = match &cmd {
+            Command::CreateDetailedPaving(d) => Some(d.source_surface),
+            Command::CreateGroundCover(d) => Some(d.source_surface),
+            _ => None,
+        };
+        if detailed_source.is_some_and(|id| {
+            self.file
+                .composition_v1
+                .as_ref()
+                .is_some_and(|s| s.domain(id))
+                || self.composition_domain_ids().contains(&id)
+        }) {
+            return Err(ProjectError::Composition(
+                "Нельзя детализировать исходную область композиции; выберите созданную зону".into(),
+            ));
+        }
         if self.file.geometry_v2.is_some() {
             match &cmd {
                 Command::CreateConceptPath(_)

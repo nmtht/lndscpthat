@@ -343,19 +343,15 @@ fn segments_cross(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
         || near_segment(c, a, b)
         || near_segment(d, a, b)
 }
-pub fn polygon_self_intersects(v: &[Point2]) -> bool {
+// Keep the previous exact pairwise predicate as an oracle and exceptional
+// fallback (nonfinite or overflow-scale input to this public helper).
+fn polygon_self_intersects_quadratic(v: &[Point2]) -> bool {
     let n = v.len();
     if n < 3 {
         return true;
     }
     for i in 0..n {
-        let prior = v[(i + n - 1) % n].relative(v[i]);
-        let next = v[(i + 1) % n].relative(v[i]);
-        // Adjacent edges doubled back on one another.
-        if prior.dot(next) > 0.0
-            && prior.cross(next).abs()
-                <= TOLERANCE_M * 0.5 * prior.x.hypot(prior.y).min(next.x.hypot(next.y))
-        {
+        if adjacent_edges_double_back(v, i) {
             return true;
         }
         for j in i + 1..n {
@@ -366,6 +362,87 @@ pub fn polygon_self_intersects(v: &[Point2]) -> bool {
                 return true;
             }
         }
+    }
+    false
+}
+fn adjacent_edges_double_back(v: &[Point2], i: usize) -> bool {
+    let n = v.len();
+    let prior = v[(i + n - 1) % n].relative(v[i]);
+    let next = v[(i + 1) % n].relative(v[i]);
+    prior.dot(next) > 0.0
+        && prior.cross(next).abs()
+            <= TOLERANCE_M * 0.5 * prior.x.hypot(prior.y).min(next.x.hypot(next.y))
+}
+/// Same legacy adjacency and contact predicate, with a conservative broad phase.
+/// A true crossing needs overlapping bounds; endpoint-near-segment needs
+/// bounds separated by less than 0.5 mm. Additional floating-point padding
+/// only broadens candidate selection; it never changes the exact predicate.
+pub fn polygon_self_intersects(v: &[Point2]) -> bool {
+    let n = v.len();
+    if n < 16
+        || v.iter()
+            .any(|p| !p.finite() || p.x.abs() > 1e100 || p.y.abs() > 1e100)
+    {
+        return polygon_self_intersects_quadratic(v);
+    }
+    if (0..n).any(|i| adjacent_edges_double_back(v, i)) {
+        return true;
+    }
+    #[derive(Clone, Copy)]
+    struct BoxedEdge {
+        i: usize,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+    }
+    let scale = v
+        .iter()
+        .map(|p| p.x.abs().max(p.y.abs()))
+        .fold(1., f64::max);
+    let margin = TOLERANCE_M * 0.5 + 8. * f64::EPSILON * scale;
+    // Subtract the nearby endpoints instead of adding 0.5mm to a large
+    // world coordinate, which can round the expansion away at far origins.
+    let separated = |max: f64, min: f64| min > max && min - max > margin;
+    let mut bounds = v
+        .iter()
+        .copied()
+        .zip(v.iter().copied().cycle().skip(1))
+        .take(n)
+        .enumerate()
+        .map(|(i, (a, b))| BoxedEdge {
+            i,
+            min_x: a.x.min(b.x),
+            max_x: a.x.max(b.x),
+            min_y: a.y.min(b.y),
+            max_y: a.y.max(b.y),
+        })
+        .collect::<Vec<_>>();
+    bounds.sort_unstable_by(|a, b| {
+        a.min_x
+            .total_cmp(&b.min_x)
+            .then(a.min_y.total_cmp(&b.min_y))
+            .then(a.i.cmp(&b.i))
+    });
+    let mut active: Vec<BoxedEdge> = Vec::new();
+    for a in bounds {
+        active.retain(|b| !separated(b.max_x, a.min_x));
+        for b in &active {
+            let (i, j) = (a.i.min(b.i), a.i.max(b.i));
+            if j == i + 1
+                || i == 0 && j == n - 1
+                || separated(a.max_y, b.min_y)
+                || separated(b.max_y, a.min_y)
+            {
+                continue;
+            }
+            // Original orientation/order and endpoint proximity checks are
+            // unchanged. Only provably separated boxes were omitted.
+            if segments_cross(v[i], v[(i + 1) % n], v[j], v[(j + 1) % n]) {
+                return true;
+            }
+        }
+        active.push(a);
     }
     false
 }
@@ -420,6 +497,141 @@ mod tests {
             Point2::new(x + 10.0, y + 10.0),
             Point2::new(x, y + 10.0),
         ]
+    }
+    #[test]
+    fn sweep_equals_old_predicate_for_near_contacts_and_far_origins() {
+        for origin in [
+            Point2::new(0., 0.),
+            Point2::new(6_000_000., 5_000_000.),
+            Point2::new(1e12, -1e12),
+        ] {
+            for gap in [0., 0.0002, 0.00049, 0.0005, 0.00051, 0.0008, 0.003, 0.2] {
+                // Two inward fingers meet/touch/nearly touch. Extra collinear
+                // samples ensure the new sweep, not its small-n fallback, runs.
+                let ring = vec![
+                    Point2::new(0., 0.),
+                    Point2::new(1., 0.),
+                    Point2::new(2., 0.),
+                    Point2::new(4., 0.),
+                    Point2::new(4., 3. - gap / 2.),
+                    Point2::new(6., 3. - gap / 2.),
+                    Point2::new(6., 0.),
+                    Point2::new(8., 0.),
+                    Point2::new(10., 0.),
+                    Point2::new(10., 2.),
+                    Point2::new(10., 4.),
+                    Point2::new(10., 6.),
+                    Point2::new(8., 6.),
+                    Point2::new(6., 6.),
+                    Point2::new(6., 3. + gap / 2.),
+                    Point2::new(4., 3. + gap / 2.),
+                    Point2::new(4., 6.),
+                    Point2::new(2., 6.),
+                    Point2::new(0., 6.),
+                    Point2::new(0., 4.),
+                    Point2::new(0., 2.),
+                ];
+                let ring = ring
+                    .into_iter()
+                    .map(|p| origin.offset(p.x, p.y))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    polygon_self_intersects(&ring),
+                    polygon_self_intersects_quadratic(&ring),
+                    "gap={gap}, origin={origin:?}"
+                );
+                if origin == Point2::default() && gap == 0.00049 {
+                    assert!(polygon_self_intersects(&ring));
+                }
+                if origin == Point2::default() && gap == 0.00051 {
+                    assert!(!polygon_self_intersects(&ring));
+                }
+                let mut crossed = ring.clone();
+                crossed.swap(8, 12);
+                assert_eq!(
+                    polygon_self_intersects(&crossed),
+                    polygon_self_intersects_quadratic(&crossed)
+                );
+                let mut retrace = ring.clone();
+                retrace[7] = retrace[9];
+                assert_eq!(
+                    polygon_self_intersects(&retrace),
+                    polygon_self_intersects_quadratic(&retrace)
+                );
+            }
+        }
+    }
+    #[test]
+    fn sweep_matches_quadratic_many_deterministic_random_and_degenerate_rings() {
+        let mut state = 0x91f76af6821be2a7u64;
+        let mut rand = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 11) as f64) / (1u64 << 53) as f64
+        };
+        for case in 0..500 {
+            let n = 16 + case % 100;
+            let o = if case % 2 == 0 {
+                Point2::new(6e6, -5e6)
+            } else {
+                Point2::new(0., 0.)
+            };
+            let mut ring = (0..n)
+                .map(|i| {
+                    let a = TAU * i as f64 / n as f64;
+                    let r = 5. + 15. * rand();
+                    o.offset(a.cos() * r, a.sin() * r)
+                })
+                .collect::<Vec<_>>();
+            if case % 3 == 0 {
+                let a = (rand() * n as f64) as usize;
+                let b = (rand() * n as f64) as usize;
+                ring.swap(a, b);
+            }
+            if case % 7 == 0 {
+                ring[n / 2] = ring[n / 2 - 2];
+            }
+            if case % 11 == 0 {
+                ring[n / 2] = ring[0].offset(rand() * 0.001, rand() * 0.001);
+            }
+            assert_eq!(
+                polygon_self_intersects(&ring),
+                polygon_self_intersects_quadratic(&ring),
+                "case {case}"
+            );
+        }
+        let mut bad = vec![Point2::default(); 20];
+        bad[3].x = f64::NAN;
+        assert_eq!(
+            polygon_self_intersects(&bad),
+            polygon_self_intersects_quadratic(&bad)
+        );
+    }
+    #[test]
+    fn actual_c_radial_outline_exact_old_oracle_and_timing() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            outer: Vec<Point2>,
+        }
+        let f: Fixture =
+            serde_json::from_str(include_str!("../tests/fixtures/p3-c-radial-outline.json"))
+                .unwrap();
+        assert_eq!(f.outer.len(), 3854);
+        let t = std::time::Instant::now();
+        let old = polygon_self_intersects_quadratic(&f.outer);
+        let old_ms = t.elapsed().as_secs_f64() * 1000.;
+        let t = std::time::Instant::now();
+        let new = polygon_self_intersects(&f.outer);
+        let new_ms = t.elapsed().as_secs_f64() * 1000.;
+        assert!(!old);
+        assert_eq!(old, new);
+        eprintln!(
+            "actual C Radial authored ring {} vertices, old quadratic {:.3} ms, broad phase {:.3} ms",
+            f.outer.len(),
+            old_ms,
+            new_ms
+        );
     }
     #[test]
     fn large_coordinates() {

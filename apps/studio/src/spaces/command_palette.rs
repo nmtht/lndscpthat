@@ -166,7 +166,13 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
             "Готовые узоры, дорожки и биопоток",
             "",
             "генерация паттерн узор биопоток",
-            Action::Guided(super::guided_editor::Edit::Open),
+            if model.composition_view().is_some() {
+                Action::Composition(super::visual::composition_author::Edit::Open)
+            } else if model.geometry_v2_view().is_some() {
+                Action::Project(super::project_session::Action::Migrate)
+            } else {
+                Action::Guided(super::guided_editor::Edit::Open)
+            },
             true,
         );
     }
@@ -366,7 +372,7 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
             );
         }
     }
-    if space == Space::Concept {
+    if space == Space::Concept && model.composition_view().is_none() {
         add(
             if graph_open {
                 "Закрыть граф"

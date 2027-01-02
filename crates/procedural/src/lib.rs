@@ -1,4 +1,5 @@
 //! Typed, revision-scoped procedural graph. The cache owns derived values; sources remain project records.
+pub mod composition;
 use geometry::{Point2, Shape};
 use serde::{Deserialize, Serialize};
 use std::{

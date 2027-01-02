@@ -19,6 +19,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowEvent},
 };
 use geometry::{Point2, Shape, Similarity2};
+#[path = "composition_author.rs"]
+pub(super) mod composition_author;
 #[path = "geometry_author.rs"]
 pub(super) mod geometry_author;
 use geometry_author::{Action as GeometryAction, Field as GeometryField};
@@ -70,6 +72,7 @@ pub(super) enum TextKind {
     AssetInstanceSize(EntityId, u8),
     ContourCoordinate(Selection, Grip, u64),
     Geometry(GeometryField),
+    Composition(composition_author::Field),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextEdit {
@@ -162,6 +165,7 @@ pub(super) struct State {
     pub wire: Option<EntityId>,
     pub draft: Vec<Point2>,
     pub author: geometry_author::Author,
+    pub composition: composition_author::Draft,
     pub drawing: bool,
     pub cursor: Option<Vec2>,
     pub saved_revision: u64,
@@ -228,6 +232,7 @@ impl Default for State {
             wire: None,
             draft: vec![],
             author: Default::default(),
+            composition: Default::default(),
             drawing: false,
             cursor: None,
             saved_revision: 0,
@@ -282,6 +287,7 @@ pub(super) enum Action {
     Project(super::project_session::Action),
     Guided(GuidedEdit),
     Geometry(GeometryAction),
+    Composition(composition_author::Edit),
     ContourCoordinates,
     ContourInsert,
     ContourDelete,
@@ -493,6 +499,22 @@ impl State {
     }
     pub(super) fn geometry_operation_active(&self) -> bool {
         self.author.active()
+    }
+    pub(super) fn composition_operation_active(&self) -> bool {
+        self.composition.open
+    }
+    pub(super) fn cancel_composition(&mut self) {
+        self.composition.cancel();
+    }
+    pub(super) fn preview_candidate(
+        &self,
+        load_epoch: u64,
+        revision: u64,
+    ) -> Option<(
+        u64,
+        std::sync::Arc<project::composition::PreparedComposition>,
+    )> {
+        self.composition.preview(load_epoch, revision)
     }
     pub(super) fn clear_drag(&mut self) {
         self.author.drag = None;
@@ -1062,6 +1084,10 @@ impl State {
                 };
                 format!("{width} м")
             }
+            TextKind::Composition(field) => match self.composition.value(field) {
+                Some(value) => value,
+                None => return,
+            },
             TextKind::Geometry(field) => {
                 geometry_author::text_initial(self, e, field).unwrap_or_default()
             }
@@ -1157,6 +1183,7 @@ impl State {
                     | TextKind::GuidedParam(..)
                     | TextKind::ContourCoordinate(..)
                     | TextKind::Geometry(..)
+                    | TextKind::Composition(..)
             ),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
@@ -1176,6 +1203,13 @@ impl State {
             .clone()
             .ok_or("Поле редактирования не открыто")?;
         let value = edit.buffer.trim().to_owned();
+        if let TextKind::Composition(field) = edit.kind {
+            composition_author::text(self, e, field, &value)?;
+            self.editing = None;
+            self.inspector_scroll = self.composition.text_scroll.take().unwrap_or_default();
+            e.status = "Параметр композиции изменён · исходники не менялись".into();
+            return Ok(());
+        }
         if let TextKind::Geometry(field) = edit.kind {
             geometry_author::apply_text(self, e, field, &value)?;
             self.editing = None;
@@ -1437,7 +1471,8 @@ impl State {
             | TextKind::ZoneName(_)
             | TextKind::ZoneDescription(_)
             | TextKind::ContourCoordinate(..)
-            | TextKind::Geometry(..) => {
+            | TextKind::Geometry(..)
+            | TextKind::Composition(..) => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -2852,6 +2887,29 @@ impl State {
                 },
             );
         }
+        if self.composition_operation_active()
+            && !matches!(
+                a,
+                Action::Composition(_)
+                    | Action::DetailView(_)
+                    | Action::Fit
+                    | Action::ToggleInspector
+                    | Action::Snap
+                    | Action::ApplyText
+                    | Action::CancelText
+            )
+        {
+            return Err("Сначала примените или отмените композицию".into());
+        }
+        // Old 2D composition is not a fallback for canonical v17.
+        if e.doc.model.composition_view().is_some()
+            && self.scene_primary
+            && matches!(a, Action::Guided(_) | Action::DesignGraph(_))
+            && !self.guided.open
+            && !self.design.open
+        {
+            return Err("Используйте инструмент «Композиция» в общей 3D-сцене".into());
+        }
         // One modal input scope. No background commands may be dispatched
         // while search is open, even if their old UI nodes still exist.
         match a {
@@ -2976,6 +3034,7 @@ impl State {
             }
             Action::Library(edit) => asset_editor::dispatch(e, self, edit, size)?,
             Action::Geometry(a) => geometry_author::action(self, e, a)?,
+            Action::Composition(edit) => composition_author::action(self, e, edit)?,
             Action::ContourBack => {
                 self.clear_drag();
                 self.contour_grip = None;
@@ -3797,6 +3856,12 @@ impl State {
             }
             Action::ApplyText => self.apply_text(e)?,
             Action::CancelText => {
+                if matches!(
+                    self.editing.as_ref().map(|x| x.kind),
+                    Some(TextKind::Composition(_))
+                ) {
+                    self.inspector_scroll = self.composition.text_scroll.take().unwrap_or_default();
+                }
                 if matches!(
                     self.editing.as_ref().map(|x| x.kind),
                     Some(TextKind::VisionMediaPath(_))
@@ -5103,6 +5168,30 @@ impl State {
             self.action(e, Action::ToggleInspector, size);
             return;
         }
+        if self.composition.open && !ctrl {
+            if key == KeyCode::Escape {
+                if self.composition.pick.take().is_some() {
+                    e.status = "Выбор источника отменён".into();
+                } else {
+                    self.action(
+                        e,
+                        Action::Composition(composition_author::Edit::Close),
+                        size,
+                    );
+                }
+            } else {
+                let view = match key {
+                    KeyCode::Digit1 => Some(Action::DetailView(true)),
+                    KeyCode::Digit2 => Some(Action::DetailView(false)),
+                    KeyCode::KeyF => Some(Action::Fit),
+                    _ => None,
+                };
+                if let Some(action) = view {
+                    self.action(e, action, size);
+                }
+            }
+            return;
+        }
         if key == KeyCode::Escape {
             if self.library.armed.take().is_some() {
                 e.status = "Размещение отменено".into();
@@ -5479,6 +5568,7 @@ struct InspectorContext {
     paving_page: PavingPage,
     planting: bool,
     guided: (bool, guided_editor::Mode, Option<GuidedPick>),
+    composition: (bool, bool),
     detail_3d: bool,
     library: (
         bool,
@@ -5516,6 +5606,7 @@ impl InspectorContext {
             paving_page: s.paving_page,
             planting: s.planting_open,
             guided: (s.guided.open, s.guided.mode(), s.guided.pick),
+            composition: (s.composition.open, s.composition.advanced),
             detail_3d: s.detail_3d,
             library: (
                 s.library.open,
@@ -5541,6 +5632,7 @@ pub(super) struct PointerState {
     source_worker: source_workspace::Worker,
     project_worker: super::project_session::Worker,
     guided_worker: guided_editor::Worker,
+    composition_worker: composition_author::Worker,
     vision_worker: super::vision_media::Worker,
     scene_fly: bool,
     scene_pan: bool,
@@ -5624,7 +5716,13 @@ fn sync_layout(s: &mut State, pointer: &mut PointerState, size: Vec2) -> (Layout
 }
 fn sync_inspector(s: &mut State, e: &Editor, pointer: &mut PointerState) {
     let context = InspectorContext::of(s, e);
-    if pointer.inspector_context.is_some_and(|old| old != context) {
+    if pointer.inspector_context.is_some_and(|old| {
+        old != context
+            && !(old.composition.0
+                && context.composition.0
+                && matches!(old.editing, Some(TextKind::Composition(_)))
+                && context.editing.is_none())
+    }) {
         s.inspector_scroll = 0.;
         s.inspector_scroll_max = 0.;
     }
@@ -5664,13 +5762,30 @@ pub(super) fn input(
         | pointer.guided_worker.poll(&mut e, &mut state)
         | pointer.vision_worker.poll(&mut e, &mut state);
     pointer.source_worker.poll(&mut e, &mut state);
+    let composition_changed = pointer.composition_worker.poll(&mut e, &mut state);
+    let visible = state
+        .preview_candidate(e.load_epoch, e.doc.model.revision())
+        .map(|(id, _)| id);
+    let rendered = projection
+        .composition_preview_status()
+        .filter(|status| Some(status.request_id) == visible);
+    let rendered_serial = rendered
+        .filter(|status| status.visible && !status.pending)
+        .map(|status| status.request_id);
+    let render_issue = rendered.and_then(|status| status.issue.as_ref());
+    if state.composition.rendered_serial != rendered_serial {
+        state.composition.rendered_serial = rendered_serial;
+    }
+    if state.composition.render_issue.as_ref() != render_issue {
+        state.composition.render_issue = render_issue.cloned();
+    }
     let Some(w) = window else {
         events.read().for_each(drop);
         return;
     };
     let window_size = Vec2::new(w.width(), w.height());
     let (layout, mut stale_actions) = sync_layout(&mut state, &mut pointer, window_size);
-    stale_actions |= project_changed;
+    stale_actions |= project_changed || composition_changed;
     sync_inspector(&mut state, &e, &mut pointer);
     let space = e.doc.active;
     let canvas_size = layout.canvas.size();
@@ -6141,6 +6256,17 @@ pub(super) fn input(
                         pointer.scene_drag = None;
                         state.detail_preview_world = None;
                         if let Some(uv) = detail_uv(viewport, local) {
+                            if state.composition.open {
+                                let candidates =
+                                    projection.pick_candidates(uv, &e.doc.model, state.detail_age);
+                                let world = projection.ground(uv);
+                                if let Err(err) = composition_author::pick_scene(
+                                    &mut state, &mut e, candidates, world,
+                                ) {
+                                    e.status = err;
+                                }
+                                continue;
+                            }
                             if state.scene_primary
                                 && e.doc.active == Space::Concept
                                 && matches!(
@@ -8154,6 +8280,96 @@ mod tests {
             load_epoch: 0,
             native: false,
         }
+    }
+    #[test]
+    fn p3_native_source_draft_guard_and_cancel_preserve_exact_document() {
+        use composition_author::{Edit as C, Pick};
+        use project::geometry_v2::{GeometryCommand, MaterialRef, RegionDraft};
+        let mut e = editor();
+        e.doc = Document::new_v3().unwrap();
+        e.doc.active = Space::Concept;
+        e.native = true;
+        let region = geometry::v2::Region2 {
+            outer: vec![
+                Point2::new(0., 0.),
+                Point2::new(50., 0.),
+                Point2::new(50., 40.),
+                Point2::new(0., 40.),
+            ],
+            holes: vec![],
+        };
+        let revision = e.doc.model.revision();
+        let id = e
+            .doc
+            .model
+            .commit_geometry(
+                revision,
+                GeometryCommand::CreateRegion(RegionDraft {
+                    label: "Двор".into(),
+                    note: None,
+                    tint: [90, 140, 100],
+                    region,
+                    material: MaterialRef::Conceptual {
+                        name: "Газон".into(),
+                    },
+                }),
+            )
+            .unwrap()
+            .id;
+        let untouched = e.doc.model.to_json().unwrap();
+        let history = e.doc.model.history_token();
+        let size = Vec2::new(1024., 640.);
+        let mut s = State {
+            scene_primary: true,
+            shared_scene: true,
+            detail_3d: true,
+            ..Default::default()
+        };
+        s.choose(Space::Concept, Some(Selection::Record(id)));
+        s.apply(&mut e, Action::Composition(C::Open), size).unwrap();
+        assert!(s.composition_operation_active());
+        assert!(s.scene_visible(Space::Concept));
+        assert_eq!(s.composition.boundary, Some(id));
+        assert!(!s.composition.ready());
+        assert!(s.apply(&mut e, Action::Undo, size).is_err());
+        assert!(
+            s.apply(
+                &mut e,
+                Action::Project(super::super::project_session::Action::SaveAs),
+                size
+            )
+            .is_err()
+        );
+        assert!(s.apply(&mut e, Action::Tab(Space::Detail), size).is_err());
+        s.apply(&mut e, Action::DetailView(false), size).unwrap();
+        assert!(s.scene_visible(Space::Concept));
+        s.apply(&mut e, Action::Composition(C::Pick(Pick::Entrance)), size)
+            .unwrap();
+        assert!(
+            composition_author::pick_scene(&mut s, &mut e, vec![], Some(Point2::new(0.1, 0.1)))
+                .is_err()
+        );
+        composition_author::pick_scene(&mut s, &mut e, vec![], Some(Point2::new(5., 5.))).unwrap();
+        assert!(!s.composition.ready());
+        s.apply(&mut e, Action::Composition(C::Pick(Pick::Entrance)), size)
+            .unwrap();
+        composition_author::pick_scene(&mut s, &mut e, vec![], Some(Point2::new(45., 35.)))
+            .unwrap();
+        assert!(s.composition.ready());
+        assert!(s.composition.requested);
+        assert!(
+            s.apply(&mut e, Action::Composition(C::Apply), size)
+                .is_err()
+        );
+        assert!(
+            s.preview_candidate(e.load_epoch, e.doc.model.revision())
+                .is_none()
+        );
+        s.apply(&mut e, Action::Composition(C::Close), size)
+            .unwrap();
+        assert!(!s.composition_operation_active());
+        assert_eq!(e.doc.model.to_json().unwrap(), untouched);
+        assert_eq!(e.doc.model.history_token(), history);
     }
     #[test]
     fn p1_stage_projection_and_dna_dock_preserve_author_state() {

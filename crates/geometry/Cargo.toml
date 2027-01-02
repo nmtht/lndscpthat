@@ -10,4 +10,4 @@ earcutr.workspace = true
 geo = { version = "=0.32.0", default-features = false }
 
 [dev-dependencies]
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }

@@ -9,6 +9,7 @@ use geo::{
 use std::collections::BTreeSet;
 
 const MAX_OVERLAY_VERTICES: usize = MAX_SAMPLES * 8;
+const MAX_SWEEP_AREA_M2: f64 = 1e-4;
 fn coord(p: Point2, origin: Point2) -> Coord<f64> {
     Coord {
         x: p.x - origin.x,
@@ -532,6 +533,52 @@ fn overlay_bounds(regions: &[&Region2]) -> Result<(Bounds, f64), V2Error> {
     Ok((bounds, grid))
 }
 
+// Same locked adapter input coordinates and tie-away rounding as before.
+fn overlay_grid_pair(p: Point2, bounds: Bounds, grid: f64) -> (Point2, Point2) {
+    let center = Point2::new(
+        (bounds.max.x - bounds.min.x) * 0.5,
+        (bounds.max.y - bounds.min.y) * 0.5,
+    );
+    let component = |v: f64| {
+        let scaled = v * grid.recip();
+        f64::from((scaled + 0.5_f64.copysign(scaled)) as i32) * grid
+    };
+    let centered = relative(relative(p, bounds.min), center);
+    let snapped = Point2::new(component(centered.x), component(centered.y));
+    (centered, snapped)
+}
+// The moving segment between a,b and qa,qb at any interpolation time lies
+// inside their four-point convex hull. If the hull is a quadrilateral, a
+// diagonal triangulates it; if one point is interior, one triple is the
+// whole hull. Therefore the sum of the two largest of all four triangle
+// areas is an upper bound in every ordering (including degenerate contacts).
+// Use local coordinates and an explicit conservative floating-point bound:
+// differences/products/determinant of coordinates bounded by S contribute
+// less than 64 eps*S² absolute error, padded before taking half area.
+fn triangle_area_upper(a: Point2, b: Point2, c: Point2) -> f64 {
+    let scale = [a, b, c]
+        .into_iter()
+        .map(|p| p.x.abs().max(p.y.abs()))
+        .fold(1., f64::max);
+    let det = cross(relative(b, a), relative(c, a)).abs();
+    (det + 64. * f64::EPSILON * scale * scale) * 0.5
+}
+fn edge_sweep_bounds(a: Point2, b: Point2, qa: Point2, qb: Point2) -> (f64, f64) {
+    let d = a.distance(qa).max(b.distance(qb));
+    // Retain the enclosing oriented rectangle from the established guard as
+    // an independent alternative upper bound (pad arithmetic conservatively).
+    let rectangle = 2. * d * (a.distance(b) + 2. * d) * (1. + 32. * f64::EPSILON);
+    let mut areas = [
+        triangle_area_upper(a, b, qa),
+        triangle_area_upper(a, b, qb),
+        triangle_area_upper(a, qa, qb),
+        triangle_area_upper(b, qa, qb),
+    ];
+    areas.sort_by(f64::total_cmp);
+    let hull = (areas[2] + areas[3]) * (1. + 4. * f64::EPSILON);
+    (rectangle, rectangle.min(hull))
+}
+
 // A valid derived footprint can contain vertices one grid step apart after
 // an earlier boolean. Distance <= 2 grid alone is not evidence that these
 // vertices collapse. Verify the actual quantized working contours instead.
@@ -539,7 +586,8 @@ fn overlay_bounds(regions: &[&Region2]) -> Result<(Bounds, f64), V2Error> {
 // or a second polygon approximation. A duplicate rounded vertex may be
 // coalesced only if the resulting ring is still valid, retains orientation
 // and all holes; an entire thin ring/hole may NEVER disappear. The swept
-// edge rectangle gives a conservative symmetric-difference upper bound.
+// edge convex hull (or enclosing rectangle, whichever is tighter) gives a
+// conservative symmetric-difference upper bound without moving any author vertices.
 fn verify_overlay_grid(
     regions: &[&Region2],
     bounds: Bounds,
@@ -553,35 +601,20 @@ fn verify_overlay_grid(
     if !risky {
         return Ok(None);
     }
-    const MAX_SWEEP_AREA_M2: f64 = 1e-4;
-    let center = Point2::new(
-        (bounds.max.x - bounds.min.x) * 0.5,
-        (bounds.max.y - bounds.min.y) * 0.5,
-    );
-    // Match i_float 1.15 FloatPointAdapter::float_to_int and its
-    // FloatNumber::to_i32 operation order, including ties/boundary rounding.
-    let snap_component = |v: f64| {
-        let scaled = v * grid.recip();
-        f64::from((scaled + 0.5_f64.copysign(scaled)) as i32) * grid
-    };
-    let snap = |p: Point2| {
-        let local = relative(p, bounds.min);
-        let centered = relative(local, center);
-        let snapped = Point2::new(snap_component(centered.x), snap_component(centered.y));
-        (centered, snapped)
-    };
     let mut swept = 0.0;
     let mut result = Vec::with_capacity(regions.len());
     for r in regions {
         let mut ring = |source: &[Point2]| -> Result<Vec<Point2>, V2Error> {
-            let vertices = source.iter().copied().map(snap).collect::<Vec<_>>();
+            let vertices = source
+                .iter()
+                .copied()
+                .map(|p| overlay_grid_pair(p, bounds, grid))
+                .collect::<Vec<_>>();
             for i in 0..vertices.len() {
                 let (a, qa) = vertices[i];
                 let (b, qb) = vertices[(i + 1) % vertices.len()];
-                let d = a.distance(qa).max(b.distance(qb));
-                // The entire linear edge sweep fits inside an oriented
-                // rectangle of width 2d and length |b-a| + 2d.
-                swept += 2.0 * d * (a.distance(b) + 2.0 * d);
+                let (_, bound) = edge_sweep_bounds(a, b, qa, qb);
+                swept = (swept + bound) * (1. + 4. * f64::EPSILON);
                 if !swept.is_finite() || swept > MAX_SWEEP_AREA_M2 {
                     return Err(V2Error::Precision("overlay grid area bound exceeded"));
                 }
@@ -1041,4 +1074,104 @@ pub fn path_footprint(
         triangles,
         area_m2,
     })
+}
+
+#[cfg(test)]
+mod grid_sweep_tests {
+    use super::*;
+    #[derive(Deserialize)]
+    struct Witness {
+        seed: u64,
+        subject: MultiRegion2,
+        clip: MultiRegion2,
+        geos_quantization_diff_m2: f64,
+        geos_difference_area_m2: f64,
+    }
+    #[test]
+    fn exact_native_c_operands_fit_unchanged_grid_area_cap() {
+        let witnesses: Vec<Witness> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/p3-c-overlay-contact.json"
+        ))
+        .unwrap();
+        assert_eq!(witnesses.len(), 3);
+        for w in witnesses {
+            let inputs = w
+                .subject
+                .regions
+                .iter()
+                .chain(&w.clip.regions)
+                .collect::<Vec<_>>();
+            let (bounds, grid) = overlay_bounds(&inputs).unwrap();
+            let mut old = 0.;
+            let mut tight = 0.;
+            for r in &inputs {
+                for ring in std::iter::once(&r.outer).chain(&r.holes) {
+                    let pairs = ring
+                        .iter()
+                        .copied()
+                        .map(|p| overlay_grid_pair(p, bounds, grid))
+                        .collect::<Vec<_>>();
+                    for j in 0..pairs.len() {
+                        let (a, qa) = pairs[j];
+                        let (b, qb) = pairs[(j + 1) % pairs.len()];
+                        let (rect, bound) = edge_sweep_bounds(a, b, qa, qb);
+                        old += rect;
+                        tight += bound;
+                    }
+                }
+            }
+            assert!(old > MAX_SWEEP_AREA_M2, "old bound {}: {old}", w.seed);
+            assert!(
+                tight > w.geos_quantization_diff_m2 && tight < MAX_SWEEP_AREA_M2,
+                "seed {}: tight={tight} actual={}",
+                w.seed,
+                w.geos_quantization_diff_m2
+            );
+            assert!(
+                verify_overlay_grid(&inputs, bounds, grid)
+                    .unwrap()
+                    .is_some()
+            );
+            let area = difference(&w.subject, &w.clip).unwrap().area_m2();
+            assert!(
+                (area - w.geos_difference_area_m2).abs() < 1e-4,
+                "seed {} actual area={area} GEOS={}",
+                w.seed,
+                w.geos_difference_area_m2
+            );
+            eprintln!(
+                "C{} actual original bound={old:.9e}, tighter bound={tight:.9e}, GEOS quantized diff={:.9e}, exact difference area delta={:.9e}",
+                w.seed,
+                w.geos_quantization_diff_m2,
+                (area - w.geos_difference_area_m2).abs()
+            );
+        }
+    }
+    #[test]
+    fn meaningful_displacement_still_exceeds_unchanged_cap_and_cannot_be_ignored() {
+        let p = Point2::new;
+        let (_, tangent) =
+            edge_sweep_bounds(p(0., 0.), p(10., 0.), p(0.000001, 0.), p(10.000001, 0.));
+        assert!(tangent < 1e-8);
+        let (_, normal) = edge_sweep_bounds(p(0., 0.), p(10., 0.), p(0., 0.001), p(10., 0.001));
+        assert!(normal >= 0.01);
+        // Direct audit at a deliberately coarse test grid, with a valid tiny
+        // derived collinear edge to exercise the risky quantized-ring branch.
+        let r = Region2 {
+            outer: vec![
+                p(0., 0.),
+                p(0.0001, 0.),
+                p(100.00023, 0.),
+                p(100.00023, 100.00039),
+                p(0., 100.00039),
+            ],
+            holes: vec![],
+        };
+        r.validate_topology().unwrap();
+        let bounds = Bounds::points(&r.outer).unwrap();
+        assert!(matches!(
+            verify_overlay_grid(&[&r], bounds, 0.001),
+            Err(V2Error::Precision("overlay grid area bound exceeded"))
+        ));
+    }
 }

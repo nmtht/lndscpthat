@@ -262,6 +262,364 @@ fn top_area(tops: &[[DVec3; 3]]) -> f64 {
         .map(|t| area2(xz(t[0]), xz(t[1]), xz(t[2])).abs() * 0.5)
         .sum()
 }
+
+/// Same-plane visual retessellation: P2 author triangulation is already valid,
+/// but clipping thousands of long, narrow triangles independently can create
+/// a great many artificial internal seams on a single TIN triangle. Their
+/// f32-collapsed area can exceed the strict whole-network loss budget.
+/// Recover the topology of the actual region∩TIN plane, restore EVERY
+/// topology vertex to an exact source/TIN boundary vertex or intersection,
+/// and triangulate that boundary itself. Never send overlay-grid coordinates
+/// or change source/TIN geometry. Failed proof leaves the original f64
+/// clipped triangles unchanged, for the existing strict precision gate.
+fn retessellate_tin_plane(
+    source: &geometry::v2::MultiRegion2,
+    face: [DVec3; 3],
+    original: &[[DVec3; 3]],
+    lost_before: f64,
+    snap_limit: f64,
+) -> Option<Vec<[DVec3; 3]>> {
+    use geometry::v2::{MultiRegion2, Region2};
+    let clip = MultiRegion2 {
+        regions: vec![Region2 {
+            outer: face.map(|p| Point2::new(p.x, p.z)).to_vec(),
+            holes: vec![],
+        }],
+    };
+    let overlay = geometry::v2::intersection(source, &clip).ok()?;
+    if overlay.regions.is_empty() {
+        return None;
+    }
+    let plane = face.map(xz);
+    let mut segments = Vec::new();
+    // The exact TIN edges (including vertices) and exact original boundary
+    // segments clipped to this actual plane. Source coordinates are local
+    // f64 only; no secondary float/grid snapping of the authoring model.
+    for i in 0..3 {
+        segments.push([plane[i], plane[(i + 1) % 3]]);
+    }
+    for region in &source.regions {
+        for ring in std::iter::once(&region.outer).chain(region.holes.iter()) {
+            for i in 0..ring.len() {
+                let a = DVec2::new(ring[i].x, ring[i].y);
+                let b = DVec2::new(ring[(i + 1) % ring.len()].x, ring[(i + 1) % ring.len()].y);
+                if let Some([lo, hi]) = segment_interval(a, b, plane) {
+                    let at = |t| {
+                        if t == 0. {
+                            a
+                        } else if t == 1. {
+                            b
+                        } else {
+                            a + (b - a) * t
+                        }
+                    };
+                    segments.push([at(lo), at(hi)]);
+                }
+            }
+        }
+    }
+    let vertices = segments.iter().flatten().copied().collect::<Vec<_>>();
+    let restore = |ring: &[Point2]| -> Option<Vec<Point2>> {
+        let mut exact = Vec::with_capacity(ring.len());
+        for p in ring {
+            let wanted = DVec2::new(p.x, p.y);
+            let nearest = vertices.iter().copied().min_by(|a, b| {
+                a.distance_squared(wanted)
+                    .total_cmp(&b.distance_squared(wanted))
+            })?;
+            // The overlay is for topology ONLY. If an output vertex is not
+            // identifiable as an exact source/TIN boundary intersection,
+            // fail closed rather than use the overlay's rounded coordinate.
+            let distance = nearest.distance(wanted);
+            if distance > snap_limit {
+                return None;
+            }
+            // Numerical duplicates of the same exact intersection are
+            // harmless, but two distinct equally plausible vertices are
+            // not. Reject that topology rather than choose a wrong edge.
+            if vertices.iter().any(|v| {
+                v.distance(nearest) > 2e-10
+                    && (v.distance(wanted) - distance).abs() <= 2e-9
+                    && v.distance(wanted) <= snap_limit
+            }) {
+                return None;
+            }
+            exact.push(Point2::new(nearest.x, nearest.y));
+        }
+        // Kernel rings are open. Two distinct output vertices that restore
+        // to the same exact point are ambiguous and must not be collapsed.
+        if exact.len() < 3
+            || exact.first() == exact.last()
+            || exact.windows(2).any(|w| w[0] == w[1])
+        {
+            return None;
+        }
+        for i in 0..exact.len() {
+            let a = DVec2::new(exact[i].x, exact[i].y);
+            let b = DVec2::new(
+                exact[(i + 1) % exact.len()].x,
+                exact[(i + 1) % exact.len()].y,
+            );
+            if !boundary_segment_covered(a, b, &segments) {
+                return None;
+            }
+        }
+        Some(exact)
+    };
+    let restored = MultiRegion2 {
+        regions: overlay
+            .regions
+            .iter()
+            .map(|r| {
+                Some(Region2 {
+                    outer: restore(&r.outer)?,
+                    holes: r
+                        .holes
+                        .iter()
+                        .map(|h| restore(h))
+                        .collect::<Option<Vec<_>>>()?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?,
+    }
+    .canonicalized()
+    .ok()?;
+    let triangles = geometry::v2::triangulate(&restored).ok()?;
+    let result = triangles
+        .into_iter()
+        .map(|t| t.map(|p| height_on(face, DVec2::new(p.x, p.y))))
+        .collect::<Vec<_>>();
+    // Both sets describe the same plane intersection. Require a stringent
+    // absolute conservation check in addition to restored boundary support
+    // and validated outer/hole topology. Tiny numerical closure differences
+    // cannot accumulate beyond the separate whole-network coverage gate.
+    let original_area = top_area(original);
+    let result_area = top_area(&result);
+    if result.is_empty()
+        || (result_area - original_area).abs() > 1e-8
+        || !result.iter().flatten().all(|p| p.is_finite())
+    {
+        return None;
+    }
+    let lost_after = precision_loss(&result);
+    if lost_after + 1e-12 >= lost_before {
+        return None;
+    }
+    // Additional bidirectional membership audit against the already exact
+    // canonical author-triangle intersection, not the overlay output. Every
+    // new triangle's vertices, edge midpoints and interior are on the old
+    // plane/material domain, and every old material triangle interior is
+    // retained. Together with exact supported boundary cycles and conserved
+    // area this rules out an equal-area relocated patch or filled hole.
+    let bounds = |mesh: &[[DVec3; 3]]| {
+        mesh.iter()
+            .map(|t| {
+                let q = t.map(xz);
+                let lo = q[0].min(q[1]).min(q[2]) - DVec2::splat(2e-9);
+                let hi = q[0].max(q[1]).max(q[2]) + DVec2::splat(2e-9);
+                (q, lo, hi)
+            })
+            .collect::<Vec<_>>()
+    };
+    let old_bounds = bounds(original);
+    let new_bounds = bounds(&result);
+    let contains = |p: DVec2, mesh: &[([DVec2; 3], DVec2, DVec2)]| {
+        mesh.iter().any(|(q, lo, hi)| {
+            if !p.cmpge(*lo).all() || !p.cmple(*hi).all() {
+                return false;
+            }
+            let sign = area2(q[0], q[1], q[2]).signum();
+            (0..3).all(|i| {
+                let edge = q[(i + 1) % 3] - q[i];
+                sign * cross(edge, p - q[i]) >= -2e-9 * edge.length().max(1.)
+            })
+        })
+    };
+    for t in &result {
+        let q = t.map(xz);
+        let samples = [
+            q[0],
+            q[1],
+            q[2],
+            (q[0] + q[1]) * 0.5,
+            (q[1] + q[2]) * 0.5,
+            (q[2] + q[0]) * 0.5,
+            (q[0] + q[1] + q[2]) / 3.,
+        ];
+        if samples.into_iter().any(|p| !contains(p, &old_bounds)) {
+            return None;
+        }
+    }
+    if original.iter().any(|t| {
+        let q = t.map(xz);
+        !contains((q[0] + q[1] + q[2]) / 3., &new_bounds)
+    }) {
+        return None;
+    }
+    Some(result)
+}
+
+/// The whole restored edge must lie on one or more contiguous, exact clipped
+/// source-boundary segments or on a real TIN edge. A vertex-only match is not
+/// enough: that could silently bridge a concavity or fill a hole. Epsilon is
+/// a nanometre-scale predicate guard for f64 line intersection arithmetic,
+/// not a displacement of any resulting coordinate.
+fn boundary_segment_covered(a: DVec2, b: DVec2, segments: &[[DVec2; 2]]) -> bool {
+    let delta = b - a;
+    let length = delta.length();
+    if length == 0. || !length.is_finite() {
+        return false;
+    }
+    const LINE_EPS: f64 = 2e-9;
+    let mut spans = Vec::new();
+    for [p, q] in segments {
+        if cross(delta, *p - a).abs() > LINE_EPS * length
+            || cross(delta, *q - a).abs() > LINE_EPS * length
+        {
+            continue;
+        }
+        let t = [
+            (*p - a).dot(delta) / delta.length_squared(),
+            (*q - a).dot(delta) / delta.length_squared(),
+        ];
+        let lo = t[0].min(t[1]).max(0.);
+        let hi = t[0].max(t[1]).min(1.);
+        if hi > lo {
+            spans.push([lo, hi]);
+        }
+    }
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    // For a tiny edge do not allow the epsilon to stand in for its entire
+    // length: require actual supporting intervals even at that scale.
+    let tolerance = (LINE_EPS / length).min(1e-5);
+    let mut end = 0.;
+    for [lo, hi] in spans {
+        if lo > end + tolerance {
+            return false;
+        }
+        end = f64::max(end, hi);
+        if end >= 1. - tolerance {
+            return true;
+        }
+    }
+    false
+}
+
+fn precision_loss(tops: &[[DVec3; 3]]) -> f64 {
+    // Both authored conceptual lift levels share XY representability. Test
+    // the actual f32 world coordinates, not a fictive tile-local GPU domain.
+    tops.iter()
+        .filter(|t| {
+            !DrapedFootprint::gpu_top_valid(t, super::canonical::PATH_LIFT)
+                || !DrapedFootprint::gpu_top_valid(t, super::concept_render::SURFACE_HEIGHT)
+        })
+        .map(|t| xy_triangle_area(*t))
+        .sum()
+}
+fn xy_triangle_area(t: [DVec3; 3]) -> f64 {
+    area2(xz(t[0]), xz(t[1]), xz(t[2])).abs() * 0.5
+}
+
+/// Only canonical terrain footprints use this seam-removal fallback. Ordinary
+/// flat geometry and every fully representable TIN plane keep prior cached
+/// author triangulation. Retessellate the high-loss planes first, stopping
+/// once tiny residual loss is well below the whole-network absolute cap;
+/// the final renderer still independently enforces that unchanged cap.
+fn canonical_tin_tops(
+    region: &geometry::v2::Region2,
+    triangles: &[[Point2; 3]],
+    anchor: Point2,
+    faces: &[[DVec3; 3]],
+) -> Vec<[DVec3; 3]> {
+    use geometry::v2::{MultiRegion2, Region2};
+    let mut groups = vec![Vec::new(); faces.len()];
+    // Preserve P2's original subject-major/TIN-minor triangle sequence.
+    // Grouping is only for seam repair, never a reason to reorder a valid
+    // prior footprint. A repaired plane is substituted once, at its first
+    // occurrence; every unchanged triangle keeps its previous order.
+    let mut sequence = Vec::new();
+    for triangle in triangles {
+        let subject = triangle.map(|p| xz(local64(p, anchor)));
+        for (i, (face, group)) in faces.iter().zip(&mut groups).enumerate() {
+            let before = group.len();
+            clip_top(subject, std::slice::from_ref(face), group);
+            sequence.extend((before..group.len()).map(|index| (i, index)));
+        }
+    }
+    let mut repaired = vec![false; groups.len()];
+    let mut risky = groups
+        .iter()
+        .enumerate()
+        .filter_map(|(i, group)| {
+            let loss = precision_loss(group);
+            (loss > 0.).then_some((i, loss))
+        })
+        .collect::<Vec<_>>();
+    let mut total: f64 = risky.iter().map(|(_, loss)| loss).sum();
+    // A single group with multiple genuine sub-grid slivers is retained if
+    // already cheap enough. Precision is not "fixed" by hiding a large face.
+    if total > 1e-6 {
+        let local_ring = |ring: &[Point2]| {
+            ring.iter()
+                .map(|p| {
+                    let v = local64(*p, anchor);
+                    Point2::new(v.x, v.z)
+                })
+                .collect::<Vec<_>>()
+        };
+        let local = Region2 {
+            outer: local_ring(&region.outer),
+            holes: region.holes.iter().map(|h| local_ring(h)).collect(),
+        };
+        let (mut lo, mut hi) = (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY));
+        for p in local.outer.iter().chain(local.holes.iter().flatten()) {
+            let q = DVec2::new(p.x, p.y);
+            lo = lo.min(q);
+            hi = hi.max(q);
+        }
+        // Only controls identification of exact existing intersections; no
+        // rounded coordinate survives restoration. Kernel overlay grid is
+        // based on local span, so account for the actual TIN triangle too.
+        let source = MultiRegion2 {
+            regions: vec![local],
+        };
+        risky.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        for (i, lost) in risky {
+            if total <= 1e-6 {
+                break;
+            }
+            let face = faces[i];
+            let mut min = lo;
+            let mut max = hi;
+            for p in face {
+                let q = xz(p);
+                min = min.min(q);
+                max = max.max(q);
+            }
+            let snap_limit = ((max - min).max_element() * 2e-8).max(1e-9);
+            if let Some(next) = retessellate_tin_plane(&source, face, &groups[i], lost, snap_limit)
+            {
+                let after = precision_loss(&next);
+                total = (total - lost + after).max(0.);
+                groups[i] = next;
+                repaired[i] = true;
+            }
+        }
+    }
+    let mut substituted = vec![false; groups.len()];
+    let mut tops = Vec::with_capacity(groups.iter().map(Vec::len).sum());
+    for (i, index) in sequence {
+        if repaired[i] {
+            if !substituted[i] {
+                tops.extend_from_slice(&groups[i]);
+                substituted[i] = true;
+            }
+        } else {
+            tops.push(groups[i][index]);
+        }
+    }
+    tops
+}
 /// Clip a boundary edge to one terrain triangle, returning the interval in
 /// the original edge. This splits exact paving sides at every terrain crease.
 fn segment_interval(a: DVec2, b: DVec2, face: [DVec2; 3]) -> Option<[f64; 2]> {
@@ -418,15 +776,14 @@ impl DrapedFootprint {
         if !expected.is_finite() || expected <= 0. || triangles.is_empty() {
             return None;
         }
-        let mut tops = Vec::new();
-        for triangle in triangles {
-            let subject = triangle.map(|p| xz(local64(p, anchor)));
-            if frame.tin.is_some() {
-                clip_top(subject, faces, &mut tops);
-            } else {
-                tops.push(subject.map(|p| DVec3::new(p.x, 0., p.y)));
-            }
-        }
+        let tops = if frame.tin.is_some() {
+            canonical_tin_tops(region, triangles, anchor, faces)
+        } else {
+            triangles
+                .iter()
+                .map(|t| t.map(|p| local64(p, anchor)))
+                .collect()
+        };
         let covered = top_area(&tops);
         let tolerance = 1e-7 * expected.max(1.);
         if covered <= 1e-12
@@ -661,6 +1018,59 @@ mod tests {
             TerrainFrame::from_tin(Arc::new(src.build().unwrap())),
         )
     }
+    #[test]
+    fn exact_tin_plane_retessellation_removes_internal_f32_seam_without_moving_boundary() {
+        use geometry::v2::{MultiRegion2, Region2};
+        // At this world coordinate X=80 and 80+3µm round to the same f32.
+        // The exact source rectangle itself needs no such internal seam:
+        // it arises solely from a valid but unfortunate author triangulation.
+        let p = |x, z| DVec2::new(x, z);
+        let a = p(80., 80.);
+        let b = p(80. + 3e-6, 80.);
+        let c = p(80. + 3e-6, 85.);
+        let d = p(80., 85.);
+        let e = p(85., 80.);
+        let f = p(85., 85.);
+        let face = [
+            DVec3::new(70., 2., 70.),
+            DVec3::new(100., 9., 70.),
+            DVec3::new(70., 5., 100.),
+        ];
+        let source = MultiRegion2 {
+            regions: vec![Region2 {
+                outer: [a, e, f, d].map(|v| Point2::new(v.x, v.y)).to_vec(),
+                holes: vec![],
+            }],
+        };
+        let original =
+            [[a, b, c], [a, c, d], [b, e, f], [b, f, c]].map(|t| t.map(|v| height_on(face, v)));
+        let lost = precision_loss(&original);
+        assert!(lost > 1e-5, "fixture actually loses world-f32 area {lost}");
+        let corrected = retessellate_tin_plane(&source, face, &original, lost, 1e-6)
+            .expect("exact restored plane must be representable");
+        assert_eq!(corrected.len(), 2, "no artificial internal seam");
+        assert_eq!(precision_loss(&corrected), 0.);
+        assert!((top_area(&corrected) - 25.).abs() < 1e-9);
+        assert!((top_area(&corrected) - top_area(&original)).abs() < 1e-9);
+        for vertex in corrected.iter().flatten() {
+            assert!(
+                [a, e, f, d].contains(&xz(*vertex)),
+                "no manufactured/rounded world coordinates"
+            );
+            assert_eq!(*vertex, height_on(face, xz(*vertex)));
+        }
+    }
+
+    #[test]
+    fn restored_edge_support_rejects_shortcuts_across_noncollinear_boundary() {
+        let a = DVec2::new(0., 0.);
+        let b = DVec2::new(1., 0.);
+        let c = DVec2::new(1., 1.);
+        assert!(!boundary_segment_covered(a, c, &[[a, b], [b, c]]));
+        let m = DVec2::new(0.5, 0.);
+        assert!(boundary_segment_covered(a, b, &[[a, m], [m, b]]));
+    }
+
     /// Optional bounded independent oracle export, from the exact production
     /// cached-region -> TIN clip path (f64 before renderer float conversion).
     #[test]

@@ -12,6 +12,17 @@ use std::collections::{BTreeMap, BTreeSet};
 /// detailed paving. The original polygon and elevation remain unchanged.
 pub(super) const SURFACE_HEIGHT: f64 = 0.014;
 
+/// Presentation-only depth priority for authored canonical surfaces. A small
+/// nested sketch must remain visible over its coplanar enclosing area. These
+/// bounded bands are independent of the document size and never move vertices;
+/// generated zones and legacy/noncanonical surfaces use no bias.
+pub(super) fn authored_depth_bias(area_m2: f64) -> u8 {
+    if !area_m2.is_finite() || area_m2 <= 0. {
+        return 0;
+    }
+    (13. - area_m2.log2()).round().clamp(0., 16.) as u8
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ConceptObject {
     Surface {
@@ -116,12 +127,15 @@ pub(super) fn objects(project: &Project) -> impl Iterator<Item = (EntityId, Conc
 #[derive(Clone, Debug)]
 pub(super) enum Bounds {
     Surface(DrapedFootprint),
+    /// Native generation uses only the retained canonical top triangles.
+    CanonicalSurface(DrapedFootprint),
     Symbol(SymbolBounds),
 }
 impl Bounds {
     pub fn hit(&self, ray: DetailRay) -> Option<f64> {
         match self {
             Self::Surface(footprint) => footprint.hit(ray, SURFACE_HEIGHT),
+            Self::CanonicalSurface(footprint) => footprint.hit_top(ray, SURFACE_HEIGHT),
             Self::Symbol(bounds) => bounds.hit(ray),
         }
     }
@@ -189,9 +203,55 @@ pub(super) struct Library {
     stem: Option<Handle<Mesh>>,
     stem_material: Option<Handle<StandardMaterial>>,
     crown_materials: BTreeMap<u8, Handle<StandardMaterial>>,
-    surface_materials: BTreeMap<[u8; 3], Handle<StandardMaterial>>,
+    surface_materials: BTreeMap<([u8; 3], u8), Handle<StandardMaterial>>,
 }
 impl Library {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_surface_mesh(
+        &mut self,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        id: EntityId,
+        tint: [u8; 3],
+        mesh: Mesh,
+        preview: bool,
+        depth_bias: u8,
+    ) {
+        let material = self
+            .surface_materials
+            .entry((tint, depth_bias))
+            .or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color: Color::srgb_u8(tint[0], tint[1], tint[2]),
+                    perceptual_roughness: 1.,
+                    unlit: true,
+                    depth_bias: f32::from(depth_bias),
+                    ..default()
+                })
+            })
+            .clone();
+        let mut entity = commands.spawn((
+            Name::new(if preview {
+                "Composition preview / exact native zone".into()
+            } else {
+                format!("Concept surface {id}: schematic authored footprint")
+            }),
+            DetailMesh,
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(material),
+            Transform::IDENTITY,
+            bevy::light::NotShadowCaster,
+            RenderLayers::layer(LAYER),
+        ));
+        if preview {
+            entity.insert(super::composition_preview::PreviewMesh);
+        } else {
+            entity.insert(ConceptPart { id, slot: 0 });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         &mut self,
         commands: &mut Commands,
@@ -200,36 +260,16 @@ impl Library {
         id: EntityId,
         object: &ConceptObject,
         bounds: &Bounds,
+        depth_bias: u8,
     ) -> bool {
         match (object, bounds) {
             (ConceptObject::Surface { tint, .. }, Bounds::Surface(footprint)) => {
                 let Some(mesh) = footprint.mesh(0., SURFACE_HEIGHT, Vec2::ONE, true) else {
                     return false;
                 };
-                let material = self
-                    .surface_materials
-                    .entry(*tint)
-                    .or_insert_with(|| {
-                        materials.add(StandardMaterial {
-                            base_color: Color::srgb_u8(tint[0], tint[1], tint[2]),
-                            perceptual_roughness: 1.,
-                            unlit: true,
-                            ..default()
-                        })
-                    })
-                    .clone();
-                commands.spawn((
-                    Name::new(format!(
-                        "Concept surface {id}: schematic authored footprint"
-                    )),
-                    DetailMesh,
-                    ConceptPart { id, slot: 0 },
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(material),
-                    Transform::IDENTITY,
-                    bevy::light::NotShadowCaster,
-                    RenderLayers::layer(LAYER),
-                ));
+                self.spawn_surface_mesh(
+                    commands, meshes, materials, id, *tint, mesh, false, depth_bias,
+                );
             }
             (ConceptObject::Symbol { kind, .. }, Bounds::Symbol(b)) => {
                 let mesh = self

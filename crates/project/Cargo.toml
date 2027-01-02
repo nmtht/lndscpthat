@@ -16,3 +16,4 @@ procedural = { path = "../procedural" }
 
 acadrust = { version = "=0.6.9", default-features = false }
 base64 = "0.22"
+sha2 = "=0.10.9"

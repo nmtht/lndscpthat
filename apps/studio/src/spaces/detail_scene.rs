@@ -5,6 +5,7 @@ use crate::grove::{
 };
 mod asset_render;
 mod canonical;
+mod composition_preview;
 mod concept_render;
 mod dense_fixture;
 mod ground_cover;
@@ -22,6 +23,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{PrimitiveTopology, TextureFormat},
 };
+pub(super) use composition_preview::CompositionPreviewStatus;
 use concept_render::{Bounds as ConceptBounds, ConceptObject};
 pub(super) use dense_fixture::dense_project;
 use geometry::{Point2, Shape};
@@ -114,6 +116,8 @@ pub(super) struct DetailProjection {
     anchor: Point2,
     terrain: TerrainFrame,
     canonical: Arc<canonical::Frame>,
+    composition_domains: Arc<BTreeSet<EntityId>>,
+    composition_preview: Option<CompositionPreviewStatus>,
     plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
     paving_bounds: Arc<BTreeMap<EntityId, DrapedFootprint>>,
     cover_bounds: Arc<BTreeMap<EntityId, Vec<Point2>>>,
@@ -138,6 +142,8 @@ impl Default for DetailProjection {
             anchor: Point2::default(),
             terrain: default(),
             canonical: default(),
+            composition_domains: default(),
+            composition_preview: None,
             plant_bounds: default(),
             paving_bounds: default(),
             cover_bounds: default(),
@@ -259,13 +265,69 @@ impl DetailProjection {
         {
             return candidates;
         }
+        if let Some(ray) = self.ray(uv) {
+            let candidates =
+                self.surface_candidates(ray, self.terrain.ground_hit(ray, self.anchor));
+            if candidates.first() == Some(&id) {
+                return candidates;
+            }
+        }
         vec![id]
+    }
+    /// Exact ray hits first; only the arithmetic-equivalent nearest plane is
+    /// area-ranked. No object behind a higher surface can win the flat tie.
+    fn surface_candidates(&self, ray: DetailRay, ground_t: Option<f64>) -> Vec<EntityId> {
+        let mut hits: Vec<_> = self
+            .concept_bounds
+            .iter()
+            .filter_map(|(id, bounds)| {
+                let (ConceptBounds::Surface(_) | ConceptBounds::CanonicalSurface(_)) = bounds
+                else {
+                    return None;
+                };
+                let t = bounds.hit(ray)?;
+                (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005)).then_some((
+                    t,
+                    self.canonical.region(*id).map(|r| r.expected_m2),
+                    *id,
+                ))
+            })
+            .collect();
+        let Some(nearest) = hits.iter().map(|h| h.0).min_by(f64::total_cmp) else {
+            return Vec::new();
+        };
+        // The same draped plane is computed from different triangulations;
+        // allow only numerical noise, not a physical elevation difference.
+        hits.retain(|(t, _, _)| (*t - nearest).abs() <= 1e-7);
+        hits.sort_by(
+            |(a, area_a, id_a), (b, area_b, id_b)| match (area_a, area_b) {
+                (Some(a), Some(b)) => a.total_cmp(b).then_with(|| id_a.cmp(id_b)),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.total_cmp(b).then_with(|| id_a.cmp(id_b)),
+            },
+        );
+        hits.into_iter().map(|(_, _, id)| id).collect()
     }
     pub(super) fn canonical_coverage(&self) -> (f64, f64, f64) {
         let c = self.canonical.coverage;
         (c.plan_m2, c.rendered_m2, c.missing_m2)
     }
+    pub(super) fn composition_preview_status(&self) -> Option<&CompositionPreviewStatus> {
+        self.active
+            .then_some(self.composition_preview.as_ref())
+            .flatten()
+    }
     pub(super) fn pick(&self, uv: Vec2, project: &Project, age: f32) -> Option<EntityId> {
+        // Prepared candidates have provisional IDs and supersede some base
+        // meshes. Do not emit misleading live IDs until explicitly applied.
+        if self
+            .composition_preview
+            .as_ref()
+            .is_some_and(|status| status.visible)
+        {
+            return None;
+        }
         if !(0. ..=1.).contains(&uv.x) || !(0. ..=1.).contains(&uv.y) {
             return None;
         }
@@ -383,19 +445,15 @@ impl DetailProjection {
                             .unwrap_or_else(|| polygon_contains(points, ground))
                     })
                     .map(|(id, _)| *id)
+                    .or_else(|| self.surface_candidates(ray, ground_t).first().copied())
                     .or_else(|| {
-                        self.concept_bounds
+                        // A composition source shows only its true boundary;
+                        // it remains an explicit selectable region in empty
+                        // space, but never wins picking over a generated zone.
+                        self.composition_domains
                             .iter()
-                            .filter_map(|(id, bounds)| {
-                                let ConceptBounds::Surface(_) = bounds else {
-                                    return None;
-                                };
-                                let t = bounds.hit(ray)?;
-                                (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
-                                    .then_some((t, *id))
-                            })
-                            .min_by(|(a, ida), (b, idb)| a.total_cmp(b).then_with(|| ida.cmp(idb)))
-                            .map(|(_, id)| id)
+                            .copied()
+                            .find(|id| self.canonical.region_contains(*id, ground).unwrap_or(false))
                     })
             })
     }
@@ -733,6 +791,10 @@ pub(super) struct DetailCache {
     terrain_source: Option<TerrainSource>,
     terrain: TerrainFrame,
     canonical: Arc<canonical::Frame>,
+    composition_domains: Arc<BTreeSet<EntityId>>,
+    composition_generated: BTreeSet<EntityId>,
+    composition_preview: composition_preview::Coordinator,
+    composition_domain_material: Option<Handle<StandardMaterial>>,
     paths: Vec<(EntityId, PathDesign)>,
     plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
     paving_bounds: Arc<BTreeMap<EntityId, DrapedFootprint>>,
@@ -989,7 +1051,15 @@ fn slab(
 fn material_color(key: &str) -> Color {
     // Illustrative, distinct material-family tints; not certified samples.
     let key = key.to_lowercase();
-    if key.contains("clay")
+    if key == "composition:path" {
+        Color::srgb(0.72, 0.66, 0.54)
+    } else if key == "composition:planting" {
+        Color::srgb_u8(87, 123, 82)
+    } else if key == "composition:recreation" {
+        Color::srgb_u8(173, 158, 117)
+    } else if key == "composition:activity" {
+        Color::srgb_u8(192, 143, 109)
+    } else if key.contains("clay")
         || key.contains("brick")
         || key.contains("кирпич")
         || key.contains("клинкер")
@@ -1631,6 +1701,7 @@ pub(super) fn update(
         (With<DetailCamera>, Without<DetailMesh>),
     >,
     old: Query<Entity, With<DetailMesh>>,
+    composition_meshes: Query<Entity, With<composition_preview::PreviewMesh>>,
     markers: Query<Entity, With<DetailMarker>>,
     mut transforms: Query<
         (
@@ -1653,7 +1724,15 @@ pub(super) fn update(
         camera.0.is_active = active;
     }
     if !active {
+        if cache.composition_preview.changed(None, false) {
+            cache.composition_preview.select(None, None);
+            for entity in &composition_meshes {
+                commands.entity(entity).despawn();
+            }
+            composition_preview::set_hidden(&mut commands, default());
+        }
         projection.active = false;
+        projection.composition_preview = None;
         cache.active = false;
         return;
     }
@@ -1831,6 +1910,11 @@ pub(super) fn update(
             cache.anchor,
             &cache.terrain,
         ));
+    }
+    if data_changed || canonical_changed {
+        cache.composition_domains =
+            Arc::new(composition_preview::domains(&e.doc.model, &cache.canonical));
+        cache.composition_generated = composition_preview::generated(&e.doc.model);
     }
     if (source_changed || terrain_changed) && !sources_prepared {
         cache.source_refs = Arc::new(source_refs::prepare(
@@ -2064,6 +2148,7 @@ pub(super) fn update(
         Arc::make_mut(&mut cache.concept_bounds).clear();
         // Clone authored descriptors once per document edit; no procedural
         // SiteSnapshot evaluation or unmanaged scatter in the project renderer.
+        let mut zone_budget = composition_preview::zone_budget();
         for object in cache.objects.clone() {
             match object {
                 DetailObject::Plant(id, plant) => {
@@ -2138,16 +2223,40 @@ pub(super) fn update(
                 DetailObject::Concept(id, mut object) => {
                     if let (ConceptObject::Surface { tint, .. }, Some(region)) =
                         (&mut object, cache.canonical.region(id))
-                        && !matches!(
-                            &region.material,
-                            project::geometry_v2::MaterialRef::LegacyUnknown
-                        )
                     {
-                        let c =
-                            material_color(&canonical_material_key(&e.doc.model, &region.material))
-                                .to_srgba();
-                        *tint = [c.red, c.green, c.blue]
-                            .map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+                        if composition_preview::is_domain(
+                            &cache.canonical,
+                            &cache.composition_domains,
+                            id,
+                        ) {
+                            // Source data retained; don't put a full coincident
+                            // fill below generated zones at the same height.
+                            continue;
+                        }
+                        *tint = composition_preview::tint(&e.doc.model, region, *tint);
+                        if cache.composition_generated.contains(&id) {
+                            match composition_preview::prepare_zone(region, &mut zone_budget) {
+                                Ok((mesh, footprint)) => {
+                                    cache.concept_library.spawn_surface_mesh(
+                                        &mut commands,
+                                        &mut meshes,
+                                        &mut materials,
+                                        id,
+                                        *tint,
+                                        mesh,
+                                        false,
+                                        0,
+                                    );
+                                    Arc::make_mut(&mut cache.concept_bounds)
+                                        .insert(id, ConceptBounds::CanonicalSurface(footprint));
+                                }
+                                Err(issue) => {
+                                    warn!("Native composition zone omitted: {issue}");
+                                    cache.omitted += 1;
+                                }
+                            }
+                            continue;
+                        }
                     }
                     let bounds = match (&object, cache.canonical.region(id)) {
                         (ConceptObject::Surface { .. }, Some(region)) => {
@@ -2159,6 +2268,9 @@ pub(super) fn update(
                         cache.omitted += 1;
                         continue;
                     };
+                    let depth_bias = cache.canonical.region(id).map_or(0, |region| {
+                        concept_render::authored_depth_bias(region.expected_m2)
+                    });
                     if cache.concept_library.spawn(
                         &mut commands,
                         &mut meshes,
@@ -2166,6 +2278,7 @@ pub(super) fn update(
                         id,
                         &object,
                         &bounds,
+                        depth_bias,
                     ) {
                         Arc::make_mut(&mut cache.concept_bounds).insert(id, bounds);
                     } else {
@@ -2216,6 +2329,26 @@ pub(super) fn update(
                         );
                     }
                 }
+            }
+        }
+        // Domain outlines include site-boundary-only sources (not a
+        // Concept surface record) and use actual TIN-draped ring segments.
+        let domain_ids = cache.composition_domains.clone();
+        for &id in domain_ids.iter() {
+            if let Some(mesh) = cache
+                .canonical
+                .region(id)
+                .and_then(composition_preview::domain_mesh)
+            {
+                composition_preview::spawn_domain(
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    &mut cache.composition_domain_material,
+                    id,
+                    mesh,
+                    false,
+                );
             }
         }
         if cache.ground.is_none() {
@@ -2630,6 +2763,64 @@ pub(super) fn update(
             }
         }
     }
+    // A prepared candidate is a session-scoped immutable P2 project.
+    // Camera movement is not a key; render workers run only once per actual
+    // request/author revision/anchor. Keep unchanged native scene entities.
+    let candidate = if primary && e.doc.active == Space::Concept {
+        state
+            .preview_candidate(e.load_epoch, e.doc.model.revision())
+            .filter(|(_, candidate)| candidate.base_revision() == e.doc.model.revision())
+    } else {
+        None
+    };
+    let composition_key = candidate
+        .as_ref()
+        .map(|(request, _)| composition_preview::Key {
+            load_epoch: e.load_epoch,
+            revision: e.doc.model.revision(),
+            request: *request,
+            anchor,
+        });
+    if cache.composition_preview.changed(composition_key, rebuild) {
+        let input = candidate.map(|(_, candidate)| composition_preview::Input {
+            candidate,
+            base: cache.canonical.clone(),
+            base_domains: (*cache.composition_domains).clone(),
+            base_generated: cache.composition_generated.clone(),
+            base_surfaces: cache
+                .objects
+                .iter()
+                .filter_map(|object| match object {
+                    DetailObject::Concept(id, object @ ConceptObject::Surface { .. }) => {
+                        Some((*id, object.clone()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            terrain: terrain.clone(),
+            anchor,
+        });
+        cache.composition_preview.select(composition_key, input);
+        if !rebuild {
+            for entity in &composition_meshes {
+                commands.entity(entity).despawn();
+            }
+        }
+        composition_preview::set_hidden(&mut commands, default());
+    }
+    if let Some(delta) = cache.composition_preview.poll() {
+        let c = &mut *cache;
+        let status = delta.spawn(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+            &mut c.surface_library,
+            &mut c.concept_library,
+            &mut c.composition_domain_material,
+        );
+        c.composition_preview.status = Some(status);
+    }
     cache.revision = Some(e.doc.model.revision());
     cache.load_epoch = e.load_epoch;
     cache.selected = selected;
@@ -2657,6 +2848,8 @@ pub(super) fn update(
         anchor,
         terrain,
         canonical: cache.canonical.clone(),
+        composition_domains: cache.composition_domains.clone(),
+        composition_preview: cache.composition_preview.status.clone(),
         plant_bounds: cache.plant_bounds.clone(),
         paving_bounds: cache.paving_bounds.clone(),
         cover_bounds: cache.cover_bounds.clone(),
@@ -3460,6 +3653,99 @@ mod tests {
         assert_eq!(detail.pick(uv, &project, 1.), Some(path));
         let uv = detail.project(origin.offset(3., -3.), 0.).unwrap();
         assert_eq!(detail.pick(uv, &project, 1.), Some(zone));
+    }
+
+    #[test]
+    fn canonical_nested_authored_regions_pick_smallest_and_cycle_without_obscuring_path() {
+        use project::{Command, ConceptPathDraft, Crs, SurfaceDraft};
+        let origin = Point2::new(500_000., 6_000_000.);
+        let mut legacy = Project::new(
+            Crs::Local {
+                name: "Nested".into(),
+            },
+            origin,
+        )
+        .unwrap();
+        let mut add_surface = |size: f64, label: &str, tint: [u8; 3]| {
+            legacy
+                .execute(Command::CreateConceptSurface(SurfaceDraft {
+                    vertices: [(-size, -size), (size, -size), (size, size), (-size, size)]
+                        .map(|(x, y)| origin.offset(x, y))
+                        .to_vec(),
+                    label: label.into(),
+                    note: None,
+                    tint,
+                    texture_ref: None,
+                }))
+                .unwrap();
+            legacy.records().last().unwrap().0
+        };
+        let outer = add_surface(42., "Outer boundary", [77, 100, 76]);
+        let inner = add_surface(3.25, "Inner exclusion sketch", [165, 150, 115]);
+        assert!(inner > outer);
+        legacy
+            .execute(Command::CreateConceptPath(ConceptPathDraft {
+                points: vec![origin.offset(-8., 2.), origin.offset(8., 2.)],
+                width_m: 1.,
+                label: "Existing path".into(),
+            }))
+            .unwrap();
+        let path = legacy.concept_paths().next().unwrap().0;
+        let (project, _) = legacy.migrate_geometry_copy().unwrap();
+        let mut projection = snapshot(origin);
+        projection.concept = true;
+        projection.primary = true;
+        projection.top = Some(TopView {
+            center: origin,
+            height_m: 20.,
+        });
+        projection.canonical = Arc::new(canonical::Frame::from_project(
+            &project,
+            origin,
+            &projection.terrain,
+        ));
+        projection.concept_bounds = Arc::new(
+            [outer, inner]
+                .into_iter()
+                .map(|id| {
+                    let region = projection.canonical.region(id).unwrap();
+                    (
+                        id,
+                        ConceptBounds::Surface(region.footprint.clone().unwrap()),
+                    )
+                })
+                .collect(),
+        );
+        let inner_area = projection.canonical.region(inner).unwrap().expected_m2;
+        let outer_area = projection.canonical.region(outer).unwrap().expected_m2;
+        assert!(
+            concept_render::authored_depth_bias(inner_area)
+                > concept_render::authored_depth_bias(outer_area)
+        );
+        let uv = projection
+            .project(origin, concept_render::SURFACE_HEIGHT as f32)
+            .unwrap();
+        assert_eq!(projection.pick(uv, &project, 1.), Some(inner));
+        assert_eq!(
+            projection.pick_candidates(uv, &project, 1.),
+            vec![inner, outer]
+        );
+        let uv = projection.project(origin.offset(7., -3.), 0.).unwrap();
+        assert_eq!(projection.pick_candidates(uv, &project, 1.), vec![outer]);
+        let uv = projection
+            .project(origin.offset(0., 2.), canonical::PATH_LIFT as f32)
+            .unwrap();
+        assert_eq!(projection.pick(uv, &project, 1.), Some(path));
+        // Perspective uses the same physical ray/region intersection.
+        projection.top = None;
+        projection.camera = Transform::from_xyz(10., 20., -15.).looking_at(Vec3::ZERO, Vec3::Y);
+        let uv = projection
+            .project(origin, concept_render::SURFACE_HEIGHT as f32)
+            .unwrap();
+        assert_eq!(
+            projection.pick_candidates(uv, &project, 1.),
+            vec![inner, outer]
+        );
     }
 
     #[test]

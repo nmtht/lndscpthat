@@ -65,6 +65,7 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
     let c = Control::new;
     let tool = |label, t| c(label, Action::Tool(t), s.tool == t);
     let typed = e.doc.model.geometry_v2_view().is_some();
+    let composable = e.doc.model.composition_view().is_some();
     let finish = c("Готово", Action::Finish, false).enabled(match s.tool {
         Tool::Path | Tool::Area | Tool::Mask if typed => visual::geometry_author::can_finish(s),
         Tool::Path => s.draft.len() >= 2,
@@ -109,6 +110,37 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
                 nav.push(c("Открыть панель ДНК", Action::DnaDock(true), false));
             }
             (work, nav, "ДНК · источники, идеи и альбом")
+        }
+        Space::Concept if s.composition.open => {
+            use visual::composition_author::Edit as C;
+            let mut nav = camera();
+            nav.push(c("Привязки", Action::Snap, s.snap_on));
+            nav.push(c(
+                if s.composition.advanced {
+                    "Параметры"
+                } else {
+                    "Узлы"
+                },
+                Action::Composition(C::Advanced),
+                s.composition.advanced,
+            ));
+            (
+                vec![
+                    c("Композиция", Action::Composition(C::Open), true),
+                    c("Рассчитать", Action::Composition(C::Preview), false).enabled(
+                        s.composition.ready() && !s.composition.busy && !s.composition.requested,
+                    ),
+                    c(
+                        "Применить",
+                        Action::Composition(C::Apply),
+                        s.composition.can_apply(e),
+                    )
+                    .enabled(s.composition.can_apply(e)),
+                    c("Отмена", Action::Composition(C::Close), false),
+                ],
+                nav,
+                "Композиция · дорожки и зоны в 3D",
+            )
         }
         Space::Concept if s.guided.open => {
             use guided_editor::Edit as G;
@@ -229,20 +261,54 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
                 ]);
                 return (work, nav, "Дорожка · линия, дуга, кубическая кривая");
             }
-            nav.extend([
-                c("Привязки", Action::Snap, s.snap_on),
-                finish,
-                c(
-                    "Композиция (2D)",
-                    Action::Guided(guided_editor::Edit::Open),
+            nav.extend([c("Привязки", Action::Snap, s.snap_on), finish]);
+            if composable {
+                use visual::composition_author::Edit as C;
+                nav.push(c("Композиция", Action::Composition(C::Open), false));
+                if let Some((id, index, pinned)) = visual::composition_author::owned_selection(s, e)
+                {
+                    nav.push(c(
+                        if pinned {
+                            "Снять закрепление"
+                        } else {
+                            "Закрепить результат"
+                        },
+                        Action::Composition(C::Pin(id, index, !pinned)),
+                        pinned,
+                    ));
+                    nav.push(c(
+                        "Править композицию",
+                        Action::Composition(C::Load(id)),
+                        false,
+                    ));
+                }
+            } else if e.native && typed {
+                nav.push(c(
+                    "Копия для композиции",
+                    Action::Project(project_session::Action::Migrate),
                     false,
-                ),
-                c(
-                    "Граф",
-                    Action::DesignGraph(graph_editor::Edit::Toggle),
-                    false,
-                ),
-            ]);
+                ));
+                if !e.doc.model.design_graph().nodes.is_empty() {
+                    nav.push(c(
+                        "Прежний граф",
+                        Action::DesignGraph(graph_editor::Edit::Toggle),
+                        false,
+                    ));
+                }
+            } else {
+                nav.extend([
+                    c(
+                        "Композиция (2D)",
+                        Action::Guided(guided_editor::Edit::Open),
+                        false,
+                    ),
+                    c(
+                        "Граф",
+                        Action::DesignGraph(graph_editor::Edit::Toggle),
+                        false,
+                    ),
+                ]);
+            }
             (work, nav, "Форма · функции · условные объекты")
         }
         Space::Detail => {
@@ -347,7 +413,8 @@ pub(super) fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size:
         && !s.drawing
         && s.contour_drag.is_none()
         && s.brush_preview.is_empty()
-        && !s.geometry_operation_active();
+        && !s.geometry_operation_active()
+        && !s.composition_operation_active();
     let actions = [
         Control::new(
             "Файл",
@@ -358,8 +425,10 @@ pub(super) fn header(p: &mut Painter, root: Entity, e: &Editor, s: &State, size:
             .enabled(history_available && e.doc.model.can_undo()),
         Control::new("Повторить", Action::Redo, false)
             .enabled(history_available && e.doc.model.can_redo()),
-        Control::new("Поиск", Action::PaletteOpen, false),
-        Control::new("Сохранить", Action::Save, s.dirty(e)),
+        Control::new("Поиск", Action::PaletteOpen, false)
+            .enabled(!s.composition_operation_active()),
+        Control::new("Сохранить", Action::Save, s.dirty(e))
+            .enabled(!s.composition_operation_active()),
     ];
     let mut x = right;
     for (action, width) in actions.into_iter().zip(action_widths) {

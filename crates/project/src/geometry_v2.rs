@@ -161,6 +161,11 @@ pub struct PathNetwork {
     pub authored_area_m2: f64,
     #[serde(skip)]
     pub clipped_area_m2: f64,
+    /// Independently bounded derived membership residual; no author area removed.
+    #[serde(skip)]
+    pub membership_residual_m2: f64,
+    #[serde(skip)]
+    pub membership_residual_events: usize,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -312,7 +317,10 @@ impl GeometryV2 {
     fn rebuild(&mut self) -> Result<(), ProjectError> {
         self.rebuild_with_remaps(&[])
     }
-    fn rebuild_with_remaps(&mut self, remaps: &[SegmentLineage]) -> Result<(), ProjectError> {
+    pub(super) fn rebuild_with_remaps(
+        &mut self,
+        remaps: &[SegmentLineage],
+    ) -> Result<(), ProjectError> {
         if self.migration_receipt.as_ref().is_some_and(|r| !r.valid()) {
             return Err(err("Неверная квитанция исходного файла"));
         }
@@ -412,7 +420,7 @@ impl GeometryV2 {
         }
         Ok(())
     }
-    fn validate_compat(&self, file: &ProjectFile) -> Result<(), ProjectError> {
+    pub(super) fn validate_compat(&self, file: &ProjectFile) -> Result<(), ProjectError> {
         let mut shape_ids = BTreeSet::new();
         let mut object_ids = BTreeSet::new();
         for (&key, p) in &self.paths {
@@ -716,6 +724,7 @@ pub(super) struct GeometryPatch {
     entities: Vec<(EntityId, Option<Entity>)>,
     records: Vec<(EntityId, Option<Artifact>)>,
     site: Option<Option<Box<SiteSettings>>>,
+    composition: Option<Option<Box<composition::CompositionStateV1>>>,
 }
 impl GeometryPatch {
     pub(super) fn apply(&self, file: &mut ProjectFile) {
@@ -724,6 +733,13 @@ impl GeometryPatch {
             geo.counters.merge_highwater(&current.counters)
         }
         file.geometry_v2 = Some(geo);
+        if let Some(snapshot) = &self.composition {
+            let mut composition = snapshot.as_deref().cloned();
+            if let (Some(next), Some(current)) = (&mut composition, &file.composition_v1) {
+                next.merge_highwater(current);
+            }
+            file.composition_v1 = composition;
+        }
         for (id, e) in &self.entities {
             if let Some(e) = e {
                 file.entities.insert(*id, e.clone());
@@ -818,7 +834,7 @@ impl Project {
         g.validate_compat(&self.file)?;
         let report = MigrationReport {
             from_schema: self.schema_version(),
-            to_schema: SCHEMA_VERSION,
+            to_schema: GEOMETRY_SCHEMA,
             paths: g.paths.len(),
             regions: g.regions.len(),
             nodes: g.network.nodes.len(),
@@ -903,7 +919,7 @@ impl Project {
         let (f, id) = self.stage_geometry(expected_revision, command)?;
         self.commit_staged_geometry(f, id)
     }
-    fn commit_staged_geometry(
+    pub(super) fn commit_staged_geometry(
         &mut self,
         f: ProjectFile,
         id: EntityId,
@@ -934,7 +950,9 @@ impl Project {
             .filter(|id| self.file.record(*id) != f.record(*id))
             .collect::<Vec<_>>();
         let site_changed = self.file.site != f.site;
-        if before_g == after_g
+        let composition_changed = self.file.composition_v1 != f.composition_v1;
+        if !composition_changed
+            && before_g == after_g
             && eids.is_empty()
             && rids.is_empty()
             && !site_changed
@@ -958,6 +976,7 @@ impl Project {
                 .map(|id| (*id, file.record(*id).cloned()))
                 .collect(),
             site: site_changed.then(|| file.site.clone().map(Box::new)),
+            composition: composition_changed.then(|| file.composition_v1.clone().map(Box::new)),
         };
         let edit = Edit::GeometryV2 {
             before: Box::new(patch(&self.file, before_g)),
@@ -1239,6 +1258,15 @@ fn delete_author(
             "Геометрия используется участком, исключением или другим авторским объектом; удаление запрещено",
         ));
     }
+    if file
+        .composition_v1
+        .as_ref()
+        .is_some_and(|state| state.protects(id, shape))
+    {
+        return Err(err(
+            "Объект защищён композицией; сначала устраните связь или отсоедините результат",
+        ));
+    }
     let protected = |key| key == id || key == shape;
     use crate::design_graph::GraphNodeKind;
     if file.design_graph.nodes.iter().any(|node| match &node.kind {
@@ -1294,7 +1322,7 @@ fn delete_author(
     g.modified_ids.remove(&shape);
     Ok(id)
 }
-fn apply_author(
+pub(super) fn apply_author(
     file: &mut ProjectFile,
     g: &mut GeometryV2,
     c: GeometryCommand,

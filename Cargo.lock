@@ -4361,8 +4361,10 @@ dependencies = [
 name = "procedural"
 version = "0.1.0"
 dependencies = [
+ "geo",
  "geometry",
  "serde",
+ "serde_json",
  "spatial",
  "terrain",
  "vegetation",
@@ -4385,6 +4387,7 @@ dependencies = [
  "procedural",
  "serde",
  "serde_json",
+ "sha2",
  "spatial",
  "terrain",
  "vegetation",
