@@ -18,6 +18,7 @@ spatial = { path = "../../crates/spatial" }
 project = { path = "../../crates/project" }
 asset-format = { path = "../../crates/asset-format" }
 terrain = { path = "../../crates/terrain" }
+hardscape = { path = "../../crates/hardscape" }
 vegetation = { path = "../../crates/vegetation" }
 procedural = { path = "../../crates/procedural" }
 documentation = { path = "../../crates/documentation" }

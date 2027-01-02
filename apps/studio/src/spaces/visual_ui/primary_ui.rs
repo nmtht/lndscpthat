@@ -311,9 +311,77 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
             }
             (work, nav, "Форма · функции · условные объекты")
         }
+        Space::Detail if e.native && e.doc.model.detail_view().is_some() => {
+            use visual::detail_author::{Discipline as D, Edit as E};
+            let current = s.detail_author.mode;
+            let available = !s.detail_operation_active();
+            let mut work = vec![
+                c(
+                    "Рельеф",
+                    Action::DetailAuthor(E::Mode(D::Terrain)),
+                    current == D::Terrain,
+                )
+                .enabled(available),
+                c(
+                    "Покрытия",
+                    Action::DetailAuthor(E::Mode(D::Paving)),
+                    current == D::Paving,
+                )
+                .enabled(available),
+                c(
+                    "МАФ",
+                    Action::DetailAuthor(E::Mode(D::Maf)),
+                    current == D::Maf,
+                )
+                .enabled(available),
+                c(
+                    "Обзор",
+                    Action::DetailAuthor(E::Mode(D::Overview)),
+                    current == D::Overview,
+                )
+                .enabled(available),
+            ];
+            let selected = s.choice_record(Space::Detail);
+            if current == D::Maf || current == D::Overview {
+                work.push(
+                    c(
+                        "Библиотека",
+                        Action::AssetStudio(visual::asset_studio::Edit::Open),
+                        s.asset_studio.open,
+                    )
+                    .enabled(available),
+                );
+            }
+            if current == D::Maf {
+                work.push(c("Группа МАФ", Action::GroupMode, s.group_mode).enabled(available));
+                work.push(
+                    c(
+                        "Массив вдоль",
+                        Action::DetailAuthor(E::BeginArray),
+                        s.detail_author.array.is_some(),
+                    )
+                    .enabled(
+                        available
+                            && selected.is_some_and(|id| e.doc.model.pinned_asset(id).is_some()),
+                    ),
+                );
+                work.push(
+                    c("Выравнять", Action::DetailAuthor(E::BeginAlign), false)
+                        .enabled(available && s.maf_group_ready(&e.doc.model)),
+                );
+            }
+            if current == D::Overview {
+                let source = s.source(e).and_then(|id| e.doc.model.record(id));
+                work.push(c("Берёза",Action::DetailBirch,false).enabled(matches!(source,Some(Artifact::Symbol{symbol}) if symbol.kind!=ConceptKind::Shrub)));
+                work.push(c("Ведомость", Action::ScheduleExport, false));
+            }
+            let mut nav = camera();
+            nav.push(c("Ракурс", Action::DetailCamera, false));
+            (work, nav, "Детальная · одна 3D-сцена")
+        }
         Space::Detail => {
             let source = s.source(e).and_then(|id| e.doc.model.record(id));
-            let work = vec![
+            let mut work = vec![
                 tool("Выбор", Tool::Pick),
                 c(
                     "Библиотека",
@@ -332,6 +400,13 @@ fn shelves(e: &Editor, s: &State) -> (Vec<Control>, Vec<Control>, &'static str) 
                 c("К замыслу", Action::GoSource, false).enabled(source.is_some()),
                 c("Ведомость", Action::ScheduleExport, false),
             ];
+            if e.native && e.doc.model.asset_catalog_view().is_some() {
+                work.push(c(
+                    "Копия Детализация 3D",
+                    Action::Project(project_session::Action::Migrate),
+                    false,
+                ));
+            }
             let mut nav = camera();
             if s.author.hole.is_some() {
                 nav.push(finish);

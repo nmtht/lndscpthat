@@ -23,6 +23,8 @@ use geometry::{Point2, Shape, Similarity2};
 pub(in crate::spaces) mod asset_studio;
 #[path = "composition_author.rs"]
 pub(super) mod composition_author;
+#[path = "detail_author.rs"]
+pub(in crate::spaces) mod detail_author;
 #[path = "geometry_author.rs"]
 pub(super) mod geometry_author;
 use geometry_author::{Action as GeometryAction, Field as GeometryField};
@@ -71,6 +73,7 @@ pub(super) enum TextKind {
     ZoneDescription(EntityId),
     LibrarySearch,
     AssetStudio(asset_studio::Field),
+    DetailAuthor(detail_author::Field),
     AssetField(EntityId, asset_editor::Field),
     AssetInstanceSize(EntityId, u8),
     ContourCoordinate(Selection, Grip, u64),
@@ -196,6 +199,7 @@ pub(super) struct State {
     pub catalog: catalog_editor::State,
     pub library: asset_editor::State,
     pub asset_studio: asset_studio::State,
+    pub detail_author: detail_author::State,
     pub design: graph_editor::State,
     pub guided: guided_editor::State,
     pub vision: super::vision_media::State,
@@ -262,6 +266,7 @@ impl Default for State {
             catalog: catalog_editor::State::default(),
             library: Default::default(),
             asset_studio: Default::default(),
+            detail_author: Default::default(),
             design: graph_editor::State::default(),
             guided: Default::default(),
             vision: Default::default(),
@@ -400,6 +405,7 @@ pub(super) enum Action {
     Catalog(CatalogEdit),
     Library(asset_editor::Edit),
     AssetStudio(asset_studio::Edit),
+    DetailAuthor(detail_author::Edit),
     DesignGraph(DesignEdit),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -452,6 +458,31 @@ impl State {
             })
             .collect()
     }
+    fn maf_group_mode(&self, model: &Project, space: Space) -> bool {
+        space == Space::Detail
+            && model.detail_view().is_some()
+            && self.detail_author.mode == detail_author::Discipline::Maf
+    }
+    fn groupable(&self, model: &Project, space: Space, id: EntityId) -> bool {
+        if self.maf_group_mode(model, space) {
+            matches!(model.record(id), Some(Artifact::DetailedAsset { .. }))
+                && model.pinned_asset(id).is_some()
+        } else {
+            matches!(
+                (space, model.record(id)),
+                (Space::Concept, Some(Artifact::Symbol { .. }))
+                    | (Space::Detail, Some(Artifact::Plant { .. }))
+            )
+        }
+    }
+    pub(super) fn maf_group_ready(&self, model: &Project) -> bool {
+        let ids = self.group_ids(Space::Detail);
+        self.maf_group_mode(model, Space::Detail)
+            && ids.len() >= 2
+            && ids
+                .iter()
+                .all(|id| self.groupable(model, Space::Detail, *id))
+    }
     fn toggle_group(&mut self, e: &mut Editor, at: Vec2) -> Result<(), String> {
         let space = e.doc.active;
         if !matches!(space, Space::Concept | Space::Detail) {
@@ -462,14 +493,25 @@ impl State {
         };
         self.toggle_group_id(e, id)
     }
-    fn toggle_group_id(&mut self, e: &mut Editor, id: EntityId) -> Result<(), String> {
+    pub(super) fn toggle_group_id(&mut self, e: &mut Editor, id: EntityId) -> Result<(), String> {
         let space = e.doc.active;
-        if !matches!(
-            (space, e.doc.model.record(id)),
-            (Space::Concept, Some(Artifact::Symbol { .. }))
-                | (Space::Detail, Some(Artifact::Plant { .. }))
-        ) {
-            return Err("В эту группу входят только условные или детальные растения".into());
+        if self.detail_operation_active() {
+            return Err("Сначала завершите текущий инструмент".into());
+        }
+        if !self.groupable(&e.doc.model, space, id) {
+            return Err(if self.maf_group_mode(&e.doc.model, space) {
+                "В эту группу входят только закреплённые МАФ из библиотеки"
+            } else {
+                "В эту группу входят только условные или детальные растения"
+            }
+            .into());
+        }
+        if self
+            .group_ids(space)
+            .iter()
+            .any(|id| !self.groupable(&e.doc.model, space, *id))
+        {
+            return Err("Сначала снимите неоднородную группу".into());
         }
         let group = &mut self.group[space as usize];
         if let Some(i) = group.iter().position(|s| *s == Selection::Record(id)) {
@@ -527,6 +569,22 @@ impl State {
     }
     pub(in crate::spaces) fn cancel_asset_studio(&mut self) {
         self.asset_studio.cancel();
+    }
+    pub(in crate::spaces) fn detail_operation_active(&self) -> bool {
+        self.detail_author.active()
+    }
+    pub(in crate::spaces) fn cancel_detail_operation(&mut self) {
+        self.detail_author.cancel();
+    }
+    pub(in crate::spaces) fn detail_prepared_preview(
+        &self,
+        epoch: u64,
+        revision: u64,
+    ) -> Option<(u64, detail_author::PreviewCandidate)> {
+        self.detail_author.preview(epoch, revision)
+    }
+    pub(in crate::spaces) fn terrain_view(&self) -> super::detail_scene::TerrainView {
+        self.detail_author.terrain_view
     }
     pub(super) fn geometry_operation_active(&self) -> bool {
         self.author.active()
@@ -1081,6 +1139,7 @@ impl State {
                 _ => return,
             },
             TextKind::AssetStudio(field) => self.asset_studio.value(field),
+            TextKind::DetailAuthor(field) => self.detail_author.value(field),
             TextKind::LibrarySearch
             | TextKind::AssetField(..)
             | TextKind::AssetInstanceSize(..) => {
@@ -1217,6 +1276,7 @@ impl State {
                     | TextKind::Geometry(..)
                     | TextKind::Composition(..)
                     | TextKind::AssetStudio(..)
+                    | TextKind::DetailAuthor(..)
             ),
         });
         e.status = if matches!(kind, TextKind::PavingNumber(..)) {
@@ -1236,6 +1296,12 @@ impl State {
             .clone()
             .ok_or("Поле редактирования не открыто")?;
         let value = edit.buffer.trim().to_owned();
+        if let TextKind::DetailAuthor(field) = edit.kind {
+            detail_author::text(self, field, &value)?;
+            self.editing = None;
+            self.inspector_scroll = self.detail_author.text_scroll.take().unwrap_or_default();
+            return Ok(());
+        }
         if let TextKind::AssetStudio(field) = edit.kind {
             self.asset_studio.write(field, value)?;
             self.editing = None;
@@ -1511,7 +1577,8 @@ impl State {
             | TextKind::ContourCoordinate(..)
             | TextKind::Geometry(..)
             | TextKind::Composition(..)
-            | TextKind::AssetStudio(..) => {
+            | TextKind::AssetStudio(..)
+            | TextKind::DetailAuthor(..) => {
                 unreachable!("handled above")
             }
             TextKind::Edit(id) => {
@@ -2908,12 +2975,29 @@ impl State {
             if self.asset_studio.open && matches!(a, Action::AssetStudio(_) | Action::ApplyText) {
                 self.asset_studio.message = err.clone();
             }
+            if matches!(a, Action::DetailAuthor(_))
+                || self
+                    .editing
+                    .as_ref()
+                    .is_some_and(|edit| matches!(edit.kind, TextKind::DetailAuthor(_)))
+            {
+                self.detail_author.issue = Some(err.clone());
+            }
             e.status = err;
         }
     }
     pub(super) fn apply(&mut self, e: &mut Editor, a: Action, size: Vec2) -> Result<(), String> {
         if let Action::Project(action) = a {
             return super::project_session::dispatch(e, self, action);
+        }
+        if let Action::DetailAuthor(edit) = a {
+            if self.session.blocks_scene() || self.palette.open || self.editing.is_some() {
+                return Ok(());
+            }
+            if self.asset_studio.open && !matches!(edit, detail_author::Edit::AssignMaterial) {
+                return Ok(());
+            }
+            return detail_author::dispatch(e, self, edit);
         }
         if let Action::AssetStudio(edit) = a {
             if !matches!(self.session.modal, super::project_session::Modal::None) {
@@ -2922,7 +3006,27 @@ impl State {
             if self.editing.is_some() {
                 return Err("Сначала примените или отмените ввод".into());
             }
-            return asset_studio::dispatch(e, self, edit);
+            if self.detail_operation_active() && self.detail_author.material_target.is_none() {
+                return Err("Завершите или отмените детализацию".into());
+            }
+            if self.detail_author.material_target.is_some()
+                && matches!(
+                    edit,
+                    asset_studio::Edit::Place
+                        | asset_studio::Edit::Replace
+                        | asset_studio::Edit::Remove(_)
+                        | asset_studio::Edit::Upgrade(_)
+                        | asset_studio::Edit::ConfirmAttach
+                        | asset_studio::Edit::Legacy
+                )
+            {
+                return Err("Сейчас выбирается материал покрытия".into());
+            }
+            let result = asset_studio::dispatch(e, self, edit);
+            if result.is_ok() && matches!(edit, asset_studio::Edit::Close) {
+                self.detail_author.material_target = None;
+            }
+            return result;
         }
         if self.asset_studio.armed
             && !matches!(
@@ -2954,6 +3058,23 @@ impl State {
                 } else {
                     super::project_session::Action::Open
                 },
+            );
+        }
+        if (self.detail_operation_active()
+            || self.terrain_view() != super::detail_scene::TerrainView::Proposed)
+            && !matches!(
+                a,
+                Action::DetailView(_)
+                    | Action::Fit
+                    | Action::ToggleInspector
+                    | Action::ApplyText
+                    | Action::CancelText
+                    | Action::DetailCamera
+            )
+        {
+            return Err(
+                "Сначала примените или отмените детализацию или вернитесь к проектному рельефу"
+                    .into(),
             );
         }
         if self.composition_operation_active()
@@ -3080,6 +3201,7 @@ impl State {
         match a {
             Action::Project(_)
             | Action::AssetStudio(_)
+            | Action::DetailAuthor(_)
             | Action::PaletteOpen
             | Action::PaletteClose
             | Action::PaletteChoose(_) => unreachable!(),
@@ -3676,15 +3798,17 @@ impl State {
                 if self.group_mode
                     && self.group[space as usize].is_empty()
                     && let Some(Selection::Record(id)) = self.selected(space)
-                    && matches!(
-                        (space, e.doc.model.record(id)),
-                        (Space::Concept, Some(Artifact::Symbol { .. }))
-                            | (Space::Detail, Some(Artifact::Plant { .. }))
-                    )
+                    && self.groupable(&e.doc.model, space, id)
                 {
                     self.group[space as usize].push(Selection::Record(id));
                 }
-                e.status = if self.group_mode {
+                e.status = if self.maf_group_mode(&e.doc.model, space) {
+                    if self.group_mode {
+                        "Кликайте закреплённые МАФ; Shift+клик добавляет или убирает".into()
+                    } else {
+                        "Набор МАФ готов · выравнивание вдоль дорожки".into()
+                    }
+                } else if self.group_mode {
                     "Кликайте растения для добавления в группу".into()
                 } else {
                     "Перетащите любой выбранный объект, чтобы переместить всю группу".into()
@@ -3928,6 +4052,13 @@ impl State {
             Action::CancelText => {
                 if matches!(
                     self.editing.as_ref().map(|x| x.kind),
+                    Some(TextKind::DetailAuthor(_))
+                ) {
+                    self.inspector_scroll =
+                        self.detail_author.text_scroll.take().unwrap_or_default();
+                }
+                if matches!(
+                    self.editing.as_ref().map(|x| x.kind),
                     Some(TextKind::Composition(_))
                 ) {
                     self.inspector_scroll = self.composition.text_scroll.take().unwrap_or_default();
@@ -3983,6 +4114,10 @@ impl State {
                 e.status = "Размер выбранных замыслов изменён".into();
             }
             Action::DetailBirch => self.detail_birch(e, size)?,
+            Action::DetailPaving if e.native && e.doc.model.detail_view().is_some() => {
+                self.switch(e, Space::Detail, size);
+                detail_author::dispatch(e, self, detail_author::Edit::BeginConstruction)?;
+            }
             Action::DetailPaving => self.detail_paving(e, size)?,
             Action::GoSource => {
                 let id = self
@@ -4967,6 +5102,9 @@ impl State {
         if self.group[d.space as usize].len() > 1
             && self.group[d.space as usize].contains(&d.target)
         {
+            if self.maf_group_mode(&e.doc.model, d.space) {
+                return Err("Для набора МАФ используйте выравнивание вдоль дорожки".into());
+            }
             let mut commands = vec![];
             let terrain = e
                 .doc
@@ -5232,6 +5370,10 @@ impl State {
                         .take(8192usize.saturating_sub(edit.buffer.len())),
                 );
             }
+            return;
+        }
+        if !self.asset_studio.open && key == KeyCode::Escape && self.detail_operation_active() {
+            self.action(e, Action::DetailAuthor(detail_author::Edit::Cancel), size);
             return;
         }
         if self.asset_studio.open {
@@ -5718,6 +5860,7 @@ pub(super) struct PointerState {
     guided_worker: guided_editor::Worker,
     composition_worker: composition_author::Worker,
     asset_worker: asset_studio::Worker,
+    detail_worker: detail_author::Worker,
     vision_worker: super::vision_media::Worker,
     scene_fly: bool,
     scene_pan: bool,
@@ -5807,6 +5950,8 @@ fn sync_inspector(s: &mut State, e: &Editor, pointer: &mut PointerState) {
                 && context.composition.0
                 && matches!(old.editing, Some(TextKind::Composition(_)))
                 && context.editing.is_none())
+            && !(matches!(old.editing, Some(TextKind::DetailAuthor(_)))
+                && context.editing.is_none())
     }) {
         s.inspector_scroll = 0.;
         s.inspector_scroll_max = 0.;
@@ -5851,6 +5996,27 @@ pub(super) fn input(
     pointer.source_worker.poll(&mut e, &mut state);
     let composition_changed = pointer.composition_worker.poll(&mut e, &mut state);
     let asset_changed = pointer.asset_worker.poll(&mut e, &mut state);
+    let detail_changed = pointer.detail_worker.poll(&e, &mut state);
+    let current_detail = state
+        .detail_prepared_preview(e.load_epoch, e.doc.model.revision())
+        .map(|(serial, _)| serial);
+    let rendered = projection
+        .detail_preview_status()
+        .filter(|status| Some(status.request_id) == current_detail);
+    let detail_ready = rendered
+        .filter(|status| status.visible && !status.pending && status.issue.is_none())
+        .map(|status| status.request_id);
+    let detail_issue = rendered.and_then(|status| status.issue.as_ref());
+    if state.detail_author.rendered_serial != detail_ready {
+        state.detail_author.rendered_serial = detail_ready;
+    }
+    if state.detail_author.render_issue.as_ref() != detail_issue {
+        state.detail_author.render_issue = detail_issue.cloned();
+    }
+    let detail_note = projection.detail_render_note();
+    if state.detail_author.render_note.as_deref() != detail_note {
+        state.detail_author.render_note = detail_note.map(str::to_owned);
+    }
     let exact_asset = state
         .asset_studio
         .candidate
@@ -5936,7 +6102,7 @@ pub(super) fn input(
     };
     let window_size = Vec2::new(w.width(), w.height());
     let (layout, mut stale_actions) = sync_layout(&mut state, &mut pointer, window_size);
-    stale_actions |= project_changed || composition_changed || asset_changed;
+    stale_actions |= project_changed || composition_changed || asset_changed || detail_changed;
     sync_inspector(&mut state, &e, &mut pointer);
     let space = e.doc.active;
     let canvas_size = layout.canvas.size();
@@ -6237,7 +6403,11 @@ pub(super) fn input(
                         if let Some((a, _, _, _, _)) = actions
                             .iter()
                             .filter(|(a, n, t, clip, _)| {
-                                (matches!(**a, Action::AssetStudio(_)) && state.editing.is_none()
+                                (matches!(
+                                    **a,
+                                    Action::AssetStudio(_)
+                                        | Action::DetailAuthor(detail_author::Edit::AssignMaterial)
+                                ) && state.editing.is_none()
                                     || matches!(**a, Action::ApplyText | Action::CancelText)
                                         && state.editing.is_some())
                                     && n.contains_point(**t, physical)
@@ -6393,6 +6563,7 @@ pub(super) fn input(
                                     | Action::VisionAlbum(_)
                                     | Action::Tab(_)
                                     | Action::AssetStudio(_)
+                                    | Action::DetailAuthor(_)
                             )
                         {
                             stale_actions = true;
@@ -6442,6 +6613,25 @@ pub(super) fn input(
                         pointer.scene_drag = None;
                         state.detail_preview_world = None;
                         if let Some(uv) = detail_uv(viewport, local) {
+                            if e.doc.active == Space::Detail && state.detail_author.pick.is_some() {
+                                let candidates =
+                                    projection.pick_candidates(uv, &e.doc.model, state.detail_age);
+                                let world = projection.ground(uv);
+                                if let Err(err) =
+                                    detail_author::pick_scene(&mut state, &mut e, candidates, world)
+                                {
+                                    state.detail_author.issue = Some(err.clone());
+                                    e.status = err;
+                                }
+                                continue;
+                            }
+                            if e.doc.active == Space::Detail
+                                && (state.detail_operation_active()
+                                    || state.terrain_view()
+                                        != super::detail_scene::TerrainView::Proposed)
+                            {
+                                continue;
+                            }
                             if state.asset_studio.armed {
                                 if let Some(world) = projection.ground(uv) {
                                     if let Err(err) = asset_studio::place(&mut e, &mut state, world)
@@ -8490,6 +8680,53 @@ mod tests {
             load_epoch: 0,
             native: false,
         }
+    }
+    #[test]
+    fn native_p5_maf_group_selects_real_pins_and_preserves_alignment_order() {
+        use detail_author::{Discipline, Edit, Pick};
+        let mut e = editor();
+        e.doc = Document::new_v5().unwrap();
+        e.doc.active = Space::Detail;
+        e.native = true;
+        let package = asset_format::validate_package(include_bytes!(
+            "../../../../tests/p4/fixtures/bench-v1.lta"
+        ))
+        .unwrap();
+        let a = e
+            .doc
+            .model
+            .place_package_asset(&package, Point2::new(2., 2.), 0., None, None)
+            .unwrap()
+            .id;
+        let b = e
+            .doc
+            .model
+            .place_package_asset(&package, Point2::new(8., 2.), 0., None, None)
+            .unwrap()
+            .id;
+        let Some(Artifact::DetailedAsset { asset }) = e.doc.model.record(a) else {
+            panic!("Expected real placed asset")
+        };
+        let unpinned_concept = asset.source_concept;
+        let before = e.doc.model.to_json().unwrap();
+        let mut v = State::default();
+        detail_author::dispatch(&mut e, &mut v, Edit::Mode(Discipline::Maf)).unwrap();
+        v.toggle_group_id(&mut e, b).unwrap();
+        v.toggle_group_id(&mut e, a).unwrap();
+        assert!(v.toggle_group_id(&mut e, unpinned_concept).is_err());
+        assert_eq!(v.group_ids(Space::Detail), vec![b, a]);
+        assert!(v.maf_group_ready(&e.doc.model));
+        detail_author::dispatch(&mut e, &mut v, Edit::BeginAlign).unwrap();
+        assert_eq!(
+            v.detail_author.array.as_ref().unwrap().align_owners,
+            vec![b, a]
+        );
+        assert_eq!(v.detail_author.pick, Some(Pick::ArrayPath));
+        assert_eq!(before, e.doc.model.to_json().unwrap());
+        detail_author::dispatch(&mut e, &mut v, Edit::Cancel).unwrap();
+        detail_author::dispatch(&mut e, &mut v, Edit::Mode(Discipline::Overview)).unwrap();
+        assert!(v.group_ids(Space::Detail).is_empty());
+        assert!(v.toggle_group_id(&mut e, a).is_err());
     }
     #[test]
     fn p3_native_source_draft_guard_and_cancel_preserve_exact_document() {

@@ -4,6 +4,7 @@ mod asset_studio_ui;
 mod catalog_ui;
 mod composition_ui;
 mod design_graph_ui;
+mod detail_author_ui;
 mod guided_ui;
 mod primary_ui;
 mod vision_ui;
@@ -2298,6 +2299,7 @@ fn vision_inspector(
             TextKind::ZoneDescription(_) => "Описание назначения",
             TextKind::LibrarySearch => "Поиск в библиотеке",
             TextKind::AssetStudio(field) => field.label(),
+            TextKind::DetailAuthor(field) => field.label(),
             TextKind::AssetField(_, field) => field.label(),
             TextKind::AssetInstanceSize(_, _) => "Размер экземпляра (м, см, мм)",
         };
@@ -3247,7 +3249,22 @@ fn plan_inspector(p: &mut Painter, parent: Entity, e: &Editor, s: &State, w: f32
                 12.,
                 LIGHT,
             );
-            asset_library_ui::instance(p, parent, e, s, w, 145., id);
+            let y = if m.detail_view().is_some() {
+                p.text(
+                    parent,
+                    14.,
+                    145.,
+                    w - 28.,
+                    48.,
+                    "Горизонтально по отметке центра. Опоры и подготовка площадки не рассчитаны.",
+                    12.,
+                    MUTE,
+                );
+                198.
+            } else {
+                145.
+            };
+            asset_library_ui::instance(p, parent, e, s, w, y, id);
         } else {
             asset_library_ui::instance(p, parent, e, s, w, 50., id);
         }
@@ -4708,10 +4725,27 @@ fn draw_detail_preview(
     }
     let y = size.y - 58.;
     p.block(parent, 0., y - 6., controls_width, 66., PANEL);
-    let selected = e
-        .doc
-        .model
-        .record(s.scene_choice_record(e.doc.active).unwrap_or_default());
+    let selected_id = s.scene_choice_record(e.doc.active);
+    let selected = e.doc.model.record(selected_id.unwrap_or_default());
+    if e.doc.model.detail_view().is_some()
+        && (matches!(selected, Some(Artifact::Paving { .. }))
+            || selected_id.is_some_and(|id| e.doc.model.construction_assignment(id).is_some()))
+    {
+        // The legacy gross boundary area and catalog key are not the P5 net
+        // canonical domain (with holes/face ownership). Its inspector owns
+        // exact quantities and layout/layer tabs; avoid the duplicate summary.
+        p.text(
+            parent,
+            12.,
+            y,
+            controls_width - 24.,
+            20.,
+            "Покрытие · раскладка и точные количества — в инспекторе",
+            13.,
+            MUTE,
+        );
+        return;
+    }
     let heading = match selected {
         Some(Artifact::Plant { plant }) => format!(
             "{} · рост: {:.0} лет",
@@ -4936,7 +4970,10 @@ fn scene_overlay_key(
     let to_screen = |pt| visual::scene_point(projection, viewport, pt).map(|at| at - viewport.min);
     let mut key = SceneOverlayKey {
         frame,
-        grips: if s.composition.open {
+        grips: if s.composition.open
+            || s.detail_operation_active()
+            || s.terrain_view() != super::detail_scene::TerrainView::Proposed
+        {
             vec![]
         } else {
             s.scene_grips(&e.doc.model, e.doc.active, projection, viewport)
@@ -4955,6 +4992,75 @@ fn scene_overlay_key(
         invalid: false,
         error: None,
     };
+    if s.detail_author.mode == visual::detail_author::Discipline::Terrain {
+        if let Some(pt) = s
+            .detail_author
+            .grade
+            .as_ref()
+            .and_then(|g| g.point)
+            .and_then(to_screen)
+        {
+            key.composition_markers
+                .push((pt, "Проектная отметка", Color::srgb(0.35, 0.83, 1.)));
+        }
+        if let Some(g) = &s.detail_author.grade {
+            let a = g.line[0].and_then(|p| to_screen(p.at));
+            let b = g.line[1].and_then(|p| to_screen(p.at));
+            if let Some(a) = a {
+                key.composition_markers
+                    .push((a, "Начало перелома", Color::srgb(0.35, 0.83, 1.)));
+            }
+            if let Some(b) = b {
+                key.composition_markers
+                    .push((b, "Конец перелома", Color::srgb(0.35, 0.83, 1.)));
+            }
+            if let (Some(a), Some(b)) = (a, b) {
+                key.segments.push((a, b));
+            }
+        }
+        if let Some((_, a, b)) = s.detail_author.profile()
+            && let (Some(a), Some(b)) = (to_screen(a), to_screen(b))
+        {
+            key.segments.push((a, b));
+            key.composition_markers
+                .push((a, "Начало профиля", Color::srgb(0.35, 0.83, 1.)));
+            key.composition_markers
+                .push((b, "Конец профиля", Color::srgb(0.35, 0.83, 1.)));
+        }
+        if !key.segments.is_empty() || !key.composition_markers.is_empty() {
+            return Some(key);
+        }
+    }
+    if s.detail_operation_active() {
+        use visual::detail_author::PreviewCandidate;
+        let poses = match s.detail_author.candidate.as_ref() {
+            Some(PreviewCandidate::Array(p)) if !p.can_apply() => Some(p.poses()),
+            Some(PreviewCandidate::Alignment(p)) if !p.can_apply() => Some(p.poses()),
+            _ => None,
+        };
+        if let Some(poses) = poses {
+            key.invalid = true;
+            for pose in poses.iter().filter(|p| !p.issues.is_empty()).take(128) {
+                let ring = &pose.footprint.outer;
+                for (a, b) in ring
+                    .iter()
+                    .zip(ring.iter().cycle().skip(1))
+                    .take(ring.len())
+                {
+                    if let (Some(a), Some(b)) = (to_screen(*a), to_screen(*b)) {
+                        key.segments.push((a, b));
+                    }
+                }
+            }
+            if !key.segments.is_empty() {
+                return Some(key);
+            }
+        }
+        return None;
+    }
+    if s.terrain_view() != super::detail_scene::TerrainView::Proposed {
+        return None;
+    }
     if s.asset_studio.armed {
         key.grips.clear();
         let cursor = s.cursor.filter(|at| viewport.contains(*at))?;
@@ -5379,9 +5485,18 @@ pub(super) fn draw(
     header(&mut p, root, &e, &state, size);
     let canvas = p.panel(root, layout.canvas, BG, true);
     let composition_panel = state.composition.open && e.doc.active == Space::Concept;
-    let fixed_footer = composition_panel && state.editing.is_none();
-    let inspector_height =
-        (layout.inspector.height() - if fixed_footer { 146. } else { 0. }).max(1.);
+    let detail_panel = e.native
+        && e.doc.active == Space::Detail
+        && e.doc.model.detail_view().is_some()
+        && state.detail_operation_active();
+    let fixed_footer = (composition_panel || detail_panel) && state.editing.is_none();
+    let inspector_height = (layout.inspector.height()
+        - if fixed_footer {
+            if detail_panel { 124. } else { 146. }
+        } else {
+            0.
+        })
+    .max(1.);
     let inspector = if state.inspector_collapsed {
         None
     } else {
@@ -5615,7 +5730,9 @@ pub(super) fn draw(
             );
         }
         if let Some((_, inner)) = inspector {
-            if state.editing.as_ref().is_some_and(|v| {
+            if detail_author_ui::panel(&mut p, inner, &e, &state, layout.inspector.width()) {
+                // Native P5 contextual inspector owns this body.
+            } else if state.editing.as_ref().is_some_and(|v| {
                 matches!(
                     v.kind,
                     TextKind::LibrarySearch
@@ -5677,7 +5794,15 @@ pub(super) fn draw(
                 Color::srgb(0.43, 0.43, 0.43),
             );
         }
-        if fixed_footer {
+        if fixed_footer && detail_panel {
+            detail_author_ui::footer(
+                &mut p,
+                outer,
+                &state,
+                layout.inspector.width(),
+                layout.inspector.height(),
+            );
+        } else if fixed_footer {
             composition_ui::footer(
                 &mut p,
                 outer,

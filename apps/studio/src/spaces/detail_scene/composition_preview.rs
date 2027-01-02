@@ -63,7 +63,7 @@ pub(in crate::spaces) struct PreviewMesh;
 #[derive(Component)]
 pub(super) struct DomainOutline(pub EntityId);
 #[derive(Component)]
-pub(super) struct WetPathOwner(pub EntityId);
+pub(in crate::spaces) struct WetPathOwner(pub EntityId);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Key {

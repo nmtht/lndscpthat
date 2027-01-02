@@ -822,28 +822,46 @@ fn preview(
                 MUTE,
             );
         }
-        button(
-            p,
-            parent,
-            0.,
-            foot,
-            half,
-            "Разместить в 3D",
-            Edit::Place,
-            detail && a.can_place(),
-            true,
-        );
-        button(
-            p,
-            parent,
-            half + 6.,
-            foot,
-            half,
-            "Заменить выбранный",
-            Edit::Replace,
-            detail && a.can_place() && s.choice_record(Space::Detail).is_some(),
-            false,
-        );
+        if s.detail_author.material_target.is_some() {
+            let ready = a.ready() && m.kind == asset_format::AssetKind::Material;
+            if ready {
+                p.button(
+                    parent,
+                    0.,
+                    foot,
+                    w,
+                    32.,
+                    "Назначить материал в черновик",
+                    Action::DetailAuthor(visual::detail_author::Edit::AssignMaterial),
+                    true,
+                );
+            } else {
+                p.disabled_button(parent, 0., foot, w, 32., "Выберите проверенный материал");
+            }
+        } else {
+            button(
+                p,
+                parent,
+                0.,
+                foot,
+                half,
+                "Разместить в 3D",
+                Edit::Place,
+                detail && a.can_place(),
+                true,
+            );
+            button(
+                p,
+                parent,
+                half + 6.,
+                foot,
+                half,
+                "Заменить выбранный",
+                Edit::Replace,
+                detail && a.can_place() && s.choice_record(Space::Detail).is_some(),
+                false,
+            );
+        }
         button(
             p,
             parent,
@@ -1139,7 +1157,7 @@ pub(super) fn draw(
         12.,
         LIGHT,
     );
-    if !s.session.home && a.form.is_none() {
+    if !s.session.home && a.form.is_none() && s.detail_author.material_target.is_none() {
         button(
             p,
             panel,

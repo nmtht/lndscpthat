@@ -42,11 +42,11 @@ impl Document {
             drafts: Default::default(),
         })
     }
-    /// The native editor creates new P4 documents; legacy constructors and
+    /// The native editor creates new P5 documents; legacy constructors and
     /// opening an existing project retain their original wire schema.
-    pub fn new_v4() -> Result<Self, String> {
+    pub fn new_v5() -> Result<Self, String> {
         Ok(Self {
-            model: Project::new_v4(
+            model: Project::new_v5(
                 Crs::Local {
                     name: "Local metres".into(),
                 },
@@ -59,7 +59,7 @@ impl Document {
     }
     pub fn open_native(path: &Path) -> Result<Self, String> {
         match std::fs::metadata(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::new_v4(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::new_v5(),
             Err(e) => Err(e.to_string()),
             Ok(_) => Self::open(path),
         }

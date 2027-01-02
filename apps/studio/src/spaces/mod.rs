@@ -4,6 +4,7 @@ mod catalog_editor;
 mod command_palette;
 mod concept_pattern;
 mod contour_edit;
+mod detail_qa;
 mod detail_scene;
 mod document;
 mod graph_editor;
@@ -53,6 +54,7 @@ pub enum DemoMode {
     OrganicGraph,
     Dense,
     DenseStress,
+    DetailQa,
 }
 const PATTERN_CAPTURES: [&str; 18] = [
     "gallery",
@@ -89,7 +91,24 @@ pub fn run_home() -> AppExit {
 pub fn run(path: PathBuf, mode: DemoMode) -> AppExit {
     run_internal(path, mode, false)
 }
+pub fn run_detail_qa(plan: PathBuf, output: PathBuf) -> AppExit {
+    match detail_qa::Qa::read(&plan, &output) {
+        Ok(qa) => run_internal_with_qa(output, DemoMode::DetailQa, false, Some(qa)),
+        Err(problem) => {
+            eprintln!("Detail QA: {problem}");
+            AppExit::error()
+        }
+    }
+}
 fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
+    run_internal_with_qa(path, mode, home, None)
+}
+fn run_internal_with_qa(
+    path: PathBuf,
+    mode: DemoMode,
+    home: bool,
+    qa: Option<detail_qa::Qa>,
+) -> AppExit {
     if mode == DemoMode::OrganicGraph
         && (path.exists()
             || path.with_extension("seed.json").exists()
@@ -153,7 +172,9 @@ fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
         return AppExit::error();
     }
     let demo = mode != DemoMode::Native;
-    let doc = match if demo || home {
+    let doc = match if let Some(qa) = qa.as_ref() {
+        Document::open(&qa.source)
+    } else if demo || home {
         Document::new()
     } else {
         Document::open_native(&path)
@@ -165,7 +186,7 @@ fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
         }
     };
     let mut state = visual::State::default();
-    if !demo {
+    if !demo || mode == DemoMode::DetailQa {
         state.shared_scene = true;
         state.scene_primary = true;
         state.detail_3d = true;
@@ -178,11 +199,14 @@ fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
         status: "Готово".into(),
         offset: 0,
         load_epoch: 0,
-        native: !demo,
+        native: !demo || mode == DemoMode::DetailQa,
     })
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(mode)
     .insert_resource(state);
+    if let Some(qa) = qa {
+        app.insert_resource(qa);
+    }
     if demo {
         app.add_plugins(
             DefaultPlugins
@@ -243,13 +267,16 @@ fn run_internal(path: PathBuf, mode: DemoMode, home: bool) -> AppExit {
         (
             visual::input,
             demo_tick,
+            detail_qa::tick,
             detail_scene::resize_native,
             detail_scene::asset_runtime::sync,
             detail_scene::update.before(crate::grove::EnvironmentStage),
             detail_scene::asset_runtime::update_placed,
+            detail_scene::hardscape_render::update,
             detail_scene::asset_runtime::update_preview,
             visual_ui::draw,
             detail_scene::asset_runtime::native_witness,
+            detail_scene::hardscape_render::native_witness,
         )
             .chain(),
     )
@@ -275,6 +302,9 @@ fn demo_tick(
     let Some(mut cap) = capture else {
         return;
     };
+    if *mode == DemoMode::DetailQa {
+        return;
+    }
     if !cap.seeded {
         let result = if *mode == DemoMode::OrganicGraph {
             visual::seed_organic_graph(

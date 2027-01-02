@@ -164,6 +164,51 @@ pub(super) fn entries(s: &Workspace, e: &Editor) -> Vec<Entry> {
         }
     }
 
+    if e.native && space == Space::Detail && model.detail_view().is_some() {
+        use super::visual::detail_author::{Discipline as D, Edit as E};
+        let available = !s.detail_operation_active();
+        for (name, detail, mode, aliases) in [
+            (
+                "Проектный рельеф",
+                "Исходный TIN, отметки, земляные работы",
+                D::Terrain,
+                "terrain grade elevation рельеф профиль выемка насыпь",
+            ),
+            (
+                "Покрытия 3D",
+                "Формат, швы, раскладка, конструкция",
+                D::Paving,
+                "paving tiles layout мощение плитка швы",
+            ),
+            (
+                "Расстановка МАФ",
+                "Реальные объекты и закреплённая библиотека",
+                D::Maf,
+                "asset array маф массив выравнивание",
+            ),
+        ] {
+            add(
+                name,
+                detail,
+                "",
+                aliases,
+                Action::DetailAuthor(E::Mode(mode)),
+                available,
+            );
+        }
+        if s.detail_author.mode == D::Maf {
+            add(
+                "Массив вдоль дорожки",
+                "Точный закреплённый прототип",
+                "",
+                "array spacing массив шаг",
+                Action::DetailAuthor(E::BeginArray),
+                available
+                    && s.choice_record(Space::Detail)
+                        .is_some_and(|id| model.pinned_asset(id).is_some()),
+            );
+        }
+    }
     if e.native && e.doc.active == Space::Concept {
         add(
             "Создать композицию",

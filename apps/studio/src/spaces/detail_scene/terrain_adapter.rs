@@ -192,7 +192,7 @@ fn cross(a: DVec2, b: DVec2) -> f64 {
 fn area2(a: DVec2, b: DVec2, c: DVec2) -> f64 {
     cross(b - a, c - a)
 }
-fn height_on(face: [DVec3; 3], p: DVec2) -> DVec3 {
+pub(super) fn height_on(face: [DVec3; 3], p: DVec2) -> DVec3 {
     let [a, b, c] = face;
     let d = cross(xz(b - a), xz(c - a));
     let s = cross(p - xz(a), xz(c - a)) / d;
@@ -243,7 +243,7 @@ fn clip_triangle(subject: [DVec2; 3], clip: [DVec2; 3]) -> Vec<DVec2> {
     pts
 }
 /// Shared exact top-surface tessellation for paths and designed pavings.
-fn clip_top(subject: [DVec2; 3], faces: &[[DVec3; 3]], tops: &mut Vec<[DVec3; 3]>) {
+pub(super) fn clip_top(subject: [DVec2; 3], faces: &[[DVec3; 3]], tops: &mut Vec<[DVec3; 3]>) {
     for face in faces {
         let polygon = clip_triangle(subject, face.map(xz));
         if polygon.len() < 3 {
@@ -257,7 +257,7 @@ fn clip_top(subject: [DVec2; 3], faces: &[[DVec3; 3]], tops: &mut Vec<[DVec3; 3]
         }
     }
 }
-fn top_area(tops: &[[DVec3; 3]]) -> f64 {
+pub(super) fn top_area(tops: &[[DVec3; 3]]) -> f64 {
     tops.iter()
         .map(|t| area2(xz(t[0]), xz(t[1]), xz(t[2])).abs() * 0.5)
         .sum()
@@ -840,7 +840,7 @@ impl DrapedFootprint {
         top_area(&self.tops)
     }
     /// Test representability in the actual lifted GPU coordinate frame.
-    fn gpu_top_valid(tri: &[DVec3; 3], lift: f64) -> bool {
+    pub(super) fn gpu_top_valid(tri: &[DVec3; 3], lift: f64) -> bool {
         let t = tri.map(|v| v + DVec3::Y * lift);
         let gpu = t.map(|p| p.as_vec3());
         let q = gpu.map(|p| p.as_dvec3());

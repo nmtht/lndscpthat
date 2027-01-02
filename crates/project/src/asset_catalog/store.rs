@@ -344,7 +344,7 @@ impl VerifiedProjectBundle {
         library.install_raw_batch(&refs)
     }
 }
-fn check_license(pin: &PinnedAssetVersion) -> Result<()> {
+fn check_license(pin: &crate::detail::PackageDependencyRef<'_>) -> Result<()> {
     if !pin
         .manifest
         .license
@@ -363,8 +363,10 @@ fn check_project(json: &str) -> Result<Project> {
         return Err(err("Превышен размер проекта"));
     }
     let p = Project::from_json(json)?;
-    if p.schema_version() != ASSET_CATALOG_SCHEMA {
-        return Err(err("Для комплекта нужна сохранённая копия формата 18"));
+    if !matches!(p.schema_version(), ASSET_CATALOG_SCHEMA | DETAIL_SCHEMA) {
+        return Err(err(
+            "Для комплекта нужна сохранённая копия формата 18 или 19",
+        ));
     }
     Ok(p)
 }
@@ -372,7 +374,7 @@ fn check_project(json: &str) -> Result<Project> {
 /// little-endian count u32 | repeated SHA-256 hex [64], length u64, exact LTA.
 pub fn build_project_bundle(project_json: &str, library: &PackageLibrary) -> Result<Vec<u8>> {
     let project = check_project(project_json)?;
-    let deps = project.package_dependencies().collect::<Vec<_>>();
+    let deps = project.package_dependency_refs();
     if deps.len() > MAX_BUNDLE_DEPENDENCIES {
         return Err(err("Слишком много зависимостей"));
     }
@@ -383,8 +385,8 @@ pub fn build_project_bundle(project_json: &str, library: &PackageLibrary) -> Res
     out.extend_from_slice(project_json.as_bytes());
     out.extend_from_slice(&(deps.len() as u32).to_le_bytes());
     for pin in deps {
-        check_license(pin)?;
-        let package = match library.resolve(&pin.identity) {
+        check_license(&pin)?;
+        let package = match library.resolve(pin.identity) {
             PackageResolution::Ready(package) => package,
             PackageResolution::Missing => {
                 return Err(err(format!(
@@ -394,7 +396,7 @@ pub fn build_project_bundle(project_json: &str, library: &PackageLibrary) -> Res
             }
             PackageResolution::Invalid(e) => return Err(err(e)),
         };
-        if package.manifest() != &pin.manifest {
+        if package.manifest() != pin.manifest {
             return Err(err("Замороженный паспорт и пакет различаются"));
         }
         let bytes = package.bytes();
@@ -465,14 +467,14 @@ pub fn read_project_bundle(bytes: &[u8]) -> Result<VerifiedProjectBundle> {
     }
     let json = std::str::from_utf8(json).map_err(|_| err("Проект не UTF-8"))?;
     let project = check_project(json)?;
-    let deps = project.package_dependencies().collect::<Vec<_>>();
+    let deps = project.package_dependency_refs();
     let count = r.u32()? as usize;
     if count != deps.len() || count > MAX_BUNDLE_DEPENDENCIES {
         return Err(err("Неполный или избыточный комплект"));
     }
     let mut verified = vec![];
     for pin in deps {
-        check_license(pin)?;
+        check_license(&pin)?;
         let digest = r.digest()?;
         if digest != pin.identity.package_sha256 {
             return Err(err("Неверный порядок или хэш зависимости"));
@@ -486,7 +488,7 @@ pub fn read_project_bundle(bytes: &[u8]) -> Result<VerifiedProjectBundle> {
             return Err(err("SHA-256 зависимости не совпадает"));
         }
         let package = validate_package(data)?;
-        if package.identity() != &pin.identity || package.manifest() != &pin.manifest {
+        if package.identity() != pin.identity || package.manifest() != pin.manifest {
             return Err(err("Зависимость не соответствует паспорту"));
         }
         verified.push((pin.identity.clone(), data.to_vec()));

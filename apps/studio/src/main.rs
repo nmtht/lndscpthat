@@ -48,6 +48,13 @@ fn main() -> AppExit {
             }
         };
     }
+    if args.first().is_some_and(|arg| arg == "--detail-qa") {
+        if args.len() != 3 {
+            eprintln!("Usage: --detail-qa PLAN.json NEW-output.json");
+            return AppExit::error();
+        }
+        return spaces::run_detail_qa(args[1].clone().into(), args[2].clone().into());
+    }
     if args.first().is_some_and(|arg| {
         matches!(
             arg.as_str(),
@@ -93,6 +100,7 @@ fn main() -> AppExit {
                 spaces::DemoMode::OrganicGraph => "benchmarks/output/organic-demo.json".into(),
                 spaces::DemoMode::Dense => "benchmarks/output/dense-demo.json".into(),
                 spaces::DemoMode::DenseStress => "benchmarks/output/dense-stress-demo.json".into(),
+                spaces::DemoMode::DetailQa => unreachable!("detail QA requires an explicit plan"),
             },
             std::path::PathBuf::from,
         );

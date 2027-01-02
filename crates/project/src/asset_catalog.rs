@@ -530,7 +530,7 @@ impl Project {
             proxy_catalog_id: 0,
         })
     }
-    fn stage_package(&self) -> Result<(Project, AssetCatalogStateV1), ProjectError> {
+    pub(super) fn stage_package(&self) -> Result<(Project, AssetCatalogStateV1), ProjectError> {
         let state = self.package_state()?.clone();
         let mut staged = self.composition_worker_snapshot();
         // Internal controlled staging may make a proxy and an object in one
@@ -563,7 +563,7 @@ impl Project {
         state.versions.insert(i, pin.clone());
         Ok(pin)
     }
-    fn finish_package(
+    pub(super) fn finish_package(
         &mut self,
         mut staged: Project,
         state: AssetCatalogStateV1,
@@ -861,7 +861,7 @@ impl Project {
 fn same_version(a: &AssetVersionIdentity, b: &AssetVersionIdentity) -> bool {
     a.asset_id == b.asset_id && a.variant_id == b.variant_id && a.version == b.version
 }
-fn insert_binding(
+pub(super) fn insert_binding(
     s: &mut AssetCatalogStateV1,
     object_id: EntityId,
     identity: AssetVersionIdentity,

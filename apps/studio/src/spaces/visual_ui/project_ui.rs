@@ -186,16 +186,19 @@ pub(super) fn modal(p: &mut Painter, root: Entity, e: &Editor, s: &State, size: 
                 ("На главный экран", "Недавние проекты", P::Home),
                 ("Закрыть приложение", "", P::Close),
             ];
-            if e.doc.model.asset_catalog_view().is_none() {
+            if e.doc.model.detail_view().is_none() {
                 let label = if e.doc.model.geometry_v2_view().is_none() {
                     "Создать копию Geometry 2.0"
                 } else if e.doc.model.composition_view().is_none() {
                     "Создать копию Композиция 3D"
-                } else {
+                } else if e.doc.model.asset_catalog_view().is_none() {
                     "Создать копию Студия ассетов"
+                } else {
+                    "Создать копию Детализация 3D"
                 };
                 list.insert(5, (label, "Новый формат", P::Migrate));
-            } else {
+            }
+            if e.doc.model.asset_catalog_view().is_some() {
                 list.insert(5, ("Экспорт полного комплекта…", ".ltp", P::ExportBundle));
             }
             for (i, (name, shortcut, action)) in list.into_iter().enumerate() {

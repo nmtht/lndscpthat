@@ -266,6 +266,7 @@ jobs:
             target/release/studio${{ runner.os == 'Windows' && '.exe' || '' }}
             target/release/lta${{ runner.os == 'Windows' && '.exe' || '' }}
             docs/P4_ASSET_STUDIO.md
+            docs/P5_DETAIL_STUDIO.md
             docs/SPRINT_01_GROVE.md
             docs/GROVE_WEATHER_GRAPHICS.md
             docs/SPRINT_02.md

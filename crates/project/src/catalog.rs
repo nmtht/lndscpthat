@@ -614,6 +614,48 @@ impl Project {
     /// Gross planar design quantities from the actual outline, not concept,
     /// sloped surface, net paver solids, or specified waste/compaction.
     pub fn paving_quantities(&self, id: EntityId) -> Option<PavingQuantities> {
+        // P5 is the authority for an explicitly assigned construction;
+        // legacy gross compatibility quantities must never show the old
+        // P4 snapshot after a P5 layer/material edit.
+        if let Some(a) = self.construction_assignment(id) {
+            let area_m2 = self
+                .construction_domain_checked(a.owner_id, &hardscape::CancelToken::default())
+                .ok()?
+                .area_m2();
+            let layers = a
+                .layers
+                .iter()
+                .map(|l| {
+                    let renderer_key = l.material.legacy_name();
+                    let material = l
+                        .material
+                        .package_identity()
+                        .and_then(|r| self.pinned_material(r))
+                        .map_or_else(|| renderer_key.clone(), |p| p.manifest.name.clone());
+                    PavingQuantityLayer {
+                        material,
+                        renderer_key,
+                        thickness_mm: l.thickness_mm,
+                        volume_m3: area_m2 * l.thickness_mm / 1000.,
+                    }
+                })
+                .collect::<Vec<_>>();
+            let total_thickness_mm = layers.iter().map(|l| l.thickness_mm).sum::<f64>();
+            let total_volume_m3 = layers.iter().map(|l| l.volume_m3).sum::<f64>();
+            if !area_m2.is_finite()
+                || !total_thickness_mm.is_finite()
+                || !total_volume_m3.is_finite()
+            {
+                return None;
+            }
+            return Some(PavingQuantities {
+                area_m2,
+                total_thickness_mm,
+                total_volume_m3,
+                joint_mm: a.layout.joint_mm,
+                layers,
+            });
+        }
         let Artifact::Paving { paving } = self.record(id)? else {
             return None;
         };

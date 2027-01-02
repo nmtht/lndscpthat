@@ -201,7 +201,13 @@ impl ProjectFile {
     }
     // Preserve older wire formats for projects not using the new semantic/layout data.
     pub(super) fn sync_schema(&mut self) {
-        self.schema_version = if self.asset_catalog_v1.is_some()
+        self.schema_version = if self.detail_v1.is_some()
+            && self.asset_catalog_v1.is_some()
+            && self.geometry_v2.is_some()
+            && self.composition_v1.is_some()
+        {
+            DETAIL_SCHEMA
+        } else if self.asset_catalog_v1.is_some()
             && self.geometry_v2.is_some()
             && self.composition_v1.is_some()
         {
@@ -277,6 +283,9 @@ impl ProjectFile {
             return Err(ProjectError::InvalidMetadata);
         }
         if let Some(state) = &self.asset_catalog_v1 {
+            state.validate_in(self)?;
+        }
+        if let Some(state) = &self.detail_v1 {
             state.validate_in(self)?;
         }
         if !self.vision.valid(self) {

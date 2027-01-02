@@ -74,6 +74,8 @@ struct ResolveJob {
     rx: Mutex<mpsc::Receiver<BTreeMap<AssetVersionIdentity, Resolved>>>,
 }
 
+type SyncStamp = (Option<PathBuf>, u64, u64, u64, Option<u64>);
+
 #[derive(Resource, Default)]
 pub(in crate::spaces) struct AssetRuntime {
     wanted: Option<ResolveKey>,
@@ -82,7 +84,7 @@ pub(in crate::spaces) struct AssetRuntime {
     gpu: GpuCache,
     placed_status: BTreeMap<EntityId, (String, AssetAvailability)>,
     needs_poll: bool,
-    sync_stamp: Option<(Option<PathBuf>, u64, u64, u64)>,
+    sync_stamp: Option<SyncStamp>,
 }
 impl AssetRuntime {
     pub(in crate::spaces) fn availability(
@@ -111,6 +113,79 @@ impl AssetRuntime {
             .get(identity)
             .map_or(AssetAvailability::Pending, Resolved::availability)
     }
+    /// Exact material-only P4 pin. The immutable dry library material is
+    /// shared by native paving; no weather mutation of this handle.
+    pub(super) fn construction_material(
+        &mut self,
+        id: &AssetVersionIdentity,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Result<Option<Handle<StandardMaterial>>, String> {
+        let Some(resolved) = self.resolved.get(id) else {
+            return Ok(None);
+        };
+        let package = match resolved {
+            Resolved::Ready(package) => package.clone(),
+            Resolved::Unavailable(status) => {
+                return Err(format!("Материал {} · {status:?}", id.asset_id));
+            }
+        };
+        let Some(source) = package.material() else {
+            return Err("Пакет не содержит проверенного материала".into());
+        };
+        if source.alpha_mode != asset_format::AlphaMode::Opaque {
+            return Err("Для покрытия поддерживается непрозрачный PBR-материал".into());
+        }
+        if !self.gpu.request_textures(&package, 0) {
+            return Ok(None);
+        }
+        let model = self
+            .gpu
+            .prepare(&package, 0, meshes, materials, images)
+            .ok_or("Не удалось подготовить закреплённый PBR-материал")?;
+        Ok(Some(
+            model
+                .parts
+                .first()
+                .ok_or("Нет материала поверхности")?
+                .material
+                .clone(),
+        ))
+    }
+    pub(super) fn construction_texture_witness(
+        &self,
+        id: &AssetVersionIdentity,
+    ) -> serde_json::Value {
+        let Some(Resolved::Ready(package)) = self.resolved.get(id) else {
+            return serde_json::Value::Null;
+        };
+        let Some(material) = package.material() else {
+            return serde_json::Value::Null;
+        };
+        serde_json::Value::Array([
+            ("base_color",material.base_color_texture.as_ref()),
+            ("metallic_roughness",material.metallic_roughness_texture.as_ref()),
+            ("normal",material.normal_texture.as_ref()),
+            ("occlusion",material.occlusion_texture.as_ref()),
+            ("emissive",material.emissive_texture.as_ref()),
+        ].into_iter().filter_map(|(role,texture)|texture.map(|t|serde_json::json!({"role":role,"source_sha256":t.sha256,"width":t.width,"height":t.height,"srgb":t.srgb}))).collect())
+    }
+    pub(super) fn verify_construction_material(
+        &self,
+        id: &AssetVersionIdentity,
+        material: &StandardMaterial,
+        images: &Assets<Image>,
+    ) {
+        let Some(Resolved::Ready(package)) = self.resolved.get(id) else {
+            panic!("P5 unresolved real material")
+        };
+        verify_material(
+            material,
+            package.material().expect("P5 verified PBR material"),
+            images,
+        );
+    }
     fn select(&mut self, key: ResolveKey) {
         if self.wanted.as_ref() == Some(&key) {
             return;
@@ -126,7 +201,7 @@ impl AssetRuntime {
         }) {
             self.resolved.clear();
         } else {
-            let identities: BTreeSet<_> = key.pins.values().collect();
+            let identities: BTreeSet<_> = key.manifests.keys().collect();
             self.resolved.retain(|identity, _| {
                 identities.contains(identity)
                     && previous.and_then(|p| p.manifests.get(identity))
@@ -159,7 +234,7 @@ impl AssetRuntime {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     if self.wanted.as_ref() == Some(&job.key) && !job.cancel.load(Ordering::Relaxed)
                     {
-                        for id in job.key.pins.values() {
+                        for id in job.key.manifests.keys() {
                             self.resolved.entry(id.clone()).or_insert_with(|| {
                                 Resolved::Unavailable(AssetAvailability::Invalid(
                                     "Проверка пакета прервана".into(),
@@ -176,7 +251,7 @@ impl AssetRuntime {
         let Some(key) = self.wanted.clone() else {
             return;
         };
-        let unique: BTreeSet<_> = key.pins.values().cloned().collect();
+        let unique: BTreeSet<_> = key.manifests.keys().cloned().collect();
         let mut remaining = Vec::new();
         let mut reserved_bytes = 0usize;
         let mut reserved = 0usize;
@@ -313,11 +388,14 @@ pub(in crate::spaces) fn sync(
 ) {
     runtime.gpu.poll_mips();
     let root = state.asset_library_root().map(PathBuf::from);
+    let prepared = super::hardscape_render::candidate(&e, &state);
+    let staged = prepared.as_ref().map(|(_, c)| c.preview_project());
     let stamp = (
         root.clone(),
         e.load_epoch,
         e.doc.model.revision(),
         state.asset_library_generation(),
+        prepared.as_ref().map(|(id, _)| *id),
     );
     if runtime.sync_stamp.as_ref() == Some(&stamp) {
         runtime.poll();
@@ -326,12 +404,32 @@ pub(in crate::spaces) fn sync(
     runtime.sync_stamp = Some(stamp);
     let mut pins = BTreeMap::new();
     let mut manifests = BTreeMap::new();
-    for (id, _) in e.doc.model.detailed_assets() {
-        if let Some(pin) = e.doc.model.pinned_asset(id) {
-            pins.insert(id, pin.identity.clone());
-            manifests
-                .entry(pin.identity.clone())
-                .or_insert_with(|| pin.manifest.clone());
+    for project in std::iter::once(&e.doc.model).chain(staged) {
+        for (id, _) in project.detailed_assets() {
+            if let Some(pin) = project.pinned_asset(id) {
+                pins.insert(id, pin.identity.clone());
+                manifests
+                    .entry(pin.identity.clone())
+                    .or_insert_with(|| pin.manifest.clone());
+            }
+        }
+        if let Some(detail) = project.detail_view() {
+            for assignment in &detail.assignments {
+                for material in assignment
+                    .layers
+                    .iter()
+                    .map(|l| &l.material)
+                    .chain(assignment.edge_material.iter())
+                {
+                    if let Some(identity) = material.package_identity()
+                        && let Some(pin) = project.pinned_material(identity)
+                    {
+                        manifests
+                            .entry(pin.identity.clone())
+                            .or_insert_with(|| pin.manifest.clone());
+                    }
+                }
+            }
         }
     }
     runtime.select(ResolveKey {
@@ -947,9 +1045,11 @@ pub(in crate::spaces) fn update_placed(
             return;
         }
     }
+    let prepared = super::hardscape_render::candidate(&e, &state);
+    let project = super::hardscape_render::scene_project(&e, prepared.as_ref());
     let mut live = BTreeSet::new();
-    for (id, asset) in e.doc.model.detailed_assets() {
-        let Some(pin) = e.doc.model.pinned_asset(id) else {
+    for (id, asset) in project.detailed_assets() {
+        let Some(pin) = project.pinned_asset(id) else {
             continue;
         };
         live.insert(id);
@@ -1635,7 +1735,10 @@ pub(in crate::spaces) fn native_witness(
         >,
     >,
 ) {
-    if std::env::var_os("P4_NATIVE_RENDER_QA").is_none() || !projection.active {
+    if std::env::var_os("P4_NATIVE_RENDER_QA").is_none()
+        || !projection.active
+        || projection.detail_request.is_some()
+    {
         *last = None;
         return;
     }

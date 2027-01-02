@@ -377,7 +377,9 @@ impl DetailedPaving {
             && !self.specification.trim().is_empty()
             && self.format_mm.into_iter().all(positive)
             && positive(self.thickness_mm)
-            && !self.layers.is_empty()
+            // Schema19 may explicitly describe a finish-only assembly.
+            // Older wire formats retain their original nonempty-base rule.
+            && (!self.layers.is_empty() || file.detail_v1.is_some())
             && self
                 .layers
                 .iter()

@@ -1,0 +1,12 @@
+[package]
+name="hardscape"
+version.workspace=true
+edition.workspace=true
+rust-version.workspace=true
+[dependencies]
+geometry={path="../geometry"}
+terrain={path="../terrain"}
+serde.workspace=true
+geo={version="=0.32.0", default-features=false}
+[dev-dependencies]
+serde_json={workspace=true,features=["float_roundtrip"]}

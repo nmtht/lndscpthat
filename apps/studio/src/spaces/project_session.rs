@@ -102,6 +102,7 @@ pub(super) enum MigrationKind {
     Geometry,
     Composition,
     AssetStudio,
+    Detail,
 }
 impl MigrationKind {
     fn for_model(model: &project::Project) -> Result<Self, String> {
@@ -111,8 +112,10 @@ impl MigrationKind {
             Ok(Self::Composition)
         } else if model.asset_catalog_view().is_none() {
             Ok(Self::AssetStudio)
+        } else if model.detail_view().is_none() {
+            Ok(Self::Detail)
         } else {
-            Err("Проект уже поддерживает Студию ассетов".into())
+            Err("Проект уже поддерживает Детализацию 3D".into())
         }
     }
     pub(super) fn title(self) -> &'static str {
@@ -120,6 +123,7 @@ impl MigrationKind {
             Self::Geometry => "Geometry 2.0",
             Self::Composition => "Композиция 3D",
             Self::AssetStudio => "Студия ассетов",
+            Self::Detail => "Детализация 3D",
         }
     }
     fn suffix(self) -> &'static str {
@@ -127,6 +131,7 @@ impl MigrationKind {
             Self::Geometry => "geometry2",
             Self::Composition => "composition3d",
             Self::AssetStudio => "assetstudio",
+            Self::Detail => "detail3d",
         }
     }
 }
@@ -433,6 +438,7 @@ fn install(
     let asset_root = s.asset_library_root().map(Path::to_owned);
     s.cancel_composition();
     s.cancel_asset_studio();
+    s.cancel_detail_operation();
     let mut session = std::mem::take(&mut s.session);
     session.cancel();
     session.home = home;
@@ -479,7 +485,7 @@ fn replace(e: &mut Editor, s: &mut State, after: After) -> Result<(), String> {
             install(
                 e,
                 s,
-                Document::new_v4()?,
+                Document::new_v5()?,
                 None,
                 false,
                 "Новый проект · сохраните его в свою папку",
@@ -687,6 +693,30 @@ fn begin_migration(e: &Editor, s: &mut State) -> Result<(), String> {
                 report.warnings,
             )
         }
+        MigrationKind::Detail => {
+            let (_, report) = e
+                .doc
+                .model
+                .migrate_detail_copy_with_receipt(project::detail::DetailMigrationReceipt {
+                    source_schema,
+                    source_sha256: digest_text(&sha),
+                    source_size_bytes: bytes.len() as u64,
+                })
+                .map_err(|e| format!("Конвертация невозможна: {e}"))?;
+            (
+                format!(
+                    "Формат {version} → {} · {} дорожек, {} областей, {} записей.\nСохранены {} композиций, {} версий ассетов и {} привязок.\nИсходный рельеф и авторская геометрия сохраняются; новая детализация отдельно.",
+                    report.to_schema,
+                    report.preserved_paths,
+                    report.preserved_regions,
+                    report.preserved_records,
+                    report.preserved_compositions,
+                    report.preserved_asset_versions,
+                    report.preserved_asset_bindings,
+                ),
+                report.warnings,
+            )
+        }
     };
     let summary = format!("{summary}\nПредупреждений: {}.", warnings.len());
     let summary = if warnings.is_empty() {
@@ -815,6 +845,15 @@ fn save_migration(e: &mut Editor, s: &mut State, path: PathBuf) -> Result<(), St
                 },
             )
             .map(|(project, _)| project),
+        MigrationKind::Detail => e
+            .doc
+            .model
+            .migrate_detail_copy_with_receipt(project::detail::DetailMigrationReceipt {
+                source_schema: plan.source_schema,
+                source_sha256: digest_text(&plan.source_digest),
+                source_size_bytes: plan.source_size_bytes,
+            })
+            .map(|(project, _)| project),
     }
     .map_err(|e| format!("Конвертация невозможна: {e}"))?;
     let json = candidate.to_json().map_err(|e| e.to_string())?;
@@ -848,6 +887,7 @@ fn save_migration(e: &mut Editor, s: &mut State, path: PathBuf) -> Result<(), St
             MigrationKind::Geometry => "Копия Geometry 2.0 сохранена · исходник не изменён",
             MigrationKind::Composition => "Копия Композиция 3D сохранена · исходник не изменён",
             MigrationKind::AssetStudio => "Копия Студия ассетов сохранена · исходник не изменён",
+            MigrationKind::Detail => "Копия Детализация 3D сохранена · исходник не изменён",
         },
     );
     Ok(())
@@ -1017,6 +1057,7 @@ pub(super) fn dispatch(e: &mut Editor, s: &mut State, a: Action) -> Result<(), S
     let draft = s.geometry_operation_active()
         || s.composition_operation_active()
         || s.asset_studio_operation_active()
+        || s.detail_operation_active()
         || s.editing.is_some()
         || s.drawing
         || !s.draft.is_empty()
@@ -1654,7 +1695,64 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn p4_complete_bundle_file_session_refuses_existing_destination_and_roundtrips_exact_saved_json()
+    fn p5_native_explicit_copy_preserves_actual_frozen_p4_project_and_receipts() {
+        let (mut e, mut s, dir) = fixture();
+        let source = dir.join("source18.lndscp.json");
+        let target = dir.join("copy19.lndscp.json");
+        let occupied = dir.join("occupied.lndscp.json");
+        let raw = include_bytes!("../../../../tests/p4/fixtures/portable-small.json");
+        std::fs::write(&source, raw).unwrap();
+        std::fs::write(&occupied, b"do not replace").unwrap();
+        path(&mut e, &mut s, Purpose::Open, &source).unwrap();
+        let previous = e.doc.model.to_json().unwrap();
+        assert_eq!(previous.as_bytes(), raw);
+        dispatch(&mut e, &mut s, Action::Migrate).unwrap();
+        assert!(matches!(
+            s.session.modal,
+            Modal::Migration {
+                kind: MigrationKind::Detail,
+                ..
+            }
+        ));
+        dispatch(&mut e, &mut s, Action::Cancel).unwrap();
+        assert!(!target.exists());
+        assert_eq!(e.doc.model.to_json().unwrap(), previous);
+        dispatch(&mut e, &mut s, Action::Migrate).unwrap();
+        dispatch(&mut e, &mut s, Action::ConfirmMigration).unwrap();
+        assert!(path(&mut e, &mut s, Purpose::Migrate, &source).is_err());
+        assert!(path(&mut e, &mut s, Purpose::Migrate, &occupied).is_err());
+        path(&mut e, &mut s, Purpose::Migrate, &target).unwrap();
+        let actual = std::fs::read_to_string(&target).unwrap();
+        let mut old: serde_json::Value = serde_json::from_str(&actual).unwrap();
+        let envelope = old
+            .as_object_mut()
+            .unwrap()
+            .remove("detail_v1")
+            .expect("schema19 envelope");
+        assert_eq!(envelope["migration_receipt"]["source_schema"], 18);
+        assert_eq!(
+            envelope["migration_receipt"]["source_sha256"],
+            digest_text(&digest(raw))
+        );
+        assert_eq!(
+            envelope["migration_receipt"]["source_size_bytes"],
+            raw.len() as u64
+        );
+        old["schema_version"] = serde_json::json!(18);
+        assert_eq!(
+            old,
+            serde_json::from_str::<serde_json::Value>(&previous).unwrap()
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), raw);
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"do not replace");
+        path(&mut e, &mut s, Purpose::Open, &target).unwrap();
+        assert_eq!(e.doc.model.to_json().unwrap(), actual);
+        assert_eq!(e.doc.model.schema_version(), 19);
+        assert!(!s.dirty(&e));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn p5_complete_bundle_file_session_refuses_existing_destination_and_roundtrips_exact_saved_json()
      {
         let (mut e, mut s, dir) = fixture();
         dispatch(&mut e, &mut s, Action::New).unwrap();
@@ -1710,11 +1808,12 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn p4_native_new_creates_assets_without_changing_legacy_constructor() {
+    fn p5_native_new_creates_detail_without_changing_legacy_constructor() {
         let (mut e, mut s, dir) = fixture();
         assert!(e.doc.model.geometry_v2_view().is_none());
         dispatch(&mut e, &mut s, Action::New).unwrap();
-        assert_eq!(e.doc.model.schema_version(), 18);
+        assert_eq!(e.doc.model.schema_version(), 19);
+        assert!(e.doc.model.detail_view().is_some());
         assert!(e.doc.model.geometry_v2_view().is_some());
         assert!(e.doc.model.composition_view().is_some());
         assert!(e.doc.model.asset_catalog_view().is_some());

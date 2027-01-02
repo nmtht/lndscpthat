@@ -14,6 +14,8 @@ mod composition_preview;
 mod concept_render;
 mod dense_fixture;
 mod ground_cover;
+pub(in crate::spaces) mod hardscape_render;
+pub(in crate::spaces) use hardscape_render::{DetailPreviewStatus, TerrainView};
 mod source_refs;
 mod surface_materials;
 mod terrain_adapter;
@@ -123,6 +125,14 @@ pub(super) struct DetailProjection {
     canonical: Arc<canonical::Frame>,
     composition_domains: Arc<BTreeSet<EntityId>>,
     composition_preview: Option<CompositionPreviewStatus>,
+    detail_request: Option<u64>,
+    terrain_view: TerrainView,
+    detail_preview: Option<DetailPreviewStatus>,
+    detail_hits: Arc<BTreeMap<EntityId, Arc<Vec<[DVec3; 3]>>>>,
+    detail_replaced_owners: Arc<BTreeSet<EntityId>>,
+    detail_hidden_faces: Arc<BTreeSet<project::geometry_v2::TopologyFaceId>>,
+    detail_ready_revision: Option<u64>,
+    detail_render_note: Option<String>,
     plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
     paving_bounds: Arc<BTreeMap<EntityId, DrapedFootprint>>,
     cover_bounds: Arc<BTreeMap<EntityId, Vec<Point2>>>,
@@ -149,6 +159,14 @@ impl Default for DetailProjection {
             canonical: default(),
             composition_domains: default(),
             composition_preview: None,
+            detail_request: None,
+            terrain_view: TerrainView::Proposed,
+            detail_preview: None,
+            detail_hits: default(),
+            detail_replaced_owners: default(),
+            detail_hidden_faces: default(),
+            detail_ready_revision: None,
+            detail_render_note: None,
             plant_bounds: default(),
             paving_bounds: default(),
             cover_bounds: default(),
@@ -261,11 +279,24 @@ impl DetailProjection {
         );
         uv.is_finite().then_some(uv)
     }
+    fn actual_path_hit(&self, ray: DetailRay) -> Option<(f64, Vec<EntityId>)> {
+        if self.detail_replaced_owners.is_empty() && self.detail_hidden_faces.is_empty() {
+            self.canonical.path_hit(ray)
+        } else {
+            self.canonical.path_hit_filtered(ray, |face| {
+                !self.detail_replaced_owners.contains(&face.owner)
+                    && !self.detail_hidden_faces.contains(&face.id)
+            })
+        }
+    }
     pub(super) fn pick_candidates(&self, uv: Vec2, project: &Project, age: f32) -> Vec<EntityId> {
         let Some(id) = self.pick(uv, project, age) else {
             return Vec::new();
         };
-        if let Some((_, candidates)) = self.ray(uv).and_then(|ray| self.canonical.path_hit(ray))
+        if self.detail_hits.contains_key(&id) {
+            return vec![id];
+        }
+        if let Some((_, candidates)) = self.ray(uv).and_then(|ray| self.actual_path_hit(ray))
             && candidates.contains(&id)
         {
             return candidates;
@@ -323,13 +354,26 @@ impl DetailProjection {
             .then_some(self.composition_preview.as_ref())
             .flatten()
     }
+    pub(in crate::spaces) fn detail_preview_status(&self) -> Option<&DetailPreviewStatus> {
+        self.active
+            .then_some(self.detail_preview.as_ref())
+            .flatten()
+    }
+    pub(in crate::spaces) fn detail_render_note(&self) -> Option<&str> {
+        self.detail_render_note.as_deref()
+    }
+    pub(in crate::spaces) fn detail_render_ready_revision(&self) -> Option<u64> {
+        self.detail_ready_revision
+    }
     pub(super) fn pick(&self, uv: Vec2, project: &Project, age: f32) -> Option<EntityId> {
         // Prepared candidates have provisional IDs and supersede some base
         // meshes. Do not emit misleading live IDs until explicitly applied.
-        if self
-            .composition_preview
-            .as_ref()
-            .is_some_and(|status| status.visible)
+        if self.detail_request.is_some()
+            || self.terrain_view != TerrainView::Proposed
+            || self
+                .composition_preview
+                .as_ref()
+                .is_some_and(|status| status.visible)
         {
             return None;
         }
@@ -353,6 +397,9 @@ impl DetailProjection {
                         self.season,
                     ),
                     Artifact::Paving { paving } => {
+                        if self.detail_replaced_owners.contains(id) {
+                            return None;
+                        }
                         if let Some(bounds) = self.paving_bounds.get(id) {
                             bounds.hit(ray, paving_height(paving))
                         } else if self.terrain.tin.is_none()
@@ -396,10 +443,25 @@ impl DetailProjection {
                 (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
                     .then_some((t, true, *id))
             }))
-            .chain(self.canonical.path_hit(ray).and_then(|(t, ids)| {
+            .chain(self.detail_hits.iter().filter_map(|(id, tops)| {
+                let t = tops
+                    .iter()
+                    .filter_map(|tri| terrain_adapter::ray_triangle(ray, *tri))
+                    .min_by(f64::total_cmp)?;
                 (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
-                    .then(|| (t, false, ids[0]))
+                    .then_some((t, false, *id))
             }))
+            .chain(
+                self.canonical
+                    .path_hit_filtered(ray, |face| {
+                        !self.detail_replaced_owners.contains(&face.owner)
+                            && !self.detail_hidden_faces.contains(&face.id)
+                    })
+                    .and_then(|(t, ids)| {
+                        (self.visible_t(ray, t) && ground_t.is_none_or(|g| t <= g + 0.005))
+                            .then(|| (t, false, ids[0]))
+                    }),
+            )
             .min_by(|(a, proxy_a, ida), (b, proxy_b, idb)| {
                 a.total_cmp(b)
                     .then_with(|| {
@@ -799,6 +861,8 @@ pub(super) struct DetailCache {
     composition_domains: Arc<BTreeSet<EntityId>>,
     composition_generated: BTreeSet<EntityId>,
     composition_preview: composition_preview::Coordinator,
+    detail_request: Option<u64>,
+    terrain_view: TerrainView,
     composition_domain_material: Option<Handle<StandardMaterial>>,
     paths: Vec<(EntityId, PathDesign)>,
     plant_bounds: Arc<BTreeMap<EntityId, PlantPickBounds>>,
@@ -1655,15 +1719,16 @@ pub(super) fn resize_native(
     if !e.native || !state.scene_visible(e.doc.active) {
         return;
     }
-    let Some(w) = window else { return };
-    let layout = super::visual::Layout::with_inspector(
-        Vec2::new(w.width(), w.height()),
-        state.inspector_collapsed,
-    );
+    // Native offscreen QA uses the very same 1280×800 logical canvas
+    // as visual_ui::draw; no desktop Window is required. Legacy demos
+    // still return above because e.native is false.
+    let (window_size, window_scale) = window.map_or((Vec2::new(1280., 800.), 1.), |w| {
+        (Vec2::new(w.width(), w.height()), w.scale_factor())
+    });
+    let layout = super::visual::Layout::with_inspector(window_size, state.inspector_collapsed);
     let rect = super::visual::scene_rect(&state, layout.canvas.size());
     let size = rect.size();
-    let scale = w
-        .scale_factor()
+    let scale = window_scale
         .min(1.5)
         .min(1600. / size.x)
         .min(1080. / size.y)
@@ -1738,6 +1803,13 @@ pub(super) fn update(
         }
         projection.active = false;
         projection.composition_preview = None;
+        projection.detail_request = None;
+        projection.detail_preview = None;
+        projection.detail_hits = default();
+        projection.detail_replaced_owners = default();
+        projection.detail_hidden_faces = default();
+        projection.detail_ready_revision = None;
+        projection.detail_render_note = None;
         cache.active = false;
         return;
     }
@@ -1750,12 +1822,28 @@ pub(super) fn update(
         .map(|a| a.size())
         .filter(|s| s.x > 0 && s.y > 0)
         .map_or(ASPECT, |s| s.x as f32 / s.y as f32);
+    let detail_candidate = hardscape_render::candidate(&e, &state);
+    let detail_request = detail_candidate.as_ref().map(|(serial, _)| *serial);
+    let project = hardscape_render::scene_project(&e, detail_candidate.as_ref());
+    let requested_mode = if e.doc.active == Space::Detail {
+        state.terrain_view()
+    } else {
+        TerrainView::Proposed
+    };
+    let baseline = hardscape_render::baseline(project);
+    let terrain_view = if requested_mode != TerrainView::Proposed && baseline.is_none() {
+        TerrainView::Proposed
+    } else {
+        requested_mode
+    };
+    let compare_only = terrain_view != TerrainView::Proposed;
+    let detail_changed =
+        cache.detail_request != detail_request || cache.terrain_view != terrain_view;
     let document_changed = cache.load_epoch != e.load_epoch;
     let concept = e.doc.active == Space::Concept || (primary && e.doc.active == Space::Vision);
     let asset_id = |selected: Option<EntityId>| {
         selected.map(|id| {
-            e.doc
-                .model
+            project
                 .asset_detail_for_concept(id)
                 .map_or(id, |(actual, _)| actual)
         })
@@ -1772,15 +1860,18 @@ pub(super) fn update(
         )
     };
     let concept_changed = cache.concept != concept;
-    let data_changed = !cache.valid
+    let data_changed = detail_changed
+        || !cache.valid
         || cache.revision != Some(e.doc.model.revision())
         || cache.load_epoch != e.load_epoch
         || cache.primary != primary
         || concept_changed;
-    let canonical_changed = (!cache.valid
+    let canonical_changed = (detail_changed
+        || !cache.valid
         || cache.revision != Some(e.doc.model.revision())
         || cache.load_epoch != e.load_epoch)
-        && (e.doc.model.geometry_v2_view().is_some() || cache.canonical.active);
+        && (project.geometry_v2_view().is_some() || cache.canonical.active);
+    let previous_datum = cache.terrain.datum;
     let mut canonical_built = false;
     let mut terrain_changed = false;
     let mut paths_changed = false;
@@ -1791,8 +1882,12 @@ pub(super) fn update(
     if data_changed {
         // In the native primary workspace stage is a tool/selection context,
         // never a visibility filter for unfinished authored objects.
-        let next = objects(&e.doc.model, concept || primary);
-        let source_key = source_refs::signature(&e.doc.model);
+        let next = if compare_only {
+            Vec::new()
+        } else {
+            objects(project, concept || primary)
+        };
+        let source_key = source_refs::signature(project);
         source_changed = document_changed || source_key != cache.source_signature;
         if source_changed {
             cache.source_signature = source_key;
@@ -1803,11 +1898,9 @@ pub(super) fn update(
         if objects_changed {
             cache.objects = next;
         }
-        let boundary = e
-            .doc
-            .model
+        let boundary = project
             .site()
-            .and_then(|site| e.doc.model.get(site.boundary))
+            .and_then(|site| project.get(site.boundary))
             .and_then(|entity| match &entity.shape {
                 Shape::Polygon { vertices } => Some(vertices.clone()),
                 _ => None,
@@ -1816,11 +1909,29 @@ pub(super) fn update(
         if boundary_changed {
             cache.site_boundary = boundary;
         }
-        let terrain_source = e.doc.model.site().map(|site| &site.terrain);
-        if cache.terrain_source.as_ref() != terrain_source {
+        let terrain_source = if terrain_view == TerrainView::Existing {
+            baseline
+        } else {
+            project.site().map(|site| &site.terrain)
+        };
+        let baseline_datum = baseline
+            .and_then(|t| t.samples.first())
+            .map(|s| s.elevation);
+        if cache.terrain_source.as_ref() != terrain_source
+            || baseline_datum.is_some_and(|z| z != cache.terrain.datum)
+        {
             let frame = match terrain_source {
                 Some(source) => match source.build() {
-                    Ok(tin) => TerrainFrame::from_tin(Arc::new(tin)),
+                    Ok(tin) => {
+                        let mut frame = TerrainFrame::from_tin(Arc::new(tin));
+                        if let Some(z) = baseline
+                            .and_then(|t| t.samples.first())
+                            .map(|s| s.elevation)
+                        {
+                            frame.datum = z;
+                        }
+                        frame
+                    }
                     Err(err) => {
                         // A validated project normally cannot reach this path.
                         // Refuse the 3D view rather than replacing failed survey
@@ -1839,7 +1950,11 @@ pub(super) fn update(
             cache.terrain_source = terrain_source.cloned();
             terrain_changed = true;
         }
-        let paths = e.doc.model.all_path_designs();
+        let paths = if compare_only {
+            Vec::new()
+        } else {
+            project.all_path_designs()
+        };
         paths_changed = paths != cache.paths;
         if paths_changed {
             cache.paths = paths;
@@ -1847,11 +1962,16 @@ pub(super) fn update(
     }
     let focus_changed = (entering && !primary)
         || !cache.valid
-        || terrain_changed
+        || (terrain_changed && (!detail_changed || document_changed))
         || (!primary && paths_changed && cache.objects.is_empty())
         || (cache.focus_id != focus_id && (!primary || !concept_changed))
         || cache.focus_epoch != state.detail_focus_epoch
         || (primary && document_changed);
+    if !focus_changed && terrain_changed {
+        let adjust = (previous_datum - cache.terrain.datum) as f32;
+        camera.1.translation.y += adjust;
+        cache.focus.y += adjust;
+    }
     let old_anchor = cache.anchor;
     let selected_changed = cache.selected != selected || concept_changed;
     let preview_changed = cache.preview != state.detail_preview_world;
@@ -1860,37 +1980,48 @@ pub(super) fn update(
         // A surveyed site's stable f64 datum is independent of camera focus.
         // Revisiting or changing a view no longer recreates hundreds of plant
         // entities and complete field batches merely to reframe the same data.
-        let anchor = cache
-            .terrain
-            .tin
-            .as_ref()
+        let anchor = baseline
             .and_then(|t| t.samples.first().map(|s| s.at))
             .or_else(|| {
                 cache
-                    .objects
-                    .iter()
-                    .find(|o| o.matches_selection(focus_id, concept))
-                    .or_else(|| cache.objects.first())
-                    .and_then(|o| o.points().first().copied())
+                    .terrain
+                    .tin
+                    .as_ref()
+                    .and_then(|t| t.samples.first().map(|s| s.at))
+                    .or_else(|| {
+                        cache
+                            .objects
+                            .iter()
+                            .find(|o| o.matches_selection(focus_id, concept))
+                            .or_else(|| cache.objects.first())
+                            .and_then(|o| o.points().first().copied())
+                    })
+                    .or_else(|| {
+                        cache
+                            .paths
+                            .first()
+                            .and_then(|(_, p)| p.axis.first().copied())
+                    })
             })
-            .or_else(|| {
-                cache
-                    .paths
-                    .first()
-                    .and_then(|(_, p)| p.axis.first().copied())
-            })
-            .unwrap_or(e.doc.model.frame().origin);
+            .unwrap_or(project.frame().origin);
         if canonical_changed || terrain_changed || anchor != cache.anchor {
-            cache.canonical = Arc::new(canonical::Frame::from_project(
-                &e.doc.model,
-                anchor,
-                &cache.terrain,
-            ));
+            cache.canonical = if compare_only {
+                default()
+            } else {
+                Arc::new(canonical::Frame::from_project(
+                    project,
+                    anchor,
+                    &cache.terrain,
+                ))
+            };
             canonical_built = true;
         }
         if source_changed || terrain_changed || anchor != cache.anchor || !cache.valid {
-            cache.source_refs =
-                Arc::new(source_refs::prepare(&e.doc.model, anchor, &cache.terrain));
+            cache.source_refs = if compare_only {
+                default()
+            } else {
+                Arc::new(source_refs::prepare(project, anchor, &cache.terrain))
+            };
             sources_prepared = true;
         }
         let (focus, radius) = scene_extents(
@@ -1910,23 +2041,27 @@ pub(super) fn update(
         cache.focus_epoch = state.detail_focus_epoch;
     }
     if canonical_changed && !canonical_built {
-        cache.canonical = Arc::new(canonical::Frame::from_project(
-            &e.doc.model,
-            cache.anchor,
-            &cache.terrain,
-        ));
+        cache.canonical = if compare_only {
+            default()
+        } else {
+            Arc::new(canonical::Frame::from_project(
+                project,
+                cache.anchor,
+                &cache.terrain,
+            ))
+        };
     }
     if data_changed || canonical_changed {
         cache.composition_domains =
-            Arc::new(composition_preview::domains(&e.doc.model, &cache.canonical));
-        cache.composition_generated = composition_preview::generated(&e.doc.model);
+            Arc::new(composition_preview::domains(project, &cache.canonical));
+        cache.composition_generated = composition_preview::generated(project);
     }
-    if (source_changed || terrain_changed) && !sources_prepared {
-        cache.source_refs = Arc::new(source_refs::prepare(
-            &e.doc.model,
-            cache.anchor,
-            &cache.terrain,
-        ));
+    if (source_changed || terrain_changed || detail_changed) && !sources_prepared {
+        cache.source_refs = if compare_only {
+            default()
+        } else {
+            Arc::new(source_refs::prepare(project, cache.anchor, &cache.terrain))
+        };
     }
     if primary && (data_changed || focus_changed || cache.auto_top.is_none()) {
         let (center, extent) = scene_extents(
@@ -2114,7 +2249,8 @@ pub(super) fn update(
             });
         }
     }
-    let rebuild = !cache.valid
+    let rebuild = detail_changed
+        || !cache.valid
         || old_anchor != cache.anchor
         || objects_changed
         || terrain_changed
@@ -2243,7 +2379,7 @@ pub(super) fn update(
                             // fill below generated zones at the same height.
                             continue;
                         }
-                        *tint = composition_preview::tint(&e.doc.model, region, *tint);
+                        *tint = composition_preview::tint(project, region, *tint);
                         if cache.composition_generated.contains(&id) {
                             match composition_preview::prepare_zone(region, &mut zone_budget) {
                                 Ok((mesh, footprint)) => {
@@ -2323,7 +2459,7 @@ pub(super) fn update(
                                 project::geometry_v2::MaterialRef::LegacyUnknown
                             )
                         })
-                        .map(|r| canonical_material_key(&e.doc.model, &r.material));
+                        .map(|r| canonical_material_key(project, &r.material));
                     Arc::make_mut(&mut cache.paving_bounds).insert(id, footprint);
                     if let Some(footprint) = preview {
                         spawn_paving(
@@ -2423,7 +2559,7 @@ pub(super) fn update(
                 if cache.canonical.is_path(*id) {
                     continue;
                 }
-                let (mesh, clipped) = if e.doc.model.concept_path(*id).is_some() {
+                let (mesh, clipped) = if project.concept_path(*id).is_some() {
                     terrain.concept_path_mesh(path, anchor)
                 } else {
                     (terrain.path_mesh(path, anchor), false)
@@ -2463,7 +2599,7 @@ pub(super) fn update(
                 let Some(mesh) = face.mesh.clone() else {
                     continue;
                 };
-                let key = canonical_material_key(&e.doc.model, &face.material);
+                let key = canonical_material_key(project, &face.material);
                 let color = material_color(&key);
                 let handle = family_materials
                     .entry(key.clone())
@@ -2833,6 +2969,8 @@ pub(super) fn update(
     }
     cache.revision = Some(e.doc.model.revision());
     cache.load_epoch = e.load_epoch;
+    cache.detail_request = detail_request;
+    cache.terrain_view = terrain_view;
     cache.selected = selected;
     cache.active = true;
     cache.preview = state.detail_preview_world;
@@ -2847,6 +2985,11 @@ pub(super) fn update(
             return;
         }
     };
+    let previous_hits = if detail_changed || rebuild {
+        default()
+    } else {
+        projection.detail_hits.clone()
+    };
     *projection = DetailProjection {
         active: true,
         camera: *camera.1,
@@ -2860,6 +3003,35 @@ pub(super) fn update(
         canonical: cache.canonical.clone(),
         composition_domains: cache.composition_domains.clone(),
         composition_preview: cache.composition_preview.status.clone(),
+        detail_request,
+        terrain_view,
+        detail_preview: detail_request.map(|request_id| DetailPreviewStatus {
+            request_id,
+            pending: true,
+            visible: false,
+            issue: None,
+        }),
+        detail_hits: previous_hits,
+        detail_replaced_owners: if detail_changed || rebuild {
+            default()
+        } else {
+            projection.detail_replaced_owners.clone()
+        },
+        detail_hidden_faces: if detail_changed || rebuild {
+            default()
+        } else {
+            projection.detail_hidden_faces.clone()
+        },
+        detail_ready_revision: if detail_changed || rebuild {
+            None
+        } else {
+            projection.detail_ready_revision
+        },
+        detail_render_note: if requested_mode != terrain_view {
+            Some("Нет исходной поверхности для сравнения".into())
+        } else {
+            None
+        },
         plant_bounds: cache.plant_bounds.clone(),
         paving_bounds: cache.paving_bounds.clone(),
         cover_bounds: cache.cover_bounds.clone(),

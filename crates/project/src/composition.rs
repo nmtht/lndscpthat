@@ -1172,7 +1172,7 @@ fn protected_author(file: &ProjectFile, o: &OutputOwnership) -> bool {
                 })
     })
 }
-fn crown(at: Point2, diameter: f64) -> Result<MultiRegion2, ProjectError> {
+pub(super) fn crown(at: Point2, diameter: f64) -> Result<MultiRegion2, ProjectError> {
     // Circumscribed 32-gon is conservative: the recorded circular crown lies
     // completely inside this polygon (not a fictitious survey boundary).
     let n = 32;
@@ -1217,13 +1217,13 @@ fn bbox(r: &MultiRegion2) -> Option<(f64, f64, f64, f64)> {
         (x.min(p.x), y.min(p.y), mx.max(p.x), my.max(p.y))
     }))
 }
-fn overlaps_bbox(a: &MultiRegion2, b: &MultiRegion2) -> bool {
+pub(super) fn overlaps_bbox(a: &MultiRegion2, b: &MultiRegion2) -> bool {
     match (bbox(a), bbox(b)) {
         (Some((x, y, mx, my)), Some((u, v, mu, mv))) => x <= mu && u <= mx && y <= mv && v <= my,
         _ => false,
     }
 }
-fn overlap_area(a: &MultiRegion2, b: &MultiRegion2) -> Result<f64, ProjectError> {
+pub(super) fn overlap_area(a: &MultiRegion2, b: &MultiRegion2) -> Result<f64, ProjectError> {
     if overlaps_bbox(a, b) {
         Ok(kernel::intersection(a, b).map_err(geom)?.area_m2())
     } else {

@@ -270,9 +270,17 @@ impl Frame {
     /// visible partition owner is primary; other sources are stable candidates
     /// explicitly cycleable by the editor. No nearest-axis fallback.
     pub fn path_hit(&self, ray: DetailRay) -> Option<(f64, Vec<EntityId>)> {
+        self.path_hit_filtered(ray, |_| true)
+    }
+    pub fn path_hit_filtered(
+        &self,
+        ray: DetailRay,
+        include: impl Fn(&Face) -> bool,
+    ) -> Option<(f64, Vec<EntityId>)> {
         let mut hits = self
             .faces
             .iter()
+            .filter(|face| include(face))
             .filter_map(|face| Some((face.footprint.as_ref()?.hit_top(ray, PATH_LIFT)?, face)))
             .collect::<Vec<_>>();
         hits.sort_by(|(a, af), (b, bf)| a.total_cmp(b).then_with(|| af.owner.cmp(&bf.owner)));
